@@ -15,6 +15,7 @@ from django.utils.http import urlsafe_base64_encode
 from apps.accounts import two_factor
 from apps.accounts.factories import UserFactory
 from apps.contacts.factories import ContactFactory
+from apps.integrations.twilio_verify import TwilioVerifyError
 from apps.planners import services
 from apps.planners.auth import SESSION_KEY
 from apps.planners.models import PlannerAccount
@@ -27,23 +28,33 @@ PW = "a-long-pass-phrase-77"
 NEW_PW = "another-long-phrase-88"
 NOW = "django.utils.timezone.now"
 SEND = "apps.notifications.email.deliver_html_email"
-SMS_CODE = re.compile(r"your sign-in code is (\d{6})\.")
+START = "apps.integrations.twilio_verify.start"
+CHECK = "apps.integrations.twilio_verify.check"
 MAIL_CODE = re.compile(r"\b(\d{3}) (\d{3})\b")
 PLANNER_COOKIE, PLANNER_PATH = two_factor.COOKIES["planner"]
 STAFF_COOKIE = two_factor.COOKIES["staff"][0]
 
 
+def _code_for(phone: str) -> str:
+    """The code the stand-in Twilio texts to a number: fixed per number, as Twilio's own is
+    while a verification is pending."""
+    return "9" + phone[-5:]
+
+
 @pytest.fixture(autouse=True)
 def texts():
-    """Every text Podium would have sent, by body. Nothing leaves the machine."""
-    bodies: list[str] = []
+    """Every number Twilio would have texted. Nothing leaves the machine."""
+    phones: list[str] = []
 
-    def fake(*, identifier: str, body: str, internal: bool = False, **kw) -> dict:
-        bodies.append(body)
-        return {"data": {"uid": f"m-{len(bodies)}"}}
+    def start(phone: str, *, timeout: int = 8) -> str:
+        phones.append(phone)
+        return f"VE{len(phones)}"
 
-    with patch("apps.integrations.podium.send_message", side_effect=fake):
-        yield bodies
+    def check(phone: str, code: str, *, timeout: int = 8) -> str:
+        return "approved" if phone in phones and code == _code_for(phone) else "pending"
+
+    with patch(START, side_effect=start), patch(CHECK, side_effect=check):
+        yield phones
 
 
 @pytest.fixture
@@ -75,7 +86,7 @@ def staff():
 @pytest.fixture
 def sent_code(texts):
     """The code the latest text carried."""
-    return lambda: SMS_CODE.search(texts[-1]).group(1)
+    return lambda: _code_for(texts[-1])
 
 
 def _password(client, email: str = "dana@example.com", password: str = PW, next_url: str = ""):
@@ -177,6 +188,18 @@ def test_wrong_code_shows_an_alert_and_no_session(client, planner, sent_code):
     assert "That code isn't right. Check it and try again." in page
     assert 'role="alert"' in page
     assert not _planner_in(client)
+
+
+def test_twilio_outage_at_the_code_step_says_so_and_keeps_the_try(client, planner, sent_code):
+    _password(client)
+    code = sent_code()
+    with patch(CHECK, side_effect=TwilioVerifyError("transport")):
+        r = client.post(reverse("planners:login_code"), {"code": code})
+    assert r.status_code == 200
+    assert "We couldn't check that code just now. Try again, or get a code by email." in _page(r)
+    assert not _planner_in(client)
+    r = client.post(reverse("planners:login_code"), {"code": code})
+    assert r.status_code == 302 and _planner_in(client)
 
 
 def test_five_wrong_codes_lock_it(client, planner, sent_code):
@@ -283,12 +306,11 @@ def test_revoked_mid_flow_is_refused(client, planner, sent_code):
 
 
 def test_staff_code_is_useless_on_the_planner_page(client, planner, staff):
-    staff_code, planner_code = 123456, 654321
-    with patch("apps.accounts.two_factor.secrets.randbelow", side_effect=[staff_code]):
-        client.post(reverse("login"), {"username": staff.username, "password": PW})
-    with patch("apps.accounts.two_factor.secrets.randbelow", side_effect=[planner_code]):
-        _password(client)
-    r = client.post(reverse("planners:login_code"), {"code": str(staff_code)})
+    client.post(reverse("login"), {"username": staff.username, "password": PW})
+    staff_code = _code_for(staff.phone)
+    _password(client)
+    assert staff_code != _code_for(planner.phone)
+    r = client.post(reverse("planners:login_code"), {"code": staff_code})
     assert "That code isn't right. Check it and try again." in _page(r)
     assert not _planner_in(client)
     assert "_auth_user_id" not in client.session
@@ -333,7 +355,7 @@ def test_code_post_is_throttled_per_ip(client, planner, sent_code):
     assert not _planner_in(client)
 
 
-def test_resend_sends_a_new_code_and_reports_the_limit(client, planner, sent_code, texts):
+def test_resend_texts_again_and_reports_the_limit(client, planner, sent_code, texts):
     _password(client)
     first = sent_code()
     r = client.post(reverse("planners:login_code_resend"), {"channel": "sms"}, follow=True)

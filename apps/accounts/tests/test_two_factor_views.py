@@ -13,28 +13,38 @@ from django.utils import timezone
 from apps.accounts import two_factor
 from apps.accounts.factories import UserFactory
 from apps.accounts.models import SignInCode
-from apps.integrations import podium
+from apps.integrations.twilio_verify import TwilioVerifyError
 
 pytestmark = pytest.mark.django_db
 
 PW = "a-long-test-password-1"
 NOW = "django.utils.timezone.now"
-SMS_CODE = re.compile(r"your sign-in code is (\d{6})\.")
+START = "apps.integrations.twilio_verify.start"
+CHECK = "apps.integrations.twilio_verify.check"
 MAIL_CODE = re.compile(r"\b(\d{3}) (\d{3})\b")
 DEVICE_COOKIE = two_factor.COOKIES["staff"][0]
 
 
+def _code_for(phone: str) -> str:
+    """The code the stand-in Twilio texts to a number: fixed per number, as Twilio's own is
+    while a verification is pending."""
+    return "9" + phone[-5:]
+
+
 @pytest.fixture(autouse=True)
 def texts():
-    """Every text Podium would have sent, by body. Nothing leaves the machine."""
-    bodies: list[str] = []
+    """Every number Twilio would have texted. Nothing leaves the machine."""
+    phones: list[str] = []
 
-    def fake(*, identifier: str, body: str, internal: bool = False, **kw) -> dict:
-        bodies.append(body)
-        return {"data": {"uid": f"m-{len(bodies)}"}}
+    def start(phone: str, *, timeout: int = 8) -> str:
+        phones.append(phone)
+        return f"VE{len(phones)}"
 
-    with patch("apps.integrations.podium.send_message", side_effect=fake):
-        yield bodies
+    def check(phone: str, code: str, *, timeout: int = 8) -> str:
+        return "approved" if phone in phones and code == _code_for(phone) else "pending"
+
+    with patch(START, side_effect=start), patch(CHECK, side_effect=check):
+        yield phones
 
 
 @pytest.fixture
@@ -55,8 +65,8 @@ def _password(client, user, next_url: str = ""):
     return client.post(url, {"username": user.username, "password": PW})
 
 
-def _last_text_code(bodies: list[str]) -> str:
-    return SMS_CODE.search(bodies[-1]).group(1)
+def _last_text_code(phones: list[str]) -> str:
+    return _code_for(phones[-1])
 
 
 @pytest.fixture
@@ -133,6 +143,17 @@ def test_wrong_code_shows_error_and_no_session(client, staff, sent_code):
     assert "That code isn't right. Check it and try again." in page
     assert 'role="alert"' in page
     assert not _signed_in(client)
+
+
+def test_twilio_outage_at_the_code_step_says_so_and_keeps_the_try(client, staff, sent_code):
+    code = sent_code()
+    with patch(CHECK, side_effect=TwilioVerifyError("transport")):
+        r = client.post(reverse("login_code"), {"code": code})
+    assert r.status_code == 200
+    assert "We couldn't check that code just now. Try again, or get a code by email." in _page(r)
+    assert not _signed_in(client)
+    r = client.post(reverse("login_code"), {"code": code})
+    assert r.status_code == 302 and _signed_in(client)
 
 
 def test_five_wrong_codes_lock_it(client, staff, sent_code):
@@ -256,7 +277,7 @@ def test_a_timed_out_resend_says_so_and_never_started_is_silent(client, staff, s
         assert "Your sign-in timed out." in _page(client.get(r.url))
 
 
-def test_resend_sends_a_new_code_and_reports_the_limit(client, staff, texts):
+def test_resend_texts_again_and_reports_the_limit(client, staff, texts):
     _password(client, staff)
     first = _last_text_code(texts)
     r = client.post(reverse("login_code_resend"), {"channel": "sms"}, follow=True)
@@ -301,9 +322,7 @@ def test_staff_without_phone_gets_email_code(client, mailoutbox, texts):
 
 
 def test_text_failure_falls_back_to_email_and_says_so(client, staff, mailoutbox):
-    with patch(
-        "apps.integrations.podium.send_message", side_effect=podium.PodiumAPIError(500, "x")
-    ):
+    with patch(START, side_effect=TwilioVerifyError("server", status=500)):
         _password(client, staff)
     page = _page(client.get(reverse("login_code")))
     assert "The text didn't go through, so we emailed the code to t•••@allprocharter.com." in page
@@ -312,7 +331,7 @@ def test_text_failure_falls_back_to_email_and_says_so(client, staff, mailoutbox)
 
 def test_nothing_sent_is_reported(client, staff):
     with (
-        patch("apps.integrations.podium.send_message", side_effect=TimeoutError()),
+        patch(START, side_effect=TimeoutError()),
         patch("apps.accounts.two_factor.send_html_email", return_value=False),
     ):
         r = _password(client, staff)

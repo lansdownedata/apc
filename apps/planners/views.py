@@ -154,6 +154,9 @@ _VERDICT_ERRORS = {
     two_factor.Verdict.EXPIRED: "That code has expired. Request a new one.",
     two_factor.Verdict.LOCKED: "Too many tries. Request a new code.",
     two_factor.Verdict.MISSING: "Too many tries. Request a new code.",
+    two_factor.Verdict.UNAVAILABLE: (
+        "We couldn't check that code just now. Try again, or get a code by email."
+    ),
 }
 
 
