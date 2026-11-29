@@ -401,6 +401,43 @@ def test_deploy_check_quiet_when_on_or_debug(settings):
     assert two_factor_on_in_production(None) == []
 
 
+@pytest.fixture
+def twilio_keys(settings) -> None:
+    settings.TWILIO_API_KEY_SID = "SKtest"
+    settings.TWILIO_API_KEY_SECRET = "secret"
+    settings.TWILIO_VERIFY_SERVICE_SID = "VAtest"
+
+
+@pytest.mark.parametrize(
+    "blank", ["TWILIO_API_KEY_SID", "TWILIO_API_KEY_SECRET", "TWILIO_VERIFY_SERVICE_SID"]
+)
+def test_deploy_check_fires_when_codes_are_on_and_a_twilio_key_is_blank(
+    settings, twilio_keys, blank
+):
+    from apps.accounts.checks import sign_in_texts_configured
+
+    settings.DEBUG = False
+    settings.TWO_FACTOR_ENABLED = True
+    setattr(settings, blank, "")
+    assert [e.id for e in sign_in_texts_configured(None)] == ["accounts.E002"]
+    with pytest.raises(SystemCheckError, match="accounts.E002"):
+        call_command("check", "--deploy", "--tag", "security")
+
+
+def test_twilio_deploy_check_quiet_when_configured_debug_or_codes_off(settings, twilio_keys):
+    from apps.accounts.checks import sign_in_texts_configured
+
+    settings.DEBUG = False
+    settings.TWO_FACTOR_ENABLED = True
+    assert sign_in_texts_configured(None) == []
+    settings.TWILIO_API_KEY_SID = ""
+    settings.DEBUG = True
+    assert sign_in_texts_configured(None) == []
+    settings.DEBUG = False
+    settings.TWO_FACTOR_ENABLED = False
+    assert sign_in_texts_configured(None) == []
+
+
 def test_code_view_query_count(client, staff, sent_code, django_assert_max_num_queries):
     sent_code()
     with django_assert_max_num_queries(2):
