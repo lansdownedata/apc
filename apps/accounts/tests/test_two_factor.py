@@ -212,3 +212,7 @@ def test_enabled_reads_the_setting(settings):
     assert two_factor.enabled() is False
     settings.TWO_FACTOR_ENABLED = True
     assert two_factor.enabled() is True
+
+
+def test_a_sign_in_lasts_as_long_as_the_remembered_device(settings):
+    assert settings.SESSION_COOKIE_AGE == two_factor.REMEMBER_AGE == 30 * 24 * 60 * 60

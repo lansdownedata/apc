@@ -122,13 +122,16 @@ def test_an_unheld_company_order_row_names_the_booker():
 
 
 def test_report_emails_the_office():
+    MessageTemplate.objects.filter(key="unconfirmed_trips_report").update(
+        staff_emails=["office@example.com"]
+    )
     _trip()
 
     count = tasks.send_unconfirmed_trip_report()
 
     assert count == 1
     assert len(mail.outbox) == 1
-    assert mail.outbox[0].to == ["reservations@allprocharter.com"]
+    assert mail.outbox[0].to == ["office@example.com"]
 
 
 def test_nothing_goes_out_on_a_quiet_day():

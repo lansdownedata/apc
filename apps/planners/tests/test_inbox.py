@@ -1,9 +1,11 @@
 """Review fix: a planner's conversation in the staff Inbox (APC-68)."""
 
+from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.accounts.factories import UserFactory
 from apps.contacts.factories import ContactFactory
@@ -12,6 +14,7 @@ from apps.leads.models import Lead, LeadContact
 from apps.messaging import services as messaging
 from apps.messaging.models import Message
 from apps.planners import services
+from apps.reservations.factories import ReservationFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -31,6 +34,7 @@ def test_a_planner_thread_shows_their_weddings_and_no_create_lead(staff):
     with patch("apps.notifications.email.deliver_html_email", return_value="pm-1"):
         services.invite(planner, actor=UserFactory())
     wedding = LeadFactory(status=Lead.Status.BOOKED, wedding_name="Whitfield & Okafor")
+    ReservationFactory(lead=wedding, pickup_date=timezone.localdate() + timedelta(days=3))
     LeadContact.objects.create(lead=wedding, contact=planner, role=LeadContact.Role.LEAD_PLANNER)
     conversation = messaging.conversation_for(planner)
     messaging.record_inbound(conversation, channel=Message.Channel.SMS, body="hello")
