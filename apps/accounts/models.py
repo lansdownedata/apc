@@ -124,7 +124,8 @@ class UserDepartment(models.Model):
 class SignInCode(models.Model):
     """A one-time sign-in code for a staff user or a planner account. Only a keyed hash of the
     code is stored. `consumed_at` is set on success and when the code is voided (replaced, or
-    five wrong tries)."""
+    five wrong tries). A row with `twilio_sid` is a texted code that Twilio generated and
+    checks; its `code_hash` is never accepted."""
 
     class Channel(models.TextChoices):
         SMS = "sms", "Text"
@@ -143,6 +144,7 @@ class SignInCode(models.Model):
     code_hash = models.CharField(max_length=64)
     channel = models.CharField(max_length=8, choices=Channel.choices)
     podium_message_uid = models.CharField(max_length=64, blank=True, db_index=True)
+    twilio_sid = models.CharField(max_length=64, blank=True)
     expires_at = models.DateTimeField()
     attempts = models.PositiveSmallIntegerField(default=0)
     consumed_at = models.DateTimeField(null=True, blank=True)

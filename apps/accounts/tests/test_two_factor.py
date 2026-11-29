@@ -11,11 +11,13 @@ from apps.accounts.factories import SignInCodeFactory, UserFactory
 from apps.accounts.models import SignInCode
 from apps.accounts.two_factor import ResendLimited, Subject, Verdict
 from apps.contacts.factories import ContactFactory
+from apps.integrations.twilio_verify import TwilioVerifyError
 from apps.planners.models import PlannerAccount
 
 pytestmark = pytest.mark.django_db
 
 NOW = "django.utils.timezone.now"
+CHECK = "apps.integrations.twilio_verify.check"
 
 
 @pytest.fixture
@@ -99,6 +101,82 @@ def test_sixth_issue_in_an_hour_is_limited(subject):
     with at(timedelta(seconds=61 * 5), first.created_at), pytest.raises(ResendLimited) as err:
         two_factor.issue(subject, "sms")
     assert 60 < err.value.retry_in <= 3600
+
+
+def _texted(subject: Subject) -> SignInCode:
+    """A code row whose text went through Twilio, so Twilio holds the code."""
+    row, _ = two_factor.issue(subject, "sms")
+    row.twilio_sid = "VE1"
+    row.save(update_fields=["twilio_sid"])
+    return row
+
+
+def test_texted_code_is_checked_at_twilio(subject):
+    _texted(subject)
+    with patch(CHECK, return_value="approved") as check:
+        assert two_factor.verify(subject, " 123-456 ") is Verdict.OK
+    check.assert_called_once_with(subject.phone, "123456", timeout=two_factor.SMS_TIMEOUT)
+    assert SignInCode.objects.get().consumed_at is not None
+
+
+def test_wrong_texted_code_spends_a_try_and_locks_on_the_fifth(subject):
+    _texted(subject)
+    with patch(CHECK, return_value="pending"):
+        assert [two_factor.verify(subject, "000000") for _ in range(4)] == [Verdict.WRONG] * 4
+        assert two_factor.verify(subject, "000000") is Verdict.LOCKED
+
+
+def test_the_local_hash_never_opens_a_texted_row(subject):
+    row, raw = two_factor.issue(subject, "sms")
+    row.twilio_sid = "VE1"
+    row.save(update_fields=["twilio_sid"])
+    with patch(CHECK, return_value="pending"):
+        assert two_factor.verify(subject, raw) is Verdict.WRONG
+
+
+def test_twilio_outage_does_not_spend_a_try(subject, caplog):
+    row = _texted(subject)
+    with patch(CHECK, side_effect=TwilioVerifyError("transport")), caplog.at_level("DEBUG"):
+        assert two_factor.verify(subject, "123456") is Verdict.UNAVAILABLE
+    row.refresh_from_db()
+    assert (row.attempts, row.consumed_at) == (0, None)
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "transport" in text and "123456" not in text
+
+
+def test_malformed_code_is_wrong_without_calling_twilio(subject):
+    row = _texted(subject)
+    with patch(CHECK) as check:
+        for typed in ("", "123", "abcdef", "1234567"):
+            assert two_factor.verify(subject, typed) is Verdict.WRONG
+    check.assert_not_called()
+    row.refresh_from_db()
+    assert row.attempts == 4
+
+
+def test_verification_gone_at_twilio_reads_as_expired(subject):
+    row = _texted(subject)
+    with patch(CHECK, return_value="gone"):
+        assert two_factor.verify(subject, "123456") is Verdict.EXPIRED
+    row.refresh_from_db()
+    assert row.consumed_at is not None
+
+
+def test_twilio_check_limit_reads_as_locked(subject):
+    row = _texted(subject)
+    with patch(CHECK, return_value="max_attempts") as check:
+        assert two_factor.verify(subject, "123456") is Verdict.LOCKED
+        assert two_factor.verify(subject, "123456") is Verdict.LOCKED
+    check.assert_called_once()
+    row.refresh_from_db()
+    assert row.consumed_at is not None
+
+
+def test_expired_texted_row_is_expired_without_calling_twilio(subject):
+    row = _texted(subject)
+    with at(timedelta(minutes=10, seconds=1), row.created_at), patch(CHECK) as check:
+        assert two_factor.verify(subject, "123456") is Verdict.EXPIRED
+    check.assert_not_called()
 
 
 def test_staff_code_does_not_verify_a_planner(subject):

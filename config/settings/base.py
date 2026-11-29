@@ -303,6 +303,11 @@ QUOTE_EXPIRY_DAYS_BEFORE_PICKUP = env.int("QUOTE_EXPIRY_DAYS_BEFORE_PICKUP", def
 TOUCHPOINTS_ENABLED = env.bool("TOUCHPOINTS_ENABLED", default=False)  # dev safety: off by default
 # Text-message sign-in codes (apps/accounts/two_factor.py). On by default.
 TWO_FACTOR_ENABLED = env.bool("TWO_FACTOR_ENABLED", default=True)
+# Sign-in texts go through Twilio Verify (apps/integrations/twilio_verify.py). Blank = no
+# texts; codes go by email. An API key, never the account auth token.
+TWILIO_API_KEY_SID = env("TWILIO_API_KEY_SID", default="")
+TWILIO_API_KEY_SECRET = env("TWILIO_API_KEY_SECRET", default="")
+TWILIO_VERIFY_SERVICE_SID = env("TWILIO_VERIFY_SERVICE_SID", default="")
 # The go-live switch (APC-90). Off, nothing reaches a customer or an affiliate — see
 # apps/core/outbound.py. Mail to our own staff is not behind it.
 OUTBOUND_ENABLED = env.bool("OUTBOUND_ENABLED", default=False)

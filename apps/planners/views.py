@@ -154,6 +154,9 @@ _VERDICT_ERRORS = {
     two_factor.Verdict.EXPIRED: "That code has expired. Request a new one.",
     two_factor.Verdict.LOCKED: "Too many tries. Request a new code.",
     two_factor.Verdict.MISSING: "Too many tries. Request a new code.",
+    two_factor.Verdict.UNAVAILABLE: (
+        "We couldn't check that code just now. Try again, or get a code by email."
+    ),
 }
 
 
@@ -277,7 +280,8 @@ def login_code(request: HttpRequest) -> HttpResponse:
                 if request.POST.get("remember"):
                     two_factor.remember(response, subject)
                 return response
-            _count(request, "code", CODE_WINDOW)
+            if verdict is not two_factor.Verdict.UNAVAILABLE:
+                _count(request, "code", CODE_WINDOW)
             error = _VERDICT_ERRORS[verdict]
 
     return _page(

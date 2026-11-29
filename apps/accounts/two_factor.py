@@ -15,7 +15,7 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 
-from apps.integrations import podium
+from apps.integrations import twilio_verify
 from apps.notifications.email import send_html_email
 
 from .models import SignInCode, User
@@ -28,7 +28,7 @@ RESEND_GAP = timedelta(seconds=60)
 RESEND_PER_HOUR = 5
 KEEP_FOR = timedelta(hours=24)
 _SALT = "apps.accounts.two_factor.code"
-SMS_TIMEOUT = 8  # seconds; under Heroku's 30 s router limit so the email backup can still go
+SMS_TIMEOUT = twilio_verify.TIMEOUT  # under Heroku's 30 s router limit; email backup can still go
 PENDING_TTL = 600  # seconds a half-finished sign-in stays open
 REMEMBER_AGE = 30 * 24 * 60 * 60
 COOKIES = {"staff": ("apc_staff_device", "/"), "planner": ("apc_planner_device", "/planner/")}
@@ -67,6 +67,7 @@ class Verdict(enum.Enum):
     EXPIRED = "expired"
     LOCKED = "locked"
     MISSING = "missing"
+    UNAVAILABLE = "unavailable"  # the text provider could not be asked; no try was spent
 
 
 def _rows(subject: Subject):
@@ -84,6 +85,15 @@ def _seconds_until(moment, now) -> int:
 
 def issue(subject: Subject, channel: str) -> tuple[SignInCode, str]:
     """Create a fresh code, voiding the subject's earlier live ones. Raises ResendLimited."""
+    row, raw, _ = _issue(subject, channel)
+    return row, raw
+
+
+def _issue(subject: Subject, channel: str) -> tuple[SignInCode, str, bool]:
+    """`issue`, plus whether texting is locked: true while a texted code that ran out of tries
+    could still be alive at Twilio. Twilio keeps one code per number for ten minutes and may
+    refuse every further check on it, so a new text in that window could carry a code that
+    can never work; the caller emails instead."""
     now = timezone.now()
     with transaction.atomic():
         rows = _rows(subject)
@@ -97,6 +107,9 @@ def issue(subject: Subject, channel: str) -> tuple[SignInCode, str]:
             waits.append(_seconds_until(oldest.created_at + timedelta(hours=1), now))
         if waits:
             raise ResendLimited(max(waits))
+        text_locked = any(
+            r.twilio_sid and r.attempts >= MAX_ATTEMPTS and r.expires_at > now for r in recent
+        )
         for row in rows.filter(consumed_at__isnull=True):
             row.consumed_at = now
             row.save(update_fields=["consumed_at"])
@@ -109,7 +122,48 @@ def issue(subject: Subject, channel: str) -> tuple[SignInCode, str]:
             expires_at=now + CODE_TTL,
             **owner,
         )
-    return row, raw
+    return row, raw, text_locked
+
+
+def _spend_try(row: SignInCode, now) -> Verdict:
+    row.attempts += 1
+    if row.attempts >= MAX_ATTEMPTS:
+        row.consumed_at = now
+        row.save(update_fields=["attempts", "consumed_at"])
+        return Verdict.LOCKED
+    row.save(update_fields=["attempts"])
+    return Verdict.WRONG
+
+
+def _verify_texted(subject: Subject, row: SignInCode, code: str, now) -> Verdict:
+    """A texted code is Twilio's to judge. A code that is not six digits is wrong without
+    asking; an outage spends no try."""
+    if not re.fullmatch(r"\d{6}", code):
+        return _spend_try(row, now)
+    try:
+        result = twilio_verify.check(subject.phone, code, timeout=SMS_TIMEOUT)
+    except twilio_verify.TwilioVerifyError as exc:
+        logger.warning(
+            "sign-in code check for ...%s failed: %s %s",
+            mask_phone(subject.phone),
+            exc.code,
+            exc.twilio_code,
+        )
+        return Verdict.UNAVAILABLE
+    if result == "approved":
+        row.consumed_at = now
+        row.save(update_fields=["consumed_at"])
+        return Verdict.OK
+    if result == "gone":
+        row.consumed_at = now
+        row.save(update_fields=["consumed_at"])
+        return Verdict.EXPIRED
+    if result == "max_attempts":
+        row.attempts = MAX_ATTEMPTS
+        row.consumed_at = now
+        row.save(update_fields=["attempts", "consumed_at"])
+        return Verdict.LOCKED
+    return _spend_try(row, now)
 
 
 def verify(subject: Subject, raw: str) -> Verdict:
@@ -126,17 +180,15 @@ def verify(subject: Subject, raw: str) -> Verdict:
             return Verdict.MISSING
         if row.expires_at <= now:
             return Verdict.EXPIRED
+        if row.twilio_sid:
+            # The row lock is held across the Twilio call on purpose: it serialises double
+            # submits, and SMS_TIMEOUT bounds the wait.
+            return _verify_texted(subject, row, code, now)
         if constant_time_compare(row.code_hash, _hash(subject, code)):
             row.consumed_at = now
             row.save(update_fields=["consumed_at"])
             return Verdict.OK
-        row.attempts += 1
-        if row.attempts >= MAX_ATTEMPTS:
-            row.consumed_at = now
-            row.save(update_fields=["attempts", "consumed_at"])
-            return Verdict.LOCKED
-        row.save(update_fields=["attempts"])
-        return Verdict.WRONG
+        return _spend_try(row, now)
 
 
 @dataclass(frozen=True)
@@ -189,40 +241,41 @@ def _email_code(subject: Subject, raw: str, reason: str) -> bool:
     )
 
 
+def _text(subject: Subject, row: SignInCode) -> bool:
+    """Have Twilio text its own code and mark the row as Twilio's. False when it could not."""
+    try:
+        sid = twilio_verify.start(subject.phone, timeout=SMS_TIMEOUT)
+    except Exception as exc:
+        # Never log str(exc) of an unknown error: a provider refusal can echo a request body.
+        detail = (
+            f"{exc.code} {exc.twilio_code}"
+            if isinstance(exc, twilio_verify.TwilioVerifyError)
+            else ""
+        )
+        logger.warning(
+            "sign-in text to ...%s failed: %s %s",
+            mask_phone(subject.phone),
+            type(exc).__name__,
+            detail,
+        )
+        return False
+    row.twilio_sid = sid
+    row.save(update_fields=["twilio_sid"])
+    return True
+
+
 def send_code(subject: Subject, *, prefer: str = "sms") -> Delivery:
-    """Issue a code and deliver it: by text when asked and possible, else by email. A failed
-    text falls back to emailing the same code. May raise ResendLimited."""
+    """Issue a code and deliver it: by text when asked and possible, else by email. Twilio
+    generates the texted code, so the locally issued one is only ever sent by email: a failed
+    text falls back to emailing it. May raise ResendLimited."""
     if prefer == "email" or not subject.phone:
         row, raw = issue(subject, SignInCode.Channel.EMAIL)
         reason = "requested" if subject.phone else "no_phone"
         went = _email_code(subject, raw, reason)
         return Delivery("email" if went else "", False)
 
-    row, raw = issue(subject, SignInCode.Channel.SMS)
-    body = (
-        f"{settings.COMPANY_NAME}: your sign-in code is {raw}. "
-        "It expires in 10 minutes. Never share this code."
-    )
-    try:
-        response = podium.send_message(
-            identifier=subject.phone, body=body, internal=True, timeout=SMS_TIMEOUT
-        )
-    except Exception as exc:
-        # Never log str(exc): a Podium refusal can echo the request body, which holds the code.
-        reason = podium.describe_error(str(exc)) if isinstance(exc, podium.PodiumAPIError) else ""
-        logger.warning(
-            "sign-in text to ...%s failed: %s %s",
-            mask_phone(subject.phone),
-            type(exc).__name__,
-            reason,
-        )
-    else:
-        uid = ""
-        if isinstance(response, dict):
-            uid = response.get("uid") or (response.get("data") or {}).get("uid") or ""
-        if uid:
-            row.podium_message_uid = uid
-            row.save(update_fields=["podium_message_uid"])
+    row, raw, text_locked = _issue(subject, SignInCode.Channel.SMS)
+    if not text_locked and _text(subject, row):
         return Delivery("sms", False)
 
     row.channel = SignInCode.Channel.EMAIL
