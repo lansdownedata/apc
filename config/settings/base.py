@@ -303,6 +303,9 @@ QUOTE_EXPIRY_DAYS_BEFORE_PICKUP = env.int("QUOTE_EXPIRY_DAYS_BEFORE_PICKUP", def
 TOUCHPOINTS_ENABLED = env.bool("TOUCHPOINTS_ENABLED", default=False)  # dev safety: off by default
 # Text-message sign-in codes (apps/accounts/two_factor.py). On by default.
 TWO_FACTOR_ENABLED = env.bool("TWO_FACTOR_ENABLED", default=True)
+# A sign-in lasts 30 days, the same as a remembered device (two_factor.REMEMBER_AGE), so the
+# password and the code come due together. Django's default is 14 days.
+SESSION_COOKIE_AGE = 30 * 24 * 60 * 60
 # Sign-in texts go through Twilio Verify (apps/integrations/twilio_verify.py). Blank = no
 # texts; codes go by email. An API key, never the account auth token.
 TWILIO_API_KEY_SID = env("TWILIO_API_KEY_SID", default="")
