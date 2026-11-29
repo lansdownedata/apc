@@ -173,3 +173,52 @@ def test_the_failure_log_never_carries_a_code(subject, caplog):
     assert "rate_limited 60203" in text
     assert "...0142" in text
     assert not re.search(r"\b\d{6}\b", text)
+
+
+def _lock_the_texted_code(subject) -> None:
+    with patch(START, return_value="VE1"):
+        two_factor.send_code(subject)
+    with patch(CHECK, return_value="pending"):
+        verdicts = [two_factor.verify(subject, "000000") for _ in range(5)]
+    assert verdicts[-1] is two_factor.Verdict.LOCKED
+
+
+def test_after_a_texted_code_locks_the_next_code_goes_by_email(subject, mailoutbox):
+    base = timezone.now()
+    _lock_the_texted_code(subject)
+    with (
+        patch("django.utils.timezone.now", return_value=base + timedelta(seconds=61)),
+        patch(START) as start,
+        patch(CHECK) as check,
+    ):
+        d = two_factor.send_code(subject)
+        assert d == Delivery(channel="email", fell_back=True)
+        assert two_factor.verify(subject, _emailed_code(mailoutbox[0])) is two_factor.Verdict.OK
+    start.assert_not_called()
+    check.assert_not_called()
+    assert len(mailoutbox) == 1
+
+
+def test_texts_resume_once_the_locked_code_has_expired(subject, mailoutbox):
+    base = timezone.now()
+    _lock_the_texted_code(subject)
+    later = base + two_factor.CODE_TTL + timedelta(seconds=5)
+    with patch("django.utils.timezone.now", return_value=later), patch(START) as start:
+        start.return_value = "VE2"
+        d = two_factor.send_code(subject)
+    assert d == Delivery(channel="sms", fell_back=False)
+    start.assert_called_once()
+    assert mailoutbox == []
+
+
+def test_a_locked_emailed_code_does_not_stop_the_next_text(subject, mailoutbox):
+    base = timezone.now()
+    two_factor.send_code(subject, prefer="email")
+    assert [two_factor.verify(subject, "x") for _ in range(5)][-1] is two_factor.Verdict.LOCKED
+    with (
+        patch("django.utils.timezone.now", return_value=base + timedelta(seconds=61)),
+        patch(START, return_value="VE1") as start,
+    ):
+        d = two_factor.send_code(subject)
+    assert d == Delivery(channel="sms", fell_back=False)
+    start.assert_called_once()

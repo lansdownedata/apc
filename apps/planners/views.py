@@ -280,7 +280,8 @@ def login_code(request: HttpRequest) -> HttpResponse:
                 if request.POST.get("remember"):
                     two_factor.remember(response, subject)
                 return response
-            _count(request, "code", CODE_WINDOW)
+            if verdict is not two_factor.Verdict.UNAVAILABLE:
+                _count(request, "code", CODE_WINDOW)
             error = _VERDICT_ERRORS[verdict]
 
     return _page(

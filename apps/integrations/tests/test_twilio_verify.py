@@ -56,6 +56,21 @@ def test_check_returns_approved_and_pending(keys, status):
     assert post.call_args.kwargs["data"] == {"To": PHONE, "Code": "123456"}
 
 
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ("max_attempts_reached", "max_attempts"),
+        ("expired", "gone"),
+        ("canceled", "gone"),
+        ("deleted", "gone"),
+        ("failed", "gone"),
+    ],
+)
+def test_check_reads_a_closed_verification_on_a_200(keys, status, expected):
+    with patch(POST, return_value=_resp(200, {"status": status})):
+        assert twilio_verify.check(PHONE, "123456") == expected
+
+
 def test_check_404_is_gone(keys):
     with patch(POST, return_value=_resp(404, {"code": 20404, "status": 404})):
         assert twilio_verify.check(PHONE, "123456") == "gone"

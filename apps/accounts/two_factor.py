@@ -85,6 +85,15 @@ def _seconds_until(moment, now) -> int:
 
 def issue(subject: Subject, channel: str) -> tuple[SignInCode, str]:
     """Create a fresh code, voiding the subject's earlier live ones. Raises ResendLimited."""
+    row, raw, _ = _issue(subject, channel)
+    return row, raw
+
+
+def _issue(subject: Subject, channel: str) -> tuple[SignInCode, str, bool]:
+    """`issue`, plus whether texting is locked: true while a texted code that ran out of tries
+    could still be alive at Twilio. Twilio keeps one code per number for ten minutes and may
+    refuse every further check on it, so a new text in that window could carry a code that
+    can never work; the caller emails instead."""
     now = timezone.now()
     with transaction.atomic():
         rows = _rows(subject)
@@ -98,6 +107,9 @@ def issue(subject: Subject, channel: str) -> tuple[SignInCode, str]:
             waits.append(_seconds_until(oldest.created_at + timedelta(hours=1), now))
         if waits:
             raise ResendLimited(max(waits))
+        text_locked = any(
+            r.twilio_sid and r.attempts >= MAX_ATTEMPTS and r.expires_at > now for r in recent
+        )
         for row in rows.filter(consumed_at__isnull=True):
             row.consumed_at = now
             row.save(update_fields=["consumed_at"])
@@ -110,7 +122,7 @@ def issue(subject: Subject, channel: str) -> tuple[SignInCode, str]:
             expires_at=now + CODE_TTL,
             **owner,
         )
-    return row, raw
+    return row, raw, text_locked
 
 
 def _spend_try(row: SignInCode, now) -> Verdict:
@@ -229,17 +241,8 @@ def _email_code(subject: Subject, raw: str, reason: str) -> bool:
     )
 
 
-def send_code(subject: Subject, *, prefer: str = "sms") -> Delivery:
-    """Issue a code and deliver it: by text when asked and possible, else by email. Twilio
-    generates the texted code, so the locally issued one is only ever sent by email: a failed
-    text falls back to emailing it. May raise ResendLimited."""
-    if prefer == "email" or not subject.phone:
-        row, raw = issue(subject, SignInCode.Channel.EMAIL)
-        reason = "requested" if subject.phone else "no_phone"
-        went = _email_code(subject, raw, reason)
-        return Delivery("email" if went else "", False)
-
-    row, raw = issue(subject, SignInCode.Channel.SMS)
+def _text(subject: Subject, row: SignInCode) -> bool:
+    """Have Twilio text its own code and mark the row as Twilio's. False when it could not."""
     try:
         sid = twilio_verify.start(subject.phone, timeout=SMS_TIMEOUT)
     except Exception as exc:
@@ -255,9 +258,24 @@ def send_code(subject: Subject, *, prefer: str = "sms") -> Delivery:
             type(exc).__name__,
             detail,
         )
-    else:
-        row.twilio_sid = sid
-        row.save(update_fields=["twilio_sid"])
+        return False
+    row.twilio_sid = sid
+    row.save(update_fields=["twilio_sid"])
+    return True
+
+
+def send_code(subject: Subject, *, prefer: str = "sms") -> Delivery:
+    """Issue a code and deliver it: by text when asked and possible, else by email. Twilio
+    generates the texted code, so the locally issued one is only ever sent by email: a failed
+    text falls back to emailing it. May raise ResendLimited."""
+    if prefer == "email" or not subject.phone:
+        row, raw = issue(subject, SignInCode.Channel.EMAIL)
+        reason = "requested" if subject.phone else "no_phone"
+        went = _email_code(subject, raw, reason)
+        return Delivery("email" if went else "", False)
+
+    row, raw, text_locked = _issue(subject, SignInCode.Channel.SMS)
+    if not text_locked and _text(subject, row):
         return Delivery("sms", False)
 
     row.channel = SignInCode.Channel.EMAIL

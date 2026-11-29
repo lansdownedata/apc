@@ -202,6 +202,19 @@ def test_twilio_outage_at_the_code_step_says_so_and_keeps_the_try(client, planne
     assert r.status_code == 302 and _planner_in(client)
 
 
+def test_a_twilio_outage_does_not_count_toward_the_code_throttle(client, planner, sent_code):
+    from apps.planners.views import CODE_LIMIT
+
+    _password(client)
+    code = sent_code()
+    with patch(CHECK, side_effect=TwilioVerifyError("transport")):
+        for _ in range(CODE_LIMIT + 1):
+            r = client.post(reverse("planners:login_code"), {"code": code})
+            assert r.status_code == 200
+    r = client.post(reverse("planners:login_code"), {"code": code})
+    assert r.status_code == 302 and _planner_in(client)
+
+
 def test_five_wrong_codes_lock_it(client, planner, sent_code):
     _password(client)
     code = sent_code()

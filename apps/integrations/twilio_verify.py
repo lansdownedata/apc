@@ -17,6 +17,15 @@ from django.conf import settings
 TIMEOUT = 8  # seconds; under Heroku's 30 s router limit with room for the email backup
 BASE_URL = "https://verify.twilio.com/v2/Services"
 MAX_CHECKS_REACHED = 60202
+# Verification statuses a 2xx check can carry besides approved/pending. Twilio's pages disagree
+# on whether a closed verification answers 404 or 200 with one of these; both are handled.
+_CLOSED = {
+    "max_attempts_reached": "max_attempts",
+    "expired": "gone",
+    "canceled": "gone",
+    "deleted": "gone",
+    "failed": "gone",
+}
 
 
 class TwilioVerifyError(Exception):
@@ -99,4 +108,7 @@ def check(phone: str, code: str, *, timeout: int = TIMEOUT) -> str:
         return "max_attempts"
     if not 200 <= status < 300:
         raise _failure(status, body)
-    return "approved" if body.get("status") == "approved" else "pending"
+    state = body.get("status")
+    if state == "approved":
+        return "approved"
+    return _CLOSED.get(state, "pending") if isinstance(state, str) else "pending"
