@@ -5,7 +5,7 @@
       {{ trip.pickup_date|date:"l, F j, Y" }} at {{ trip|pickup_clock_tz }}
     </div>
     <div class="dm-muted" style="font-size:14px;color:#4b5563;padding-top:4px;">
-      {{ trip.vehicle.name|default:"—" }} &middot; {{ trip.passengers }} passenger{{ trip.passengers|pluralize }}
+      {{ trip.vehicle.name|default:"TBD" }} &middot; {{ trip.passengers }} passenger{{ trip.passengers|pluralize }}
     </div>
   </td></tr>
   {% for stop in stops %}

@@ -1,5 +1,5 @@
 {% autoescape off %}{% for l in lines %}
-  [{{ l.tier|upper }}] {{ l.kind }} — {{ l.quote_no }} · {{ l.customer }}
+  [{{ l.tier|upper }}] {{ l.kind }} · {{ l.quote_no }} · {{ l.customer }}
     Trip #{{ l.trip_id }}{% if l.pickup %} · pickup {{ l.pickup }}{% endif %}
 {% endfor %}
 {% if board_url %}

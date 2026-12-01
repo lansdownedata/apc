@@ -25,6 +25,7 @@ from django.db import transaction
 
 from apps.messaging.models import TouchPoint
 from apps.messaging.tests.golden import scenarios
+from apps.messaging.tests.golden.restyle import restyle
 
 pytestmark = pytest.mark.django_db
 
@@ -118,7 +119,7 @@ def test_golden(name):
             json.dumps(recorded, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         )
         return
-    want = recorded[name]
+    want = restyle(recorded[name])
     assert got["calls"] == want["calls"]
     assert (got["status"], got["error"]) == (want["status"], want["error"])
 

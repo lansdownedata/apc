@@ -254,7 +254,7 @@ def _raise_alerts(cfg: DispatchAlertConfig, excs: list[DispatchException], now) 
         context,
         {
             "report_time": rendering.format_date(now, "D M j, g:i A"),
-            "critical_mark": "CRITICAL — " if critical else "",
+            "critical_mark": "CRITICAL: " if critical else "",
             "alert_summary": (
                 f"{n} dispatch exception{'s' if n != 1 else ''} "
                 f"need{'' if n != 1 else 's'} attention"
@@ -281,7 +281,7 @@ def _text_critical(numbers: list[str], critical: list[DispatchException]) -> Non
     body = f"APC dispatch: {len(critical)} CRITICAL exception(s)."
     for exc in critical[:5]:
         who = exc.reservation.lead.contact.name
-        body += f"\n• #{exc.reservation_id} {exc.get_kind_display()} — {who}"
+        body += f"\n• #{exc.reservation_id} {exc.get_kind_display()}: {who}"
     for number in numbers:
         try:
             podium.send_message(identifier=number, body=body, channel_type="phone", internal=True)

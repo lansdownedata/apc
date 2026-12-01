@@ -49,3 +49,11 @@ def test_the_message_never_carries_our_cost():
 
     assert "1,000.00" not in text
     assert "65%" not in text
+
+
+def test_the_breakdown_has_no_em_dash():
+    assert "\u2014" not in _breakdown(gratuity_pct=Decimal("20"))
+
+
+def test_a_breakdown_with_no_pickup_has_no_em_dash():
+    assert "\u2014" not in _breakdown(pickup_date=None, pickup_time=None)
