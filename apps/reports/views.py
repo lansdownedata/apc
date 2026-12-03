@@ -7,14 +7,16 @@ from urllib.parse import urlencode
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
-from django.http import Http404, HttpRequest, HttpResponse
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import dateformat, timezone
+from django.utils.http import content_disposition_header
+from django.views.decorators.http import require_GET
 
 from apps.accounts.permissions import owner_admin_required
 
-from . import ranges, registry
+from . import exports, ranges, registry
 from .query import ALL, ReportQuery
 from .registry import Report, Row
 
@@ -108,6 +110,12 @@ def report_detail(request: HttpRequest, key: str) -> HttpResponse:
         for row in page_obj.object_list
     ]
     local = timezone.localtime(now)
+    export_params = replace(query, page=1).params()
+    export_path = reverse("report_export", args=[report.key])
+    export_links = {
+        fmt: f"{export_path}?{urlencode({'format': fmt, **export_params})}"
+        for fmt in exports.FORMATS
+    }
     return render(
         request,
         "reports/report.html",
@@ -124,6 +132,7 @@ def report_detail(request: HttpRequest, key: str) -> HttpResponse:
                 problems_first=not query.problems_first, sort="", desc=False, page=1
             ),
             "copy_link": link(),
+            "export_links": export_links,
             "previous_link": (
                 link(page=page_obj.previous_page_number()) if page_obj.has_previous() else ""
             ),
@@ -134,3 +143,25 @@ def report_detail(request: HttpRequest, key: str) -> HttpResponse:
             "range_picker": ranges.picker_config(query.range, today, "page"),
         },
     )
+
+
+@login_required
+@owner_admin_required
+@require_GET
+def report_export(request: HttpRequest, key: str) -> HttpResponse:
+    """Every row of the view (Show and sort applied, never one page) as .xlsx or .csv."""
+    report = registry.get(key)
+    if report is None:
+        raise Http404
+    if not report.allowed(request.user):
+        raise PermissionDenied
+    fmt = request.GET.get("format", "")
+    if fmt not in exports.FORMATS:
+        return HttpResponseBadRequest("format must be xlsx or csv")
+    now = timezone.now()
+    query = ReportQuery.from_params(report, request.GET, timezone.localdate(now))
+    rows = query.apply(report.rows(query.range, now))
+    content, filename, content_type = exports.build(report, query, rows, fmt, request.user)
+    response = HttpResponse(content, content_type=content_type)
+    response["Content-Disposition"] = content_disposition_header(True, filename)
+    return response
