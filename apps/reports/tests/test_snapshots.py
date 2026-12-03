@@ -2,9 +2,11 @@
 
 from datetime import date, timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 import pytest
 from django.db import connection
+from django.db.models import QuerySet
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -89,8 +91,27 @@ def test_series_filters_by_pickup_relative_to_each_day_and_flags_missing_days():
         "has_data": True,
     }
     assert by[d3]["owed"] == Decimal("70") and by[d3]["needs_action"] == Decimal("0")
-    empty = by[TODAY - timedelta(days=2)]
-    assert empty["has_data"] is False and empty["owed"] == Decimal("0")
+    before = by[TODAY - timedelta(days=4)]
+    assert before["has_data"] is False and before["owed"] == Decimal("0")
+
+
+def test_a_day_after_snapshots_began_with_no_rows_reads_zero_not_no_data():
+    a = _order(TODAY + timedelta(days=5))
+    # Snapshots began well before the window; the window's days had nothing open.
+    _snap(TODAY - timedelta(days=20), a, TODAY, Decimal("100"))
+    series = snapshots.balance_series(N60, TODAY)
+    assert all(s["has_data"] is True and s["owed"] == Decimal("0") for s in series)
+    d3 = TODAY - timedelta(days=3)
+    _snap(d3, a, TODAY, Decimal("40"))
+    BalanceSnapshot.objects.filter(day__lt=d3).delete()
+    by = {s["day"]: s for s in snapshots.balance_series(N60, TODAY)}
+    assert by[d3 - timedelta(days=1)]["has_data"] is False
+    assert by[TODAY - timedelta(days=2)] == {
+        "day": TODAY - timedelta(days=2),
+        "owed": Decimal("0"),
+        "needs_action": Decimal("0"),
+        "has_data": True,
+    }
 
 
 def test_a_preset_is_re_anchored_to_each_snapshot_day():
@@ -122,12 +143,15 @@ def test_a_custom_range_is_strict_in_the_series():
     assert snapshots.balance_series(rng, TODAY)[-1]["has_data"] is True
 
 
-def test_series_is_one_query():
-    for n in range(3):
-        _snap(TODAY - timedelta(days=1), _order(TODAY + timedelta(days=n)), TODAY, Decimal("1"))
-    with CaptureQueriesContext(connection) as ctx:
+def test_series_query_count_is_constant():
+    _snap(TODAY - timedelta(days=1), _order(TODAY), TODAY, Decimal("1"))
+    with CaptureQueriesContext(connection) as few:
         snapshots.balance_series(N60, TODAY)
-    assert len(ctx) == 1
+    for n in range(3):
+        _snap(TODAY - timedelta(days=2), _order(TODAY + timedelta(days=n)), TODAY, Decimal("1"))
+    with CaptureQueriesContext(connection) as many:
+        snapshots.balance_series(N60, TODAY)
+    assert len(many) == len(few) <= 2
 
 
 def test_balance_card_appends_today_live():
@@ -158,6 +182,50 @@ def test_run_tasks_records_even_when_tasks_are_disabled():
     config.save()
     assert run_tasks() == 0
     assert BalanceSnapshot.objects.count() == 1
+
+
+def test_run_tasks_records_when_tasks_are_enabled_too():
+    from apps.tasks.jobs import run_tasks
+
+    _order(timezone_today_plus(10))
+    config = TaskConfig.load()
+    config.enabled = True
+    config.save()
+    run_tasks()
+    assert BalanceSnapshot.objects.count() == 1
+
+
+def test_run_tasks_still_does_its_work_when_the_snapshot_fails(caplog):
+    from apps.tasks import jobs
+
+    config = TaskConfig.load()
+    config.enabled = True
+    config.save()
+    with (
+        patch.object(jobs, "record_balances", side_effect=RuntimeError("boom")),
+        patch.object(jobs, "_sweep", return_value=2) as sweep,
+        patch.object(jobs.exceptions, "snapshot") as trend,
+    ):
+        assert jobs.run_tasks() >= 2
+    sweep.assert_called_once()
+    trend.assert_called_once()
+    assert "balance snapshot failed" in caplog.text
+
+
+def test_an_insert_that_races_another_tick_does_not_raise():
+    lead = _order(TODAY + timedelta(days=45), total="2400.00")
+    # Another tick wrote today's row after this one's delete ran.
+    _snap(TODAY, lead, TODAY, Decimal("5"))
+    real_delete = QuerySet.delete
+
+    def keep_todays_rows(qs):
+        if qs.model is BalanceSnapshot and qs.filter(day=TODAY).exists():
+            return 0, {}
+        return real_delete(qs)
+
+    with patch.object(QuerySet, "delete", keep_todays_rows):
+        snapshots.record_balances(NOW)
+    assert _rows(TODAY).get().lead_id == lead.pk
 
 
 def timezone_today_plus(days: int) -> date:

@@ -124,6 +124,19 @@ def test_done_amount_is_only_trips_not_on_an_invoice():
     assert row.cells["trips"] == "3 trips: 2 done, 1 upcoming"
 
 
+def test_done_amount_matches_the_invoice_line_gratuity_included_reversed_dropped():
+    lead = _order((-9, "500", Status.DONE), (-8, "300", Status.DONE))
+    tipped, reversed_trip = lead.made
+    tipped.gratuity_pct = Decimal("20")
+    tipped.save()
+    reversed_trip.revenue_status = Reservation.RevenueStatus.REVERSED
+    reversed_trip.save()
+    (row,) = _rows()
+    assert tipped.line_total == Decimal("600.00")
+    assert row.sort["amount"] == Decimal("600.00")
+    assert row.cells["order"].endswith("· $600.00")
+
+
 def test_fully_invoiced_done_order_still_lists_at_zero():
     lead = _order((-9, "700", Status.DONE))
     InvoiceLineFactory(reservation=lead.made[0])
@@ -150,6 +163,16 @@ def test_cells_and_detail():
     assert row.cells["contact"] == lead.contact.name
     assert row.cells["email"] == (lead.contact.email or "")
     assert row.url == reverse("order_detail", args=[lead.pk])
+
+
+def test_group_cell_drops_empty_parts():
+    account = BillingAccountFactory(name="Ridgeline", terms="net_30")
+    _order((5, "100", Status.ASSIGNED), group=_group(account=account, name=""))
+    assert _rows()[0].cells["group"] == "Ridgeline · Net 30"
+
+
+def test_card_with_no_rows_has_no_next():
+    assert reports.missing_po_card([], RANGE, NOW).next == ""
 
 
 def test_group_terms_override_the_account():
@@ -200,11 +223,11 @@ def test_card_split_matches_the_mockup():
     assert card.tone == "danger"
 
 
-def test_card_stat_days_since_oldest_latest_done_pickup():
-    _order((-30, "100", Status.DONE), (-12, "100", Status.DONE))
+def test_card_stat_days_since_the_oldest_finished_trip():
+    _order((-12, "100", Status.DONE), (-30, "100", Status.DONE))
     _order((-5, "100", Status.DONE))
     card = reports.missing_po_card(_rows(), RANGE, NOW)
-    assert card.stat_value == "12 days"
+    assert card.stat_value == "30 days"
     assert card.stat_text == "since the oldest finished trip, still no PO"
 
 
@@ -213,12 +236,19 @@ def test_card_stat_singular_day():
     assert reports.missing_po_card(_rows(), RANGE, NOW).stat_value == "1 day"
 
 
-def test_card_next_is_first_problem_row():
+def test_card_next_is_the_first_row_in_default_order():
     _order((3, "100", Status.ASSIGNED))
     lead = _order((-2, "100", Status.DONE))
     card = reports.missing_po_card(_rows(), RANGE, NOW)
     customer = lead.contact.company.name if lead.contact.company else lead.contact.name
     assert card.next == f"{lead.quote_no} · {customer} · Nov 30 · Done, can't invoice"
+
+
+def test_card_next_names_an_upcoming_order_when_nothing_is_done():
+    lead = _order((3, "100", Status.ASSIGNED))
+    card = reports.missing_po_card(_rows(), RANGE, NOW)
+    customer = lead.contact.company.name if lead.contact.company else lead.contact.name
+    assert card.next == f"{lead.quote_no} · {customer} · Dec 5 · Upcoming"
 
 
 def test_card_stat_when_done_trips_have_no_pickup_date():
@@ -240,7 +270,6 @@ def test_card_with_nothing_done():
     assert card.stat_value == "None"
     assert card.stat_text == "of the finished trips are waiting on a PO"
     assert card.tone == "ok"
-    assert card.next == ""
     assert card.visual["a"]["orders"] == 0
     assert card.visual["b"]["orders"] == 1
 

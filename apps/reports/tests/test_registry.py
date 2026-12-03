@@ -15,19 +15,18 @@ def clean_registry():
 
 
 def make(key: str, **kw) -> Report:
-    return Report(
-        key=key,
-        title=key,
-        group="Money",
-        question="q",
-        description="d",
-        default_preset="n30",
-        filters=(),
-        columns=(),
-        rows=lambda rng, now: [],
-        card=lambda rows, rng, now: None,
-        **kw,
-    )
+    fields = {
+        "title": key,
+        "group": "Money",
+        "question": "q",
+        "description": "d",
+        "default_preset": "n30",
+        "filters": (),
+        "columns": (),
+        "rows": lambda rng, now: [],
+        "card": lambda rows, rng, now: None,
+    }
+    return Report(key=key, **{**fields, **kw})
 
 
 def test_register_and_get():
@@ -41,6 +40,12 @@ def test_register_rejects_duplicates():
     registry.register(make("x-dup"))
     with pytest.raises(ValueError):
         registry.register(make("x-dup"))
+
+
+def test_register_rejects_an_unknown_default_preset():
+    with pytest.raises(ValueError, match="n90"):
+        registry.register(make("x-preset", default_preset="n90"))
+    assert registry.get("x-preset") is None
 
 
 @pytest.mark.django_db

@@ -422,7 +422,8 @@ def test_card_counts_one_order_in_the_singular():
     rows = reports.balance_rows(N60, NOW)
     card = reports.balance_card(rows, N60, NOW)
     assert card.big_label == "owed on 1 card order"
-    assert card.tone == "ok" and card.next == ""
+    assert card.tone == "ok"
+    assert card.next == f"{rows[0].cells['order']} · Jan 15 · {rows[0].status}"
 
 
 def test_card_rounds_cents_to_whole_dollars():

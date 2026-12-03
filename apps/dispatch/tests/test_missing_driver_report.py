@@ -2,6 +2,7 @@
 affiliate coverage whose required driver details are not on file."""
 
 from datetime import UTC, date, datetime, time, timedelta
+from types import SimpleNamespace
 
 import pytest
 from django.db import connection
@@ -283,6 +284,36 @@ def test_last_alert_none_when_never_alerted_or_other_kind():
         reservation=unsent, kind=DispatchException.Kind.NO_DRIVER_INFO, notified_tier=""
     )
     assert {r.cells["last_alert"] for r in _rows()} == {"None"}
+
+
+def _exc(opened_hour, resolved=False, kind=DispatchException.Kind.NO_DRIVER_INFO, tier="warning"):
+    return SimpleNamespace(
+        kind=kind,
+        notified_tier=tier,
+        opened_at=datetime(2026, 12, 2, opened_hour, 0, tzinfo=UTC),
+        resolved_at=NOW if resolved else None,
+    )
+
+
+def _with_exceptions(*excs):
+    return SimpleNamespace(
+        pickup_timezone="America/New_York", dispatch_exceptions=SimpleNamespace(all=lambda: excs)
+    )
+
+
+def test_last_alert_prefers_the_open_exception_whatever_the_order():
+    trip = _with_exceptions(_exc(17, resolved=True), _exc(14), _exc(18, resolved=True))
+    assert reports._last_alert(trip) == "Dec 2, 9:00 AM EST"
+
+
+def test_last_alert_falls_back_to_the_latest_opened_whatever_the_order():
+    trip = _with_exceptions(
+        _exc(15, resolved=True),
+        _exc(18, kind=DispatchException.Kind.UNASSIGNED),
+        _exc(17, resolved=True),
+        _exc(19, resolved=True, tier=""),
+    )
+    assert reports._last_alert(trip) == "Dec 2, 12:00 PM EST"
 
 
 def test_time_to_pickup_column_sorts_by_time_left_not_its_text():

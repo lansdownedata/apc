@@ -576,7 +576,7 @@ def balance_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
     """The dashboard card: total owed, what needs action, and the most urgent order."""
     ordered = sorted(rows, key=default_order)
     problems = [r for r in ordered if r.problem]
-    first = problems[0] if problems else None
+    first = ordered[0] if ordered else None
     owed = sum((r.sort["owed"] for r in ordered), Decimal("0"))
     needs_action = sum((r.sort["owed"] for r in problems), Decimal("0"))
     today = timezone.localdate(now)
@@ -734,7 +734,7 @@ def deposit_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
             "buckets": [
                 {"label": "Overdue or under 14 days", "value": total(urgent), "tone": "danger"},
                 {"label": "14 to 21 days", "value": total(middle), "tone": "warn"},
-                {"label": "21 to 30 days", "value": total(later), "tone": "quiet"},
+                {"label": "Over 21 days", "value": total(later), "tone": "quiet"},
             ],
         },
         rows=ordered[:3],

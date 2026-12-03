@@ -83,13 +83,19 @@ def _customer(lead: Lead) -> str:
 
 def _last_alert(trip: Reservation) -> str:
     """When the monitor raised this trip's driver-info exception and told staff, else None.
+    The open one wins, else the latest opened, whatever order the prefetch returns.
 
     `opened_at` is the only alert time the exception keeps: an escalation re-notifies but
     stamps nothing, so this is the first alert of the current breach."""
-    for exc in trip.dispatch_exceptions.all():
-        if exc.kind == DispatchException.Kind.NO_DRIVER_INFO and exc.notified_tier:
-            return trip_clock_tz(exc.opened_at, trip)
-    return "None"
+    alerted = [
+        exc
+        for exc in trip.dispatch_exceptions.all()
+        if exc.kind == DispatchException.Kind.NO_DRIVER_INFO and exc.notified_tier
+    ]
+    if not alerted:
+        return "None"
+    latest = max(alerted, key=lambda exc: (exc.resolved_at is None, exc.opened_at))
+    return trip_clock_tz(latest.opened_at, trip)
 
 
 def _row(trip: Reservation, assignment: Assignment, hours: float) -> Row:

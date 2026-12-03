@@ -24,6 +24,7 @@ The cost is a fixed handful of queries per batch of orders, not per task — plu
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 
 from django.db.models import Exists, OuterRef, Q
@@ -46,6 +47,8 @@ from .definitions import (
 from .facts import load_facts
 from .models import Task, TaskConfig
 from .services import _evaluate_many, _predecessors_closed, sync
+
+logger = logging.getLogger(__name__)
 
 BATCH = 200
 # System-closed tasks are re-checked only while their order still has a trip ahead (or
@@ -162,8 +165,11 @@ def _post_trip(config: TaskConfig, now, evaluated: list[Task]) -> int:
 def run_tasks() -> int:
     now = timezone.now()
     # The Unpaid balances card's 7-day bars (spec 2026-12-02 §9). Recorded even while task
-    # processing is off, and not counted as work done.
-    record_balances(now)
+    # processing is off, and not counted as work done. A report must never stop the tasks.
+    try:
+        record_balances(now)
+    except Exception:
+        logger.exception("balance snapshot failed")
     config = TaskConfig.load()
     if not config.enabled:
         return 0

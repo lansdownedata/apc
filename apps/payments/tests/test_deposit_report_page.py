@@ -171,7 +171,7 @@ def test_card_figures_and_buckets():
     _order(3, total="1000.00")  # no link, under 14: $500
     _order(-1, total="640.00", link=True)  # overdue: $320
     _order(16, total="800.00", link=True)  # 14 to 21: $400
-    _order(25, total="600.00")  # 21 to 30, no link: $300
+    _order(25, total="600.00")  # over 21 days, no link: $300
     rows = reports.deposit_rows(N30, NOW)
     card = reports.deposit_card(rows, N30, NOW)
     assert card.big == "$1,520"
@@ -183,7 +183,7 @@ def test_card_figures_and_buckets():
         "buckets": [
             {"label": "Overdue or under 14 days", "value": "$820", "tone": "danger"},
             {"label": "14 to 21 days", "value": "$400", "tone": "warn"},
-            {"label": "21 to 30 days", "value": "$300", "tone": "quiet"},
+            {"label": "Over 21 days", "value": "$300", "tone": "quiet"},
         ],
     }
     assert card.rows == rows[:3]

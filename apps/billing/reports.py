@@ -24,7 +24,6 @@ from apps.reports.registry import Card, Column, Row
 from apps.reservations.models import Reservation
 
 from . import terms
-from .invoices import trip_figure
 
 MISSING_PO_COLUMNS = (
     Column("order", "Order", visible=True),
@@ -68,13 +67,16 @@ def _row(lead: Lead, trip: Reservation, today, term_labels: dict[str, str]) -> R
     done = [r for r in live if _is_done(r)]
     problem = bool(done)
     # Like `lead.quote_total` (gratuity included, reversed trips dropped) but also without
-    # cancelled trips. Upcoming rows show this; done rows show `trip_figure` (no gratuity).
-    total = sum(
-        (r.line_total for r in live if r.revenue_status != r.RevenueStatus.REVERSED),
-        Decimal("0.00"),
-    )
+    # cancelled trips. Done rows count only the finished trips not on an invoice yet, at the
+    # `line_total` an invoice line and the Billing page use, so the split compares like with
+    # like.
+    billable = [r for r in live if r.revenue_status != r.RevenueStatus.REVERSED]
+    total = sum((r.line_total for r in billable), Decimal("0.00"))
     amount = (
-        sum((trip_figure(r) for r in done if not _on_invoice(r)), Decimal("0.00"))
+        sum(
+            (r.line_total for r in billable if _is_done(r) and not _on_invoice(r)),
+            Decimal("0.00"),
+        )
         if problem
         else total
     )
@@ -87,7 +89,9 @@ def _row(lead: Lead, trip: Reservation, today, term_labels: dict[str, str]) -> R
         cells={
             "order": f"{lead.quote_no} · {customer} · {money(amount, cents=True)}",
             "group": " · ".join(
-                [group.account.name, group.name, term_labels[group.effective_terms]]
+                part
+                for part in (group.account.name, group.name, term_labels[group.effective_terms])
+                if part
             ),
             "pickup": pickup_cell(trip),
             "status": status,
@@ -107,7 +111,7 @@ def _row(lead: Lead, trip: Reservation, today, term_labels: dict[str, str]) -> R
             "pickup": trip.pickup_at,
             "amount": amount,
             "status": 0 if problem else 1,
-            "done_last": max(done_dates) if done_dates else None,
+            "done_first": min(done_dates) if done_dates else None,
         },
         tags=frozenset({"problem" if problem else "ok"}),
         problem=problem,
@@ -152,7 +156,7 @@ def missing_po_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
     def total(group: list[Row]) -> Decimal:
         return sum((r.sort["amount"] for r in group), Decimal("0.00"))
 
-    dates = [r.sort["done_last"] for r in done if r.sort["done_last"]]
+    dates = [r.sort["done_first"] for r in done if r.sort["done_first"]]
     if dates:
         days = (today - min(dates)).days
         stat_value = f"{days} day" if days == 1 else f"{days} days"
@@ -167,7 +171,7 @@ def missing_po_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
         )
     else:
         stat_value, stat_text = "None", "of the finished trips are waiting on a PO"
-    first = done[0] if done else None
+    first = ordered[0] if ordered else None
     return Card(
         big=money(total(done)),
         big_label="can't be invoiced",

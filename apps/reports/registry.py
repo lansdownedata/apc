@@ -4,7 +4,7 @@ from datetime import date, datetime
 
 from apps.accounts.models import User
 
-from .ranges import DateRange
+from .ranges import PRESETS, DateRange
 
 
 @dataclass(frozen=True)
@@ -65,6 +65,10 @@ _REPORTS: dict[str, Report] = {}
 def register(report: Report) -> None:
     if report.key in _REPORTS:
         raise ValueError(f"Report {report.key!r} is already registered")
+    if report.default_preset not in PRESETS:
+        raise ValueError(
+            f"Report {report.key!r} has unknown default_preset {report.default_preset!r}"
+        )
     _REPORTS[report.key] = report
 
 

@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import Min
 from django.utils import timezone
 
 from apps.reports.models import BalanceSnapshot
@@ -24,29 +25,36 @@ def record_balances(now: datetime) -> int:
     with transaction.atomic():
         BalanceSnapshot.objects.filter(day=today).delete()
         BalanceSnapshot.objects.filter(day__lt=today - timedelta(days=RETENTION_DAYS)).delete()
+        # Two ticks at once can both pass the delete; the second's rows are the same
+        # moment's figures, so a clash keeps the first and never raises.
         BalanceSnapshot.objects.bulk_create(
-            BalanceSnapshot(
-                day=today,
-                lead_id=int(row.id),
-                earliest_pickup=row.pickup_date,
-                owed=row.sort["owed"],
-                needs_action=row.problem,
-            )
-            for row in rows
+            [
+                BalanceSnapshot(
+                    day=today,
+                    lead_id=int(row.id),
+                    earliest_pickup=row.pickup_date,
+                    owed=row.sort["owed"],
+                    needs_action=row.problem,
+                )
+                for row in rows
+            ],
+            ignore_conflicts=True,
         )
     return len(rows)
 
 
 def balance_series(rng: DateRange, today: date, days: int = 7) -> list[dict]:
     """The `days - 1` days before `today`, oldest first. Each day sums the snapshot rows
-    whose pickup `rng` covers as of that day. Today is the caller's live figure."""
+    whose pickup `rng` covers as of that day. Today is the caller's live figure. A day
+    before the first snapshot ever taken has no data; a day after it with no rows is $0."""
     first = today - timedelta(days=days - 1)
+    began = BalanceSnapshot.objects.aggregate(began=Min("day"))["began"]
     series = {
         first + timedelta(days=n): {
             "day": first + timedelta(days=n),
             "owed": Decimal("0"),
             "needs_action": Decimal("0"),
-            "has_data": False,
+            "has_data": began is not None and first + timedelta(days=n) >= began,
         }
         for n in range(days - 1)
     }
@@ -55,7 +63,6 @@ def balance_series(rng: DateRange, today: date, days: int = 7) -> list[dict]:
     )
     for day, pickup, owed, needs_action in rows:
         entry = series[day]
-        entry["has_data"] = True
         # A preset moves with the calendar ("next 60 days" on Nov 28 is Nov 28 onward);
         # a custom range stays where the user put it.
         as_of = rng if rng.preset == CUSTOM else resolve({"preset": rng.preset}, rng.preset, day)
