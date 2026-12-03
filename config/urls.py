@@ -62,6 +62,7 @@ staff_patterns = [
     path("settings/", include("apps.settings.urls")),
     path("orders/", include("apps.payments.urls")),
     path("billing/", include("apps.billing.urls")),
+    path("reports/", include("apps.reports.urls")),
     path("dispatch/", include("apps.dispatch.urls")),
     path("farm-in/", include("apps.dispatch.farm_in_urls")),
     path("reservations/", include("apps.reservations.urls")),

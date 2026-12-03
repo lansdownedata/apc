@@ -491,6 +491,21 @@ def order_bill_to_account(request, lead_id):
 @login_required
 @payment_access_required
 @require_POST
+def order_set_po(request, lead_id):
+    """Enter or change the PO on an order billed to an account."""
+    from apps.billing import services as billing
+
+    lead = get_object_or_404(Lead, pk=lead_id)
+    try:
+        lead = billing.set_po_number(lead, request.POST.get("po_number", ""), user=request.user)
+    except billing.BillingError as exc:
+        return _json_error(str(exc))
+    return JsonResponse({"ok": True, "po_number": lead.po_number})
+
+
+@login_required
+@payment_access_required
+@require_POST
 def order_bill_to_card(request, lead_id):
     """APC-105: back to card; the deposit and the balance schedule apply again."""
     from apps.billing import services as billing

@@ -89,6 +89,23 @@ def order_balances(lead) -> dict:
     }
 
 
+def collected_by_lead(lead_ids) -> dict[int, Decimal]:
+    """`order_balances(lead)["collected"]` for many orders in one query: {lead id: cash}.
+    An order with nothing in the ledger reads 0."""
+    collected = dict.fromkeys(lead_ids, ZERO)
+    if not collected:
+        return collected
+    rows = (
+        JournalLine.objects.filter(entry__lead_id__in=collected, account=Account.CASH)
+        .values("entry__lead_id")
+        .annotate(d=Sum("debit"), c=Sum("credit"))
+        .order_by()
+    )
+    for row in rows:
+        collected[row["entry__lead_id"]] = (row["d"] or ZERO) - (row["c"] or ZERO)
+    return collected
+
+
 def refunds_paid(lead) -> Decimal:
     """Cash paid back to the customer: the Cash credits of every refund entry, including
     money refunded out of Customer Deposits before a trip ran, which never reaches the

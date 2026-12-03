@@ -439,3 +439,38 @@ def test_invoice_admin_keeps_the_frozen_fields_read_only(rf) -> None:
     readonly = set(model_admin.get_readonly_fields(request, invoice))
     assert {"status", "total", "group", "number"} <= readonly
     assert model_admin.list_select_related == ("group__account",)
+
+
+def test_invoice_po_fills_orders_without_one(accountant) -> None:
+    group = AccountGroupFactory()
+    t1 = _processed_trip(group, accountant=accountant)
+    t2 = _processed_trip(group, accountant=accountant)
+    t3 = _processed_trip(lead=t2.lead, accountant=accountant)
+    Lead.objects.filter(pk=t1.lead_id).update(po_number="A1")
+    Lead.objects.filter(pk=t2.lead_id).update(po_number="")
+    invoices.create_invoice(
+        group,
+        [t1.pk, t2.pk, t3.pk],
+        invoice_date=date(2026, 11, 1),
+        po_number="B2",
+        memo="",
+        user=accountant,
+    )
+    t1.lead.refresh_from_db()
+    t2.lead.refresh_from_db()
+    assert (t1.lead.po_number, t2.lead.po_number) == ("A1", "B2")
+
+
+def test_blank_invoice_po_writes_nothing(accountant) -> None:
+    group = AccountGroupFactory()
+    trip = _processed_trip(group, accountant=accountant)
+    invoices.create_invoice(
+        group,
+        [trip.pk],
+        invoice_date=date(2026, 11, 1),
+        po_number="",
+        memo="",
+        user=accountant,
+    )
+    trip.lead.refresh_from_db()
+    assert trip.lead.po_number == ""

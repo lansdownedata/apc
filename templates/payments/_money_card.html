@@ -110,7 +110,21 @@
           </div>
           <div>
             <div class="text-[10.5px] text-muted uppercase tracking-wide font-medium mb-0.5">PO number</div>
+            {% if user.has_payments_access %}
+            <div x-data="orderPo({ url: '{% url 'order_set_po' lead.pk %}', po: {{ lead.po_number|json_string }} })">
+              <div class="flex items-center gap-1.5">
+                <input type="text" maxlength="64" x-model="po" aria-label="PO number" class="field num w-32 text-[13px]" @keydown.enter.prevent="save()">
+                <button type="button" class="text-[12px] font-medium text-goldd hover:underline focus-visible:underline focus-gold rounded disabled:opacity-50" :disabled="busy" @click="save()">Save</button>
+              </div>
+              <div class="mt-1">
+                {% if billed_group.po_required and not lead.po_number %}<span class="inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-semibold chip-warn">PO missing</span>{% elif lead.po_number %}<span class="inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-semibold chip-ok">PO {{ lead.po_number }}</span>{% endif %}
+              </div>
+            </div>
+            {% else %}
             <div class="num text-ink text-[13px]">{{ lead.po_number|default:"None" }}</div>
+            {% if billed_group.po_required and not lead.po_number %}<span class="inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-semibold chip-warn">PO missing</span>{% elif lead.po_number %}<span class="inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-semibold chip-ok">PO {{ lead.po_number }}</span>{% endif %}
+            {% endif %}
+            {% if billed_group.po_required and not lead.po_number %}<p class="text-[11.5px] text-muted mt-1">Can't be invoiced until the PO is entered.</p>{% endif %}
           </div>
           <div>
             <div class="text-[10.5px] text-muted uppercase tracking-wide font-medium mb-0.5">Invoice</div>

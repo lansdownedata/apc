@@ -10,6 +10,7 @@ from django.utils.http import content_disposition_header
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.accounts.permissions import owner_admin_required
+from apps.reports import registry
 
 from . import services
 from .models import ImportRun
@@ -43,8 +44,12 @@ def _result(run: ImportRun) -> str:
     """The history page's Result cell: what an import did (or would do), or what an export
     pulled and through which filters — "Exported 1,204 contacts — Customers, search 'acme'"."""
     if run.kind == ImportRun.Kind.EXPORT:
-        noun = get_screen(run.screen).noun.removesuffix("s")
+        noun = SCREENS[run.screen].noun.removesuffix("s") if run.screen in SCREENS else "row"
         text = f"Exported {_plural(run.counts.get('rows', 0), noun)}"
+        if run.screen == ImportRun.Screen.REPORTS:
+            key = run.filters.get("report", "")
+            report = registry.get(key)
+            return f"{text} of {report.title if report else key}"
         parts = [
             labels.get(run.filters[key], run.filters[key])
             for key, labels in FILTER_LABELS.items()
@@ -80,9 +85,12 @@ def _cell(row: dict, column: str) -> str:
 @owner_admin_required
 @require_GET
 def history(request: HttpRequest) -> HttpResponse:
+    # The import screens, plus Reports: report exports are logged here too (spec 2026-12-02).
+    screens = [(slug, screen.noun.title()) for slug, screen in SCREENS.items()]
+    screens.append((ImportRun.Screen.REPORTS.value, ImportRun.Screen.REPORTS.label))
     screen_filter = request.GET.get("screen", "")
     runs = ImportRun.objects.select_related("user").defer("rows")  # the Result reads counts
-    if screen_filter in SCREENS:
+    if screen_filter in dict(screens):
         runs = runs.filter(screen=screen_filter)
     else:
         screen_filter = ""
@@ -96,7 +104,7 @@ def history(request: HttpRequest) -> HttpResponse:
             "page_obj": page_obj,
             "runs": page_obj.object_list,
             "screen_filter": screen_filter,
-            "screens": [(slug, screen.noun.title()) for slug, screen in SCREENS.items()],
+            "screens": screens,
             "nav": screen_filter or "contacts",
             "page_title": "Import history",
         },

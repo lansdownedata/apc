@@ -192,8 +192,8 @@ def test_query_count_is_bounded_for_fifty_orders():
 
     assert len(many) == len(few)
     assert (
-        len(many) <= 26
-    )  # +complaints, +farm-in, +2 schedules, +1 dispatch config, +1 message rows
+        len(many) <= 30
+    )  # +complaints, +farm-in, +2 schedules, +1 dispatch config, +1 message rows, +4 snapshot
 
 
 def test_a_disabled_config_makes_the_job_a_no_op():

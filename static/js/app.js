@@ -923,7 +923,7 @@ function billToAccount(opts) {
             ${radio("bill-how", "card", !opts.onAccount, "Card", "50% deposit, balance charged 30 days before pickup.")}
             ${radio("bill-how", "account", opts.onAccount, "Billing account", "No deposit. Each trip is invoiced to the group below on its terms.")}
             <fieldset class="grid gap-1.5 mt-1 pl-6"><legend class="text-[11px] font-medium text-muted mb-1">Bill to</legend>${rows}</fieldset>
-            <label class="block pl-6"><span class="block text-[11px] font-medium text-muted mb-1">PO number (when the group needs one)</span>
+            <label class="block pl-6"><span class="block text-[11px] font-medium text-muted mb-1">PO number (can be added later)</span>
               <input id="bill-po" type="text" maxlength="64" class="field w-full num" value="${escapeHtml(opts.po || "")}"></label>
             <p class="text-[11.5px] text-muted">Billing to an account is refused while card money is collected or held on the order. Back to card: the deposit is owed again, and the group and PO are cleared.</p>
           </div>`,
@@ -952,6 +952,25 @@ function billToAccount(opts) {
   };
 }
 window.billToAccount = billToAccount;
+
+/* The PO field on an account order's money card: saves on its own, no reload. */
+function orderPo(opts) {
+  return {
+    po: opts.po,
+    busy: false,
+    async save() {
+      this.busy = true;
+      try {
+        await postForm(opts.url, { po_number: this.po });
+        window.location.reload();
+      } catch (e) {
+        Alpine.store("toast").push({ type: "danger", title: e.message || "That didn't save." });
+        this.busy = false;
+      }
+    },
+  };
+}
+window.orderPo = orderPo;
 
 /* -------------------------------------------------- Excel import / export (APC-141) */
 /* The "Excel" menu on the Contacts and Vendors headers — templates/imports/_excel_menu.html.
@@ -6760,3 +6779,383 @@ function customerAsk() {
   };
 }
 window.customerAsk = customerAsk;
+
+/* ------------------------------------------------------------ reports (spec 2026-12-02 §7)
+ * rangePicker: the pickup-date control on a report page and on a dashboard card
+ * (templates/reports/_range_picker.html). Its config is a json_script (ranges.picker_config):
+ * the current range, each preset's dates today, and how Apply acts. A preset or two days
+ * picked on the inline flatpickr calendar make a draft; nothing changes until Apply.
+ *   mode "navigate": reopen this page with the new dates, keeping Show and sort, page 1.
+ *   mode "post": send `preset` or `start` + `end` to `url`, then reload. */
+function rangePicker(configId) {
+  const config = JSON.parse(document.getElementById(configId).textContent);
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const thisYear = Number(config.today.slice(0, 4));
+  const fresh = () => ({ preset: config.preset === "custom" ? "" : config.preset, start: config.start, end: config.end });
+  return {
+    open: false,
+    busy: false,
+    presets: config.presets,
+    draft: fresh(),
+    _fp: null,
+
+    toggle() {
+      if (this.open) return this.close(true);
+      this.draft = fresh();
+      this.open = true;
+      this.$nextTick(() => {
+        this._calendar();
+        this._place();
+      });
+    },
+    /* Keep the popover inside the window: a card's date button can sit at either edge of
+       the grid, so shift the popover left or right by however much it would overflow. */
+    _place() {
+      const pop = this.$refs.pop;
+      if (!pop) return;
+      pop.style.left = "";
+      const left = pop.offsetParent ? pop.offsetParent.getBoundingClientRect().left : 0;
+      const edge = 16;
+      const right = left + pop.offsetWidth;
+      let shift = 0;
+      if (right > window.innerWidth - edge) shift = window.innerWidth - edge - right;
+      if (left + shift < edge) shift = edge - left;
+      if (shift) pop.style.left = `${shift}px`;
+    },
+    close(refocus = false) {
+      if (!this.open) return;
+      this.open = false;
+      if (refocus) this.$refs.button.focus();
+    },
+    _calendar() {
+      const dates = [this.draft.start, this.draft.end];
+      if (this._fp) {
+        this._fp.setDate(dates, false);
+        this._fp.jumpToDate(this.draft.start);
+        return;
+      }
+      if (typeof window.flatpickr === "undefined") return;
+      this._fp = window.flatpickr(this.$refs.cal, {
+        ...FP_BASE,
+        inline: true,
+        mode: "range",
+        dateFormat: "Y-m-d",
+        defaultDate: dates,
+        onChange: (picked, str, fp) => {
+          const iso = (d) => fp.formatDate(d, "Y-m-d");
+          this.draft = {
+            preset: "",
+            start: picked[0] ? iso(picked[0]) : "",
+            end: picked[1] ? iso(picked[1]) : "",
+          };
+        },
+      });
+    },
+    pickPreset(p) {
+      this.draft = { preset: p.id, start: p.start, end: p.end };
+      if (this._fp) {
+        this._fp.setDate([p.start, p.end], false);
+        this._fp.jumpToDate(p.start);
+      }
+    },
+    /* "Dec 2", with the year only when it isn't this year. */
+    shortDate(iso) {
+      if (!iso) return "";
+      const [y, m, d] = iso.split("-").map(Number);
+      return `${MONTHS[m - 1]} ${d}` + (y === thisYear ? "" : `, ${y}`);
+    },
+    _fields() {
+      return this.draft.preset ? { preset: this.draft.preset } : { start: this.draft.start, end: this.draft.end };
+    },
+    async apply() {
+      if (!this.draft.end) return;
+      if (config.mode === "post") return this._post();
+      const params = new URLSearchParams(window.location.search);
+      ["preset", "start", "end", "page"].forEach((k) => params.delete(k));
+      Object.entries(this._fields()).forEach(([k, v]) => params.set(k, v));
+      window.location.href = `${window.location.pathname}?${params}`;
+    },
+    async _post() {
+      this.busy = true;
+      try {
+        const resp = await fetch(config.url, {
+          method: "POST",
+          headers: { "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
+          body: new URLSearchParams(this._fields()),
+        });
+        if (!resp.ok) throw new Error(resp.statusText);
+        window.location.reload();
+      } catch (e) {
+        this.busy = false;
+        Alpine.store("toast").push({ type: "danger", title: "Could not change the dates" });
+      }
+    },
+  };
+}
+window.rangePicker = rangePicker;
+
+/* reportDetail: the report page (templates/reports/report.html). A row on the table opens a
+ * side panel with every column of that row, read from the page's json_script ("report-rows",
+ * one entry per row on this page, in table order). Esc and the backdrop close it, and focus
+ * goes back to the row. Also holds "Copy link", which copies the page's URL state, and
+ * Export, which fetches the file so the button can show it working and a failure toasts
+ * (the links keep their hrefs, so without JS they still download). */
+function reportDetail() {
+  return {
+    rows: [],
+    current: null,
+    _opener: null,
+    exporting: false,
+
+    init() {
+      const el = document.getElementById("report-rows");
+      this.rows = el ? JSON.parse(el.textContent) : [];
+    },
+    openRow(i) {
+      this.current = this.rows[i] || null;
+      this._opener = document.activeElement;
+      this.$nextTick(() => this.$refs.close && this.$refs.close.focus());
+    },
+    close() {
+      if (!this.current) return;
+      this.current = null;
+      if (this._opener && this._opener.focus) this._opener.focus();
+    },
+    _first() {
+      const cell = this.current && this.current.cells[0];
+      return (cell ? cell.value : "").split(" · ");
+    },
+    get title() {
+      return this._first()[0];
+    },
+    get subtitle() {
+      return this._first().slice(1).join(" · ");
+    },
+    /* Every column, empty ones included (the panel shows those as "None"). */
+    get cells() {
+      return this.current ? this.current.cells : [];
+    },
+    get toneClass() {
+      const tone = this.current && this.current.tone;
+      if (tone === "danger") return "chip-danger";
+      if (tone === "warn") return "chip-warn";
+      return "bg-surface2 text-muted";
+    },
+    async copyLink(link) {
+      const absolute = new URL(link, window.location.origin).href;
+      try {
+        await navigator.clipboard.writeText(absolute);
+        Alpine.store("toast").push({
+          type: "success",
+          title: "Link copied",
+          message: "It opens this report with the same dates, filters and sort.",
+        });
+      } catch (e) {
+        Alpine.store("toast").push({ type: "danger", title: "Could not copy the link" });
+      }
+    },
+    async exportFile(url) {
+      if (this.exporting) return;
+      this.exporting = true;
+      try {
+        const resp = await fetch(url, { credentials: "same-origin" });
+        if (!resp.ok) throw new Error(`The server answered ${resp.status}`);
+        const blob = await resp.blob();
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = href;
+        a.download = exportFilename(resp.headers.get("Content-Disposition")) || "report";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(href), 0);
+      } catch (e) {
+        Alpine.store("toast").push({ type: "danger", title: "Could not export the report", message: "Try again in a moment." });
+      } finally {
+        this.exporting = false;
+      }
+    },
+  };
+}
+window.reportDetail = reportDetail;
+
+/* The file name from a Content-Disposition header: the RFC 5987 `filename*` when present
+ * (Django sends it for non-ASCII names), else the quoted or bare `filename`. */
+function exportFilename(header) {
+  if (!header) return "";
+  const star = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(header);
+  if (star) {
+    try { return decodeURIComponent(star[1].trim()); } catch (e) { /* fall through */ }
+  }
+  const plain = /filename\s*=\s*"([^"]*)"|filename\s*=\s*([^;]+)/.exec(header);
+  return plain ? (plain[1] || plain[2] || "").trim() : "";
+}
+
+/* reportsDashboard: the Reports home (templates/reports/dashboard.html). Cards render on the
+ * server; this holds edit mode over the layout from the page's json_script
+ * (dashboard_config: layout [{key, size}] in order, the "Add a card" catalog, the save URL).
+ * Move, resize and remove change a draft; a card's place and width are CSS order and --span,
+ * so the server markup stays put. Done saves the whole layout and reloads; Cancel drops it.
+ * A card added from the picker shows a placeholder until Done. */
+function reportsDashboard(configId) {
+  const config = JSON.parse(document.getElementById(configId).textContent);
+  const SPANS = { S: 3, M: 4, L: 6, XL: 12 };
+  const reports = {};
+  config.catalog.forEach((g) => g.reports.forEach((r) => { reports[r.key] = r; }));
+  const rendered = new Set(config.layout.map((c) => c.key));
+  const saved = () => config.layout.map((c) => ({ ...c }));
+  return {
+    editing: false,
+    busy: false,
+    layout: saved(),
+    sizes: [
+      { code: "S", name: "small" },
+      { code: "M", name: "medium" },
+      { code: "L", name: "large" },
+      { code: "XL", name: "full width" },
+    ],
+
+    init() {
+      this._onAdd = (e) => this.add(e.detail);
+      window.addEventListener("reports-add-card", this._onAdd);
+    },
+    destroy() {
+      window.removeEventListener("reports-add-card", this._onAdd);
+    },
+    index(key) {
+      return this.layout.findIndex((c) => c.key === key);
+    },
+    has(key) {
+      return this.index(key) >= 0;
+    },
+    sizeOf(key) {
+      const card = this.layout.find((c) => c.key === key);
+      return card ? card.size : "L";
+    },
+    largeOf(key) {
+      return ["L", "XL"].includes(this.sizeOf(key));
+    },
+    place(key) {
+      return { "--span": SPANS[this.sizeOf(key)], order: this.index(key) };
+    },
+    titleOf(key) {
+      return (reports[key] || {}).title || key;
+    },
+    questionOf(key) {
+      return (reports[key] || {}).question || "";
+    },
+    /* Cards added in this edit that the server hasn't drawn yet. */
+    pending() {
+      return this.layout.filter((c) => !rendered.has(c.key));
+    },
+    startEdit() {
+      this.editing = true;
+    },
+    cancel() {
+      this.layout = saved();
+      this.editing = false;
+    },
+    move(key, step) {
+      const i = this.index(key);
+      const j = i + step;
+      if (i < 0 || j < 0 || j >= this.layout.length) return;
+      const next = this.layout.slice();
+      [next[i], next[j]] = [next[j], next[i]];
+      this.layout = next;
+    },
+    resize(key, size) {
+      this.layout = this.layout.map((c) => (c.key === key ? { ...c, size } : c));
+    },
+    remove(key) {
+      this.layout = this.layout.filter((c) => c.key !== key);
+    },
+    add(key) {
+      if (!reports[key]) return;
+      if (!this.has(key)) this.layout = [...this.layout, { key, size: "L" }];
+      this.editing = true;
+      Alpine.store("modal").close();
+    },
+    /* The picker: every report this admin may see, grouped; its Add buttons fire
+       "reports-add-card" because the modal's html sits outside this component. */
+    openCatalog() {
+      const item = (r) => {
+        const action = this.has(r.key)
+          ? '<button type="button" disabled class="shrink-0 min-h-9 px-3 rounded-lg text-[12.5px] font-medium text-muted">On dashboard</button>'
+          : `<button type="button" data-add-card="${escapeHtml(r.key)}" onclick="window.dispatchEvent(new CustomEvent('reports-add-card', { detail: this.dataset.addCard }))" class="shrink-0 min-h-9 px-3.5 rounded-lg ring-1 ring-line bg-surface text-[13px] font-medium text-ink hover:bg-surface2 focus-gold">Add</button>`;
+        return `<div class="flex items-center gap-3 py-2.5 border-t border-line">
+            <div class="flex-1 min-w-0"><div class="text-[13.5px] font-semibold text-ink">${escapeHtml(r.title)}</div>
+            <div class="text-[12.5px] text-muted">${escapeHtml(r.question)}</div></div>${action}</div>`;
+      };
+      const html = config.catalog
+        .map((g) => `<div class="mt-3 text-left"><div class="pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted">${escapeHtml(g.group)}</div>${g.reports.map(item).join("")}</div>`)
+        .join("");
+      Alpine.store("modal").show({
+        title: "Add a card",
+        message: "Every report has a card. New reports show up here when they're added.",
+        html,
+        variant: "gold",
+        confirmText: "Close",
+        showCancel: false,
+      });
+    },
+    async save() {
+      this.busy = true;
+      try {
+        const resp = await fetch(config.layout_url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
+          body: JSON.stringify(this.layout),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) throw new Error(data.error || "");
+        window.location.reload();
+      } catch (e) {
+        this.busy = false;
+        Alpine.store("toast").push({ type: "danger", title: "Could not save the dashboard", message: e.message });
+      }
+    },
+  };
+}
+window.reportsDashboard = reportsDashboard;
+
+/* reportDashboardToggle: "Add to dashboard" / "On the dashboard" on a report page. Reads its
+ * URL and state from data-url and data-on; the label changes in place, no reload. */
+function reportDashboardToggle() {
+  return {
+    on: false,
+    busy: false,
+    url: "",
+    init() {
+      this.on = this.$el.dataset.on === "true";
+      this.url = this.$el.dataset.url;
+    },
+    /* Adding is instant; removing takes the card off every admin's dashboard, so ask. */
+    toggle() {
+      if (!this.on) return this.send();
+      Alpine.store("modal").confirm({
+        title: "Remove from the dashboard?",
+        message: "Remove this card from the dashboard for every admin?",
+        variant: "danger",
+        confirmText: "Remove",
+        onConfirm: () => this.send(),
+      });
+    },
+    async send() {
+      this.busy = true;
+      try {
+        const resp = await fetch(this.url, {
+          method: "POST",
+          headers: { "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) throw new Error(data.error || "");
+        this.on = data.on_dashboard;
+      } catch (e) {
+        Alpine.store("toast").push({ type: "danger", title: "Could not change the dashboard", message: e.message });
+      } finally {
+        this.busy = false;
+      }
+    },
+  };
+}
+window.reportDashboardToggle = reportDashboardToggle;

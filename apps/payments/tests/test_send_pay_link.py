@@ -95,3 +95,31 @@ def test_get_not_allowed(client):
     lead = _setup(phone="+15715551212")
     _owner_client(client)
     assert client.get(reverse("order_send_pay_link", args=[lead.pk])).status_code == 405
+
+
+def test_a_successful_send_stamps_pay_link_sent_at(client):
+    lead = _setup(phone="+15715551212")
+    _owner_client(client)
+    with patch("apps.integrations.podium.send_message", return_value={"uid": "m1"}):
+        client.post(reverse("order_send_pay_link", args=[lead.pk]))
+    lead.payment.refresh_from_db()
+    assert lead.payment.pay_link_sent_at is not None
+
+
+def test_a_podium_failure_leaves_pay_link_sent_at_empty(client):
+    from apps.integrations.podium import PodiumAPIError
+
+    lead = _setup(phone="+15715551212")
+    _owner_client(client)
+    with patch("apps.integrations.podium.send_message", side_effect=PodiumAPIError("boom")):
+        client.post(reverse("order_send_pay_link", args=[lead.pk]))
+    lead.payment.refresh_from_db()
+    assert lead.payment.pay_link_sent_at is None
+
+
+def test_a_payment_error_leaves_pay_link_sent_at_empty(client):
+    lead = _setup(phone="", email="")
+    _owner_client(client)
+    client.post(reverse("order_send_pay_link", args=[lead.pk]))
+    lead.payment.refresh_from_db()
+    assert lead.payment.pay_link_sent_at is None

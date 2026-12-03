@@ -530,6 +530,19 @@ def remaining_balance(lead) -> Decimal:
     return leftover if leftover > ZERO else ZERO
 
 
+def remaining_balances(leads, collected: dict[int, Decimal] | None = None) -> dict[int, Decimal]:
+    """`remaining_balance` for many orders, {lead id: owed}, with one ledger query instead
+    of several per order. Prefetch the leads' `reservations` (the total reads them). Pass
+    `collected` from `ledger.collected_by_lead` when the caller already has it."""
+    if collected is None:
+        collected = ledger.collected_by_lead([lead.pk for lead in leads])
+    owed = {}
+    for lead in leads:
+        leftover = Decimal(lead.quote_total) - collected.get(lead.pk, ZERO)
+        owed[lead.pk] = leftover if leftover > ZERO else ZERO
+    return owed
+
+
 def open_trip_link(plan: PaymentPlan) -> Charge | None:
     """The newest open pay-link intent for a trip that still owes exactly its amount."""
     from . import trip_money
@@ -644,18 +657,15 @@ def _store_card(plan: PaymentPlan, payment_method, charge: Charge | None = None)
     """
     if payment_method is None:
         return
+    fields = ["stripe_payment_method_id", "card_brand", "card_last4", "updated_at"]
+    if plan.stripe_payment_method_id != payment_method.id:
+        plan.card_changed_at = timezone.now()  # a first card counts as a change too
+        fields.append("card_changed_at")
     plan.stripe_payment_method_id = payment_method.id
     card = getattr(payment_method, "card", None)
     plan.card_brand = card.brand if card else ""
     plan.card_last4 = card.last4 if card else ""
-    plan.save(
-        update_fields=[
-            "stripe_payment_method_id",
-            "card_brand",
-            "card_last4",
-            "updated_at",
-        ]
-    )
+    plan.save(update_fields=fields)
     if charge is not None and (plan.card_brand or plan.card_last4):
         charge.card_brand = plan.card_brand
         charge.card_last4 = plan.card_last4
@@ -1523,7 +1533,12 @@ def send_pay_link(lead, *, base_url: str, sender_name: str) -> str:
     trip = _open_trip_for(lead)
     what = f"trip {trip.reference}" if trip is not None else f"reservation {lead.quote_no}"
     values = {"pay_link": link, "payment_for": what}
-    return _send_link(lead, "send_pay_link", values, sender_name=sender_name)
+    channel = _send_link(lead, "send_pay_link", values, sender_name=sender_name)
+    plan = getattr(lead, "payment", None)
+    if plan is not None:
+        plan.pay_link_sent_at = timezone.now()
+        plan.save(update_fields=["pay_link_sent_at", "updated_at"])
+    return channel
 
 
 def _open_trip_for(lead):
