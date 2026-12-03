@@ -115,6 +115,7 @@ def _row(trip: Reservation, assignment: Assignment, hours: float) -> Row:
         sort={
             "order": trip.pk,
             "pickup": trip.pickup_at,
+            "time_to_pickup": hours,
             "affiliate": vendor.name,
             "phone": phone,
         },

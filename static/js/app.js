@@ -6779,3 +6779,161 @@ function customerAsk() {
   };
 }
 window.customerAsk = customerAsk;
+
+/* ------------------------------------------------------------ reports (spec 2026-12-02 §7)
+ * rangePicker: the pickup-date control on a report page and on a dashboard card
+ * (templates/reports/_range_picker.html). Its config is a json_script (ranges.picker_config):
+ * the current range, each preset's dates today, and how Apply acts. A preset or two days
+ * picked on the inline flatpickr calendar make a draft; nothing changes until Apply.
+ *   mode "navigate": reopen this page with the new dates, keeping Show and sort, page 1.
+ *   mode "post": send `preset` or `start` + `end` to `url`, then reload. */
+function rangePicker(configId) {
+  const config = JSON.parse(document.getElementById(configId).textContent);
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const thisYear = Number(config.today.slice(0, 4));
+  const fresh = () => ({ preset: config.preset === "custom" ? "" : config.preset, start: config.start, end: config.end });
+  return {
+    open: false,
+    busy: false,
+    presets: config.presets,
+    draft: fresh(),
+    _fp: null,
+
+    toggle() {
+      if (this.open) return this.close(true);
+      this.draft = fresh();
+      this.open = true;
+      this.$nextTick(() => this._calendar());
+    },
+    close(refocus = false) {
+      if (!this.open) return;
+      this.open = false;
+      if (refocus) this.$refs.button.focus();
+    },
+    _calendar() {
+      const dates = [this.draft.start, this.draft.end];
+      if (this._fp) {
+        this._fp.setDate(dates, false);
+        this._fp.jumpToDate(this.draft.start);
+        return;
+      }
+      if (typeof window.flatpickr === "undefined") return;
+      this._fp = window.flatpickr(this.$refs.cal, {
+        ...FP_BASE,
+        inline: true,
+        mode: "range",
+        dateFormat: "Y-m-d",
+        defaultDate: dates,
+        onChange: (picked, str, fp) => {
+          const iso = (d) => fp.formatDate(d, "Y-m-d");
+          this.draft = {
+            preset: "",
+            start: picked[0] ? iso(picked[0]) : "",
+            end: picked[1] ? iso(picked[1]) : "",
+          };
+        },
+      });
+    },
+    pickPreset(p) {
+      this.draft = { preset: p.id, start: p.start, end: p.end };
+      if (this._fp) {
+        this._fp.setDate([p.start, p.end], false);
+        this._fp.jumpToDate(p.start);
+      }
+    },
+    /* "Dec 2", with the year only when it isn't this year. */
+    shortDate(iso) {
+      if (!iso) return "";
+      const [y, m, d] = iso.split("-").map(Number);
+      return `${MONTHS[m - 1]} ${d}` + (y === thisYear ? "" : `, ${y}`);
+    },
+    _fields() {
+      return this.draft.preset ? { preset: this.draft.preset } : { start: this.draft.start, end: this.draft.end };
+    },
+    async apply() {
+      if (!this.draft.end) return;
+      if (config.mode === "post") return this._post();
+      const params = new URLSearchParams(window.location.search);
+      ["preset", "start", "end", "page"].forEach((k) => params.delete(k));
+      Object.entries(this._fields()).forEach(([k, v]) => params.set(k, v));
+      window.location.href = `${window.location.pathname}?${params}`;
+    },
+    async _post() {
+      this.busy = true;
+      try {
+        const resp = await fetch(config.url, {
+          method: "POST",
+          headers: { "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
+          body: new URLSearchParams(this._fields()),
+        });
+        if (!resp.ok) throw new Error(resp.statusText);
+        window.location.reload();
+      } catch (e) {
+        this.busy = false;
+        Alpine.store("toast").push({ type: "danger", title: "Could not change the dates" });
+      }
+    },
+  };
+}
+window.rangePicker = rangePicker;
+
+/* reportDetail: the report page (templates/reports/report.html). A row on the table opens a
+ * side panel with every column of that row, read from the page's json_script ("report-rows",
+ * one entry per row on this page, in table order). Esc and the backdrop close it, and focus
+ * goes back to the row. Also holds "Copy link", which copies the page's URL state. */
+function reportDetail() {
+  return {
+    rows: [],
+    current: null,
+    _opener: null,
+
+    init() {
+      const el = document.getElementById("report-rows");
+      this.rows = el ? JSON.parse(el.textContent) : [];
+    },
+    openRow(i) {
+      this.current = this.rows[i] || null;
+      this._opener = document.activeElement;
+      this.$nextTick(() => this.$refs.close && this.$refs.close.focus());
+    },
+    close() {
+      if (!this.current) return;
+      this.current = null;
+      if (this._opener && this._opener.focus) this._opener.focus();
+    },
+    _first() {
+      const cell = this.current && this.current.cells[0];
+      return (cell ? cell.value : "").split(" · ");
+    },
+    get title() {
+      return this._first()[0];
+    },
+    get subtitle() {
+      return this._first().slice(1).join(" · ");
+    },
+    /* Every column with something in it (an empty one says nothing). */
+    get cells() {
+      return this.current ? this.current.cells.filter((c) => c.value) : [];
+    },
+    get toneClass() {
+      const tone = this.current && this.current.tone;
+      if (tone === "danger") return "chip-danger";
+      if (tone === "warn") return "chip-warn";
+      return "bg-surface2 text-muted";
+    },
+    async copyLink(link) {
+      const absolute = new URL(link, window.location.origin).href;
+      try {
+        await navigator.clipboard.writeText(absolute);
+        Alpine.store("toast").push({
+          type: "success",
+          title: "Link copied",
+          message: "It opens this report with the same dates, filters and sort.",
+        });
+      } catch (e) {
+        Alpine.store("toast").push({ type: "danger", title: "Could not copy the link" });
+      }
+    },
+  };
+}
+window.reportDetail = reportDetail;

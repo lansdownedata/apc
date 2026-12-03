@@ -1,0 +1,52 @@
+{% comment %}
+The pickup-date control on a report page and on a dashboard card (spec 2026-12-02 §7.1): a button
+with the range's name, and a popover with the six presets and a flatpickr range calendar
+(start, then end) with Apply and Cancel. Include with picker (ranges.picker_config: the
+current range, each preset's dates, and how Apply acts), picker_id (unique on the page) and
+label (the range's name). rangePicker() in static/js/app.js does the rest.
+{% endcomment %}
+{% with json_id="range-"|add:picker_id %}
+{{ picker|json_script:json_id }}
+<div class="relative" x-data="rangePicker('{{ json_id }}')"
+     @click.outside="$event.target.isConnected && close()" @keydown.escape.window="open && close(true)">
+  <button type="button" x-ref="button" @click="toggle()"
+          aria-haspopup="dialog" :aria-expanded="open.toString()" aria-label="Pickup dates: {{ label }}. Change dates"
+          class="inline-flex items-center gap-2 min-h-[36px] px-3 rounded-lg ring-1 ring-line bg-surface text-[12.5px] font-medium text-ink whitespace-nowrap hover:bg-surface2 focus-gold">
+    <i class="ti ti-calendar text-[15px] text-goldd" aria-hidden="true"></i>
+    {{ label }}
+    <i class="ti ti-chevron-down text-[13px] text-muted" aria-hidden="true"></i>
+  </button>
+  <div x-show="open" x-cloak x-transition role="dialog" aria-label="Pickup dates"
+       class="absolute left-0 mt-2 z-40 w-[560px] max-w-[calc(100vw-2rem)] bg-surface rounded-xl shadow-2xl ring-1 ring-line p-3 flex flex-col sm:flex-row gap-3">
+    <div class="sm:w-40 shrink-0 flex flex-col gap-0.5 sm:pr-3 sm:border-r sm:border-line">
+      <div class="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">Quick ranges</div>
+      <template x-for="p in presets" :key="p.id">
+        <button type="button" @click="pickPreset(p)" :aria-pressed="(draft.preset === p.id).toString()"
+                class="text-left text-[13px] px-2.5 py-2 rounded-lg focus-gold"
+                :class="draft.preset === p.id ? 'bg-goldl text-goldd font-semibold' : 'text-ink hover:bg-surface2'"
+                x-text="p.label"></button>
+      </template>
+    </div>
+    <div class="flex-1 min-w-0 flex flex-col gap-3">
+      <div class="flex gap-2">
+        <div class="flex-1 min-w-0 rounded-lg ring-1 ring-line px-3 py-2">
+          <div class="text-[11px] font-semibold text-muted">Start</div>
+          <div class="text-[13px] font-medium text-ink" x-text="shortDate(draft.start)"></div>
+        </div>
+        <div class="flex-1 min-w-0 rounded-lg ring-1 px-3 py-2" :class="draft.end ? 'ring-line' : 'ring-gold'">
+          <div class="text-[11px] font-semibold text-muted">End</div>
+          <div class="text-[13px] font-medium text-ink" x-text="draft.end ? shortDate(draft.end) : 'Pick an end date'"></div>
+        </div>
+      </div>
+      <input type="hidden" x-ref="cal">
+      <div class="flex flex-wrap items-center gap-2 pt-3 border-t border-line">
+        <span class="flex-1 min-w-[10rem] text-[12px] text-muted" x-text="draft.end ? 'Pickup dates, in each trip’s time zone.' : 'Now pick the end date.'"></span>
+        <button type="button" @click="close(true)"
+                class="text-[13px] font-medium px-3.5 py-2 rounded-lg ring-1 ring-line bg-surface text-ink hover:bg-surface2 focus-gold">Cancel</button>
+        <button type="button" @click="apply()" :disabled="!draft.end || busy"
+                class="btn-gold text-[13px] font-semibold px-4 py-2 rounded-lg focus-gold disabled:opacity-50">Apply</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endwith %}

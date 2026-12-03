@@ -77,3 +77,27 @@ def query_params(rng: DateRange) -> dict[str, str]:
     if rng.preset == CUSTOM:
         return {"start": rng.start.isoformat(), "end": rng.end.isoformat()}
     return {"preset": rng.preset}
+
+
+def picker_config(rng: DateRange, today: date, **action: str) -> dict:
+    """What the shared range picker (`templates/reports/_range_picker.html`) needs: the
+    current range, every preset's dates today, and how Apply acts (`mode` "navigate" moves
+    the page's URL; "post" sends the range to `url`)."""
+    return {
+        "mode": action.get("mode", "navigate"),
+        "url": action.get("url", ""),
+        "preset": rng.preset,
+        "start": rng.start.isoformat(),
+        "end": rng.end.isoformat(),
+        "today": today.isoformat(),
+        "presets": [
+            {
+                "id": key,
+                "label": label,
+                "start": span.start.isoformat(),
+                "end": span.end.isoformat(),
+            }
+            for key, label in PRESETS.items()
+            for span in [_preset(key, today)]
+        ],
+    }

@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block title %}{{ report.title }} · Reports · All Pro Charter{% endblock %}
+
+{% block content %}
+{% comment %}
+One report (spec 2026-12-02 §7, mockup "One report"). Generic over the registry: the header,
+summary, filters and table come from the report's definition, never from per-report markup.
+Every control is a link built from ReportQuery.params(), so the URL holds the whole view.
+{% endcomment %}
+<div class="max-w-[1100px] mx-auto px-4 sm:px-6 py-6 flex flex-col gap-5" x-data="reportDetail()">
+
+  <header class="flex flex-col gap-1.5">
+    <nav aria-label="Breadcrumb" class="flex items-center gap-1.5 text-[12.5px] text-muted">
+      <a href="{% url 'reports_dashboard' %}" class="rounded hover:text-ink hover:underline focus-gold">Reports</a>
+      <span aria-hidden="true">/</span>
+      <span>{{ report.group }}</span>
+    </nav>
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <h1 class="font-display text-[26px] font-semibold text-ink tracking-tight">{{ report.title }}</h1>
+      <div class="relative" x-data="{ open: false }" @click.outside="open = false" @keydown.escape.window="open = false">
+        <button type="button" @click="open = !open" aria-haspopup="menu" :aria-expanded="open.toString()" aria-controls="switch-report"
+                class="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg ring-1 ring-line bg-surface text-[13px] font-medium text-ink hover:bg-surface2 focus-gold">
+          Switch report <i class="ti ti-chevron-down text-[13px] text-muted" aria-hidden="true"></i>
+        </button>
+        <div x-show="open" x-cloak x-transition id="switch-report" role="menu" aria-label="Reports"
+             class="absolute left-0 mt-2 z-40 w-64 bg-surface rounded-xl shadow-2xl ring-1 ring-line py-1.5">
+          {% for g in switch_groups %}
+          <div class="px-3.5 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">{{ g.group }}</div>
+          {% for r in g.reports %}
+          <a role="menuitem" href="{{ r.url }}"{% if r.current %} aria-current="page"{% endif %}
+             class="block px-3.5 py-2 text-[13px] hover:bg-surface2 focus-visible:bg-surface2 focus-visible:outline-none {% if r.current %}font-semibold text-goldd{% else %}text-ink{% endif %}">{{ r.title }}</a>
+          {% endfor %}
+          {% endfor %}
+        </div>
+      </div>
+      <span class="flex-1"></span>
+      <span class="text-[12.5px] text-muted num">As of {{ as_of }}</span>
+    </div>
+    <p class="max-w-[720px] text-[13px] text-muted">{{ report.description }}</p>
+  </header>
+
+  <section aria-label="Summary" class="flex flex-col gap-2">
+    <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <span class="font-display text-[44px] leading-none font-semibold text-ink num">{{ card.big }}</span>
+      <span class="text-[14px] text-ink">{{ card.big_label }}</span>
+    </div>
+    <div class="flex items-center gap-2 min-w-0 text-[13px]">
+      <span class="w-2 h-2 shrink-0 rounded-full {% if card.tone == 'danger' %}bg-danger{% elif card.tone == 'warn' %}bg-warn{% else %}bg-ok{% endif %}" aria-hidden="true"></span>
+      <span class="truncate"><strong class="font-semibold text-ink num">{{ card.stat_value }}</strong> <span class="text-muted">{{ card.stat_text }}</span></span>
+    </div>
+  </section>
+
+  <div class="card">
+    <div class="flex flex-col gap-3 px-5 py-4 border-b border-line">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="mr-1 text-[12.5px] font-medium text-muted">Pickup</span>
+        {% include "reports/_range_picker.html" with picker=range_picker picker_id="page" label=query.range.label %}
+      </div>
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-2.5">
+        {% if chips %}
+        <div role="group" aria-label="Show" class="flex flex-wrap gap-1.5">
+          {% for c in chips %}
+          <a href="{{ c.href }}" aria-current="{{ c.on|yesno:'true,false' }}"
+             class="inline-flex items-center min-h-[34px] px-3 rounded-full text-[12.5px] font-medium focus-gold {% if c.on %}bg-ink text-paper{% else %}bg-surface ring-1 ring-line text-ink hover:bg-surface2{% endif %}">{{ c.label }}</a>
+          {% endfor %}
+        </div>
+        {% endif %}
+        <label class="inline-flex items-center gap-2 min-h-[36px] text-[13px] text-ink cursor-pointer">
+          <input type="checkbox" class="w-4 h-4 accent-gold" data-href="{{ problems_link }}"
+                 {% if query.problems_first %}checked{% endif %} @change="window.location.href = $el.dataset.href">
+          Problems first
+        </label>
+        <span class="flex-1"></span>
+        <button type="button" data-link="{{ copy_link }}" @click="copyLink($el.dataset.link)"
+                class="inline-flex items-center gap-2 min-h-[36px] px-3.5 rounded-lg ring-1 ring-line bg-surface text-[13px] font-medium text-ink hover:bg-surface2 focus-gold">
+          <i class="ti ti-link text-[15px]" aria-hidden="true"></i> Copy link
+        </button>
+      </div>
+    </div>
+
+    {% include "reports/_table.html" %}
+  </div>
+
+  {{ detail_rows|json_script:"report-rows" }}
+  <div x-show="current" x-cloak class="fixed inset-0 z-[55]" @keydown.escape.window="current && close()">
+    <div class="absolute inset-0 bg-ink/40" x-transition.opacity @click="close()"></div>
+    <aside aria-label="Details" class="absolute right-0 top-0 h-full w-full max-w-[420px] bg-surface shadow-2xl overflow-y-auto p-6 flex flex-col gap-5"
+           x-transition:enter="transition ease-out duration-200" x-transition:enter-start="translate-x-full" x-transition:enter-end="translate-x-0"
+           x-transition:leave="transition ease-in duration-150" x-transition:leave-start="translate-x-0" x-transition:leave-end="translate-x-full">
+      <div class="flex items-start gap-3">
+        <div class="flex-1 min-w-0">
+          <div class="text-[12px] text-muted">{{ report.title }}</div>
+          <h2 class="mt-0.5 font-display text-[20px] font-semibold text-ink break-words" x-text="title"></h2>
+          <div class="text-[13px] text-muted" x-text="subtitle"></div>
+        </div>
+        <button type="button" x-ref="close" @click="close()" aria-label="Close details"
+                class="grid place-items-center w-9 h-9 rounded-lg text-muted hover:bg-surface2 hover:text-ink focus-gold">
+          <i class="ti ti-x text-[18px]" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div><span class="inline-block rounded-full px-2.5 py-1 text-[12px] font-semibold" :class="toneClass" x-text="current?.status"></span></div>
+      <dl class="flex flex-col gap-3 text-[13px]">
+        <template x-for="cell in cells" :key="cell.label">
+          <div class="grid grid-cols-[8rem_minmax(0,1fr)] gap-3">
+            <dt class="text-muted" x-text="cell.label"></dt>
+            <dd class="text-ink break-words" x-text="cell.value"></dd>
+          </div>
+        </template>
+      </dl>
+      <div>
+        <a :href="current?.url" class="btn-gold inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-semibold focus-gold">
+          Open <i class="ti ti-arrow-right text-[15px]" aria-hidden="true"></i>
+        </a>
+      </div>
+    </aside>
+  </div>
+</div>
+{% endblock %}

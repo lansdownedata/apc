@@ -14,6 +14,7 @@ from apps.dispatch.models import Assignment, DispatchAlertConfig, DispatchExcept
 from apps.leads.factories import LeadFactory
 from apps.leads.models import Lead
 from apps.reports import registry
+from apps.reports.query import ReportQuery
 from apps.reports.ranges import resolve
 from apps.reservations.factories import TransferReservationFactory
 from apps.reservations.models import Reservation
@@ -282,3 +283,11 @@ def test_last_alert_none_when_never_alerted_or_other_kind():
         reservation=unsent, kind=DispatchException.Kind.NO_DRIVER_INFO, notified_tier=""
     )
     assert {r.cells["last_alert"] for r in _rows()} == {"None"}
+
+
+def test_time_to_pickup_column_sorts_by_time_left_not_its_text():
+    _covered(_trip(day=0, at=time(14, 59)))
+    _covered(_trip(day=1, at=time(8, 0)))
+    report = registry.get("missing-driver-details")
+    query = ReportQuery.from_params(report, {"sort": "time_to_pickup", "desc": "1"}, TODAY)
+    assert [r.cells["time_to_pickup"] for r in query.apply(_rows())] == ["17 hrs", "45 min"]

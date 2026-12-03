@@ -164,6 +164,7 @@ header, aside, main, .wash-gold {
 .text-ok     { color: rgb(var(--ok)); }
 .text-warn   { color: rgb(var(--warn)); }
 .text-danger { color: rgb(var(--danger)); }
+.bg-ok       { background: rgb(var(--ok)); }
 .bg-warn     { background: rgb(var(--warn)); }
 .bg-danger   { background: rgb(var(--danger)); }
 
