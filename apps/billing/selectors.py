@@ -322,7 +322,7 @@ def paid_by_context(lead) -> dict:
                     for x in (
                         g.invoice_email or "No invoice email yet",
                         labels[g.effective_terms],
-                        "PO number required" if g.po_required else "",
+                        "PO needed before invoicing" if g.po_required else "",
                     )
                     if x
                 ),

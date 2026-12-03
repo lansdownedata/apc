@@ -923,7 +923,7 @@ function billToAccount(opts) {
             ${radio("bill-how", "card", !opts.onAccount, "Card", "50% deposit, balance charged 30 days before pickup.")}
             ${radio("bill-how", "account", opts.onAccount, "Billing account", "No deposit. Each trip is invoiced to the group below on its terms.")}
             <fieldset class="grid gap-1.5 mt-1 pl-6"><legend class="text-[11px] font-medium text-muted mb-1">Bill to</legend>${rows}</fieldset>
-            <label class="block pl-6"><span class="block text-[11px] font-medium text-muted mb-1">PO number (when the group needs one)</span>
+            <label class="block pl-6"><span class="block text-[11px] font-medium text-muted mb-1">PO number (can be added later)</span>
               <input id="bill-po" type="text" maxlength="64" class="field w-full num" value="${escapeHtml(opts.po || "")}"></label>
             <p class="text-[11.5px] text-muted">Billing to an account is refused while card money is collected or held on the order. Back to card: the deposit is owed again, and the group and PO are cleared.</p>
           </div>`,

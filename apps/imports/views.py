@@ -85,9 +85,12 @@ def _cell(row: dict, column: str) -> str:
 @owner_admin_required
 @require_GET
 def history(request: HttpRequest) -> HttpResponse:
+    # The import screens, plus Reports: report exports are logged here too (spec 2026-12-02).
+    screens = [(slug, screen.noun.title()) for slug, screen in SCREENS.items()]
+    screens.append((ImportRun.Screen.REPORTS.value, ImportRun.Screen.REPORTS.label))
     screen_filter = request.GET.get("screen", "")
     runs = ImportRun.objects.select_related("user").defer("rows")  # the Result reads counts
-    if screen_filter in SCREENS:
+    if screen_filter in dict(screens):
         runs = runs.filter(screen=screen_filter)
     else:
         screen_filter = ""
@@ -101,7 +104,7 @@ def history(request: HttpRequest) -> HttpResponse:
             "page_obj": page_obj,
             "runs": page_obj.object_list,
             "screen_filter": screen_filter,
-            "screens": [(slug, screen.noun.title()) for slug, screen in SCREENS.items()],
+            "screens": screens,
             "nav": screen_filter or "contacts",
             "page_title": "Import history",
         },
