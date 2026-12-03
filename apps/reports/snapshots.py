@@ -9,7 +9,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.reports.models import BalanceSnapshot
-from apps.reports.ranges import DateRange
+from apps.reports.ranges import CUSTOM, DateRange, resolve
 
 RETENTION_DAYS = 90
 
@@ -56,7 +56,10 @@ def balance_series(rng: DateRange, today: date, days: int = 7) -> list[dict]:
     for day, pickup, owed, needs_action in rows:
         entry = series[day]
         entry["has_data"] = True
-        if rng.contains(pickup, day):
+        # A preset moves with the calendar ("next 60 days" on Nov 28 is Nov 28 onward);
+        # a custom range stays where the user put it.
+        as_of = rng if rng.preset == CUSTOM else resolve({"preset": rng.preset}, rng.preset, day)
+        if as_of.contains(pickup, day):
             entry["owed"] += owed
             if needs_action:
                 entry["needs_action"] += owed

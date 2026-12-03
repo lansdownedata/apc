@@ -6,8 +6,10 @@ from decimal import Decimal
 import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
-from apps.payments import reports
+from apps.payments import ledger, reports
+from apps.payments.models import JournalEntry
 from apps.payments.tests.test_balance_report import NOW, TODAY, _order
 from apps.reports import snapshots
 from apps.reports.models import BalanceSnapshot
@@ -37,11 +39,6 @@ def test_running_twice_leaves_one_row_per_order_with_latest_figures():
 def test_an_order_paid_off_between_runs_disappears_from_today():
     lead = _order(TODAY + timedelta(days=10))
     snapshots.record_balances(NOW)
-    lead.payment.balance_status = "paid"
-    lead.payment.save(update_fields=["balance_status"])
-    from apps.payments import ledger
-    from apps.payments.models import JournalEntry
-
     ledger.post_capture(
         lead=lead,
         amount=Decimal("1200.00"),
@@ -96,6 +93,26 @@ def test_series_filters_by_pickup_relative_to_each_day_and_flags_missing_days():
     assert empty["has_data"] is False and empty["owed"] == Decimal("0")
 
 
+def test_a_preset_is_re_anchored_to_each_snapshot_day():
+    a = _order(TODAY + timedelta(days=5))
+    nov28 = date(2026, 11, 28)
+    _snap(nov28, a, date(2026, 11, 30), Decimal("100"))
+    assert {s["day"]: s for s in snapshots.balance_series(N60, TODAY)}[nov28]["owed"] == 100
+    custom = DateRange(TODAY, TODAY + timedelta(days=60), "custom", False)
+    assert {s["day"]: s for s in snapshots.balance_series(custom, TODAY)}[nov28]["owed"] == 0
+
+
+def test_record_balances_query_count_does_not_grow_with_orders():
+    _order(TODAY + timedelta(days=45))
+    with CaptureQueriesContext(connection) as few:
+        snapshots.record_balances(NOW)
+    for _ in range(4):
+        _order(TODAY + timedelta(days=45))
+    with CaptureQueriesContext(connection) as many:
+        assert snapshots.record_balances(NOW) == 5
+    assert len(many) == len(few)
+
+
 def test_a_custom_range_is_strict_in_the_series():
     a = _order(TODAY + timedelta(days=5))
     d1 = TODAY - timedelta(days=1)
@@ -144,6 +161,4 @@ def test_run_tasks_records_even_when_tasks_are_disabled():
 
 
 def timezone_today_plus(days: int) -> date:
-    from django.utils import timezone
-
     return timezone.localdate(timezone.now()) + timedelta(days=days)
