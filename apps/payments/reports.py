@@ -377,7 +377,9 @@ def _balance_rank(plan: PaymentPlan, today: date) -> int:
     if plan.balance_status == Bal.FAILED:
         failed = _newest_failed_balance(plan)
         changed = plan.card_changed_at
-        if failed is not None and changed is not None and changed > failed.updated_at:
+        # When the charge was tried: `updated_at` also moves on unrelated re-saves.
+        tried = (failed.attempted_at or failed.updated_at) if failed is not None else None
+        if tried is not None and changed is not None and changed > tried:
             return _NEW_CARD
         return _DECLINED
     due = plan.balance_due_date
@@ -450,6 +452,16 @@ def _earliest_live_trip(lead: Lead):
     return min(live, key=lambda r: (r.pickup_date, r.pickup_at, r.pk), default=None)
 
 
+def _saved_card(plan: PaymentPlan) -> str:
+    """ "Visa ••4417"; the brand alone, or "Saved card", when Stripe gave no last four;
+    "None saved" only when there is no payment method at all."""
+    if not plan.stripe_payment_method_id:
+        return "None saved"
+    if plan.card_last4:
+        return receipts.card_label(plan.card_brand, plan.card_last4)
+    return receipts.card_brand(plan.card_brand) if plan.card_brand else "Saved card"
+
+
 def _customer(lead: Lead) -> str:
     company = lead.contact.company
     return company.name if company else lead.contact.name
@@ -465,7 +477,9 @@ def _balance_row(lead: Lead, trip, owed: Decimal, collected: Decimal, today: dat
     tried, reason = "", ""
     if plan.balance_status == PaymentPlan.BalanceStatus.FAILED:
         failed = _newest_failed_balance(plan)
-        reason = plan.fail_reason or (failed.failure_reason if failed else "")
+        # The balance row's own reason: the payment_failed webhook also writes
+        # `plan.fail_reason` for trip and final-bill declines.
+        reason = failed.failure_reason if failed is not None else plan.fail_reason
         if failed is not None:
             tried = trip_clock_tz(failed.attempted_at or failed.updated_at, trip)
     clock = pickup_clock_tz(trip)
@@ -481,7 +495,7 @@ def _balance_row(lead: Lead, trip, owed: Decimal, collected: Decimal, today: dat
             "contact": lead.contact.name,
             "email": lead.contact.email or "",
             "phone": phone_display(lead.contact.phone),
-            "card": receipts.card_label(plan.card_brand, plan.card_last4) or "None saved",
+            "card": _saved_card(plan),
             "tried_at": tried,
             "reason": reason,
             "due_date": dateformat.format(due, "M j, Y") if due else "",

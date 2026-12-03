@@ -96,6 +96,33 @@ def test_new_card_after_the_failed_attempt_is_not_retried():
     lead = _order(TODAY + timedelta(days=7), balance=Bal.FAILED)
     charge = _failed_charge(lead)
     plan = lead.payment
+    plan.card_changed_at = charge.attempted_at + timedelta(minutes=5)
+    plan.save(update_fields=["card_changed_at"])
+    assert _status(lead) == ("New card, not retried", "danger", True)
+
+
+def test_new_card_compares_with_when_the_charge_was_tried_not_last_saved():
+    """`updated_at` moves on unrelated re-saves; the try is `attempted_at`."""
+    lead = _order(TODAY + timedelta(days=7), balance=Bal.FAILED)
+    charge = _failed_charge(lead)
+    plan = lead.payment
+    plan.card_changed_at = charge.attempted_at + timedelta(days=1)
+    plan.save(update_fields=["card_changed_at"])
+    charge.note = "re-saved later"
+    charge.save(update_fields=["note", "updated_at"])
+    assert charge.updated_at > plan.card_changed_at
+    assert _status(lead) == ("New card, not retried", "danger", True)
+
+
+def test_new_card_falls_back_to_updated_at_without_an_attempt_time():
+    lead = _order(TODAY + timedelta(days=7), balance=Bal.FAILED)
+    charge = _failed_charge(lead)
+    charge.attempted_at = None
+    charge.save(update_fields=["attempted_at", "updated_at"])
+    plan = lead.payment
+    plan.card_changed_at = charge.updated_at - timedelta(minutes=5)
+    plan.save(update_fields=["card_changed_at"])
+    assert _status(lead) == ("Declined", "danger", True)
     plan.card_changed_at = charge.updated_at + timedelta(minutes=5)
     plan.save(update_fields=["card_changed_at"])
     assert _status(lead) == ("New card, not retried", "danger", True)
@@ -105,7 +132,7 @@ def test_failed_balance_is_declined():
     lead = _order(TODAY + timedelta(days=7), balance=Bal.FAILED)
     charge = _failed_charge(lead)
     plan = lead.payment
-    plan.card_changed_at = charge.updated_at - timedelta(days=1)  # changed before the try
+    plan.card_changed_at = charge.attempted_at - timedelta(days=1)  # changed before the try
     plan.save(update_fields=["card_changed_at"])
     assert _status(lead) == ("Declined", "danger", True)
 
@@ -136,6 +163,22 @@ def test_no_card_not_yet_due_is_amber():
 def test_card_due_today_is_charging_today():
     lead = _order(TODAY + timedelta(days=30))
     assert _status(lead) == ("Charging today", "quiet", False)
+
+
+def test_due_date_counts_every_trip_like_the_charge_run():
+    """Ruling: the due date is the earliest pickup over all trips, cancelled ones too, as
+    `charge_due_balances` reads it. Nov 20 (cancelled) puts the due date at Oct 21."""
+    lead = _order(date(2026, 12, 20))
+    TransferReservationFactory(
+        lead=lead,
+        rate=Decimal("0"),
+        pickup_date=date(2026, 11, 20),
+        trip_status=Reservation.TripStatus.CANCELLED,
+    )
+    assert _status(lead) == ("Charge missed", "danger", True)
+    [row] = reports.balance_rows(N60, NOW)
+    assert row.pickup_date == date(2026, 12, 20)
+    assert row.cells["due_date"] == "Oct 21, 2026"
 
 
 def test_card_due_later_charges_on_its_date():
@@ -276,6 +319,37 @@ def test_a_scheduled_row_is_ok_and_has_no_failure_detail():
     assert row.tags == frozenset({"ok"}) and row.problem is False
     assert row.cells["order"] == f"{lead.quote_no} · Marcus Lee"
     assert row.cells["tried_at"] == "" and row.cells["reason"] == ""
+
+
+def test_reason_comes_from_the_failed_balance_charge():
+    """The payment_failed webhook writes `plan.fail_reason` for trip and final charges
+    too, so the balance's own row is the one to read."""
+    lead = _order(date(2026, 12, 9), balance=Bal.FAILED)
+    _failed_charge(lead, reason="Your card was declined.")
+    plan = lead.payment
+    plan.fail_reason = "Trip charge: insufficient funds."
+    plan.save(update_fields=["fail_reason"])
+    [row] = reports.balance_rows(N60, NOW)
+    assert row.cells["reason"] == "Your card was declined."
+
+
+def test_reason_falls_back_to_the_plan_without_a_failed_charge_row():
+    lead = _order(date(2026, 12, 9), balance=Bal.FAILED)
+    plan = lead.payment
+    plan.fail_reason = "Card expired."
+    plan.save(update_fields=["fail_reason"])
+    [row] = reports.balance_rows(N60, NOW)
+    assert row.cells["reason"] == "Card expired."
+
+
+@pytest.mark.parametrize(("brand", "expected"), [("visa", "Visa"), ("", "Saved card")])
+def test_a_saved_card_without_last_four_is_still_saved(brand, expected):
+    lead = _order(date(2027, 1, 15))
+    plan = lead.payment
+    plan.card_brand, plan.card_last4 = brand, ""
+    plan.save(update_fields=["card_brand", "card_last4"])
+    [row] = reports.balance_rows(N60, NOW)
+    assert row.cells["card"] == expected
 
 
 def test_card_less_row_says_so():
