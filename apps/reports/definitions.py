@@ -22,3 +22,21 @@ register(
         card=payments.balance_card,
     )
 )
+
+register(
+    Report(
+        key="unpaid-deposits",
+        title="Unpaid deposits",
+        group="Money",
+        question="Who still owes a deposit, and have they been asked?",
+        description=(
+            "Booked orders where no deposit has been paid. Orders with no pay link sent, or "
+            "a pickup under 14 days away, come first."
+        ),
+        default_preset="n30",
+        filters=(),
+        columns=payments.DEPOSIT_COLUMNS,
+        rows=payments.deposit_rows,
+        card=payments.deposit_card,
+    )
+)
