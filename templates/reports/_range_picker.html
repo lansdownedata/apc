@@ -37,7 +37,8 @@ range's name). rangePicker() in static/js/app.js does the rest.
           <div class="text-[13px] font-medium text-ink" x-text="draft.end ? shortDate(draft.end) : 'Pick an end date'"></div>
         </div>
       </div>
-      <input type="hidden" x-ref="cal">
+      {# flatpickr turns this into a visible text input; the Start and End fields show the dates. #}
+      <input type="hidden" x-ref="cal" class="hidden" tabindex="-1" aria-hidden="true">
       <p class="text-[12px] text-muted" x-text="draft.end ? 'Pickup dates, in each trip’s time zone.' : 'Now pick the end date.'"></p>
       <div class="flex justify-end gap-2 pt-3 border-t border-line">
         <button type="button" @click="close(true)"

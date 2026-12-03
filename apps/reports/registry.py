@@ -52,6 +52,10 @@ class Report:
     columns: tuple[Column, ...]
     rows: Callable[[DateRange, datetime], list[Row]]
     card: Callable[[list[Row], DateRange, datetime], Card]
+    # A dashboard card's row: the first cell key is the lead (main line, then the muted
+    # rest), the others join into the middle cell. Empty = the first visible column, then
+    # the pickup (or the next visible column).
+    card_columns: tuple[str, ...] = ()
     allowed: Callable[[User], bool] = lambda u: u.is_owner_admin
 
 

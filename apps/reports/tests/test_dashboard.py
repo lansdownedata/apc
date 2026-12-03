@@ -14,11 +14,20 @@ from django.utils import timezone
 
 from apps.accounts.factories import UserFactory
 from apps.accounts.models import User
+from apps.billing.tests.test_missing_po_report import _group
+from apps.billing.tests.test_missing_po_report import _order as po_order
+from apps.dispatch.factories import AssignmentFactory
+from apps.dispatch.models import Assignment
+from apps.leads.factories import LeadFactory
 from apps.leads.models import Lead
+from apps.payments.factories import PaymentPlanFactory
+from apps.payments.models import PaymentPlan
 from apps.payments.tests.test_balance_report import _order
 from apps.reports import dashboard, registry
 from apps.reports.models import DashboardCard
 from apps.reports.registry import Card, Column, Report, Row
+from apps.reservations.factories import TransferReservationFactory
+from apps.reservations.models import Reservation
 
 pytestmark = pytest.mark.django_db
 
@@ -327,18 +336,110 @@ def test_dashboard_config_lists_layout_and_catalog(client, admin):
     assert 'id="reports-dashboard"' in resp.content.decode()
 
 
+def _deposit_order(days_out: int) -> Lead:
+    """A booked order with no deposit paid: $400, so $200 due at the default 50%."""
+    lead = LeadFactory(status=Lead.Status.BOOKED)
+    TransferReservationFactory(
+        lead=lead,
+        rate=Decimal("400.00"),
+        pickup_date=timezone.localdate() + timedelta(days=days_out),
+    )
+    PaymentPlanFactory(
+        lead=lead,
+        quote_total=Decimal("400.00"),
+        deposit_status=PaymentPlan.DepositStatus.UNSENT,
+    )
+    return lead
+
+
+def _po_order(days_out: int) -> Lead:
+    status = Reservation._meta.get_field("trip_status").default
+    lead = po_order((0, "500.00", status), group=_group())
+    for trip in lead.made:
+        trip.pickup_date = timezone.localdate() + timedelta(days=days_out)
+        trip.save(update_fields=["pickup_date"])
+    return lead
+
+
+def _driverless_trip(days_out: int) -> Reservation:
+    trip = TransferReservationFactory(
+        lead=LeadFactory(status=Lead.Status.BOOKED),
+        pickup_date=timezone.localdate() + timedelta(days=days_out),
+        pickup_timezone="America/New_York",
+        trip_status=Reservation.TripStatus.ASSIGNED,
+    )
+    AssignmentFactory(reservation=trip, status=Assignment.Status.CONFIRMED)
+    return trip
+
+
 def test_query_count_is_constant(client, admin):
+    """Orders feeding every card: a balance, a deposit, a missing PO and a driverless trip."""
+    made = 0
+
     def count(total: int) -> int:
-        while Lead.objects.count() < total:
+        nonlocal made
+        while made < total:
             _order(timezone.localdate() + timedelta(days=10))
+            _deposit_order(10)
+            _po_order(10)
+            _driverless_trip(3)
+            made += 1
         with CaptureQueriesContext(connection) as ctx:
             resp = client.get(reverse("reports_dashboard"))
         assert resp.status_code == 200
+        assert {c["report"].key: len(c["card"].rows) for c in resp.context["cards"]} == {
+            key: 3 for key, _ in DEFAULT
+        }
         return len(ctx.captured_queries)
 
     # The first page load creates the dispatch alert settings row; count from the second.
     client.get(reverse("reports_dashboard"))
     assert count(3) == count(12)
+
+
+# --- card rows (spec 6.3: amount and pickup date in the middle) ---
+
+
+def _card(user, key: str) -> dict:
+    return next(c for c in dashboard.cards_for(user, timezone.now()) if c["report"].key == key)
+
+
+def _day(days_out: int) -> str:
+    day = timezone.localdate() + timedelta(days=days_out)
+    return f"{day:%b} {day.day}"
+
+
+def test_balance_card_rows_show_the_owed_amount_and_pickup_date(admin):
+    lead = _order(timezone.localdate() + timedelta(days=10))
+    (row,) = _card(admin, "unpaid-balances")["rows"]
+    assert (row["primary"], row["detail"]) == (lead.quote_no, f"$1,200 · {_day(10)}")
+
+
+def test_deposit_card_rows_show_the_deposit_due_and_pickup_date(admin):
+    lead = _deposit_order(10)
+    (row,) = _card(admin, "unpaid-deposits")["rows"]
+    assert (row["primary"], row["detail"]) == (lead.quote_no, f"$200 · {_day(10)}")
+
+
+def test_missing_po_card_rows_show_the_amount_once(admin):
+    lead = _po_order(10)
+    (row,) = _card(admin, "missing-po")["rows"]
+    assert row["primary"] == lead.quote_no
+    assert "$" not in row["rest"]
+    assert row["detail"] == f"$500 · {_day(10)}"
+
+
+def test_driver_card_rows_keep_affiliate_and_pickup_time(admin):
+    trip = _driverless_trip(3)
+    (row,) = _card(admin, "missing-driver-details")["rows"]
+    assert row["primary"] == trip.assignments.get().vendor.name
+    assert row["detail"].startswith(_day(3))
+
+
+def test_days_readout_stays_on_the_focused_bar(client, admin):
+    body = client.get(reverse("reports_dashboard")).content.decode()
+    assert '@mouseleave="on = focused ?? 6"' in body
+    assert '@blur="focused = null; on = 6"' in body
 
 
 # --- saving the layout ---
@@ -379,6 +480,9 @@ def test_layout_save_can_empty_the_dashboard(client, admin):
         [{"key": "missing-po"}],
         {"key": "missing-po", "size": "L"},
         ["missing-po"],
+        [{"key": ["missing-po"], "size": "L"}],
+        [{"key": "missing-po", "size": ["L"]}],
+        [{"key": {"a": 1}, "size": "L"}],
     ],
 )
 def test_layout_save_refuses_bad_input(client, admin, payload):
@@ -386,6 +490,25 @@ def test_layout_save_refuses_bad_input(client, admin, payload):
     assert resp.status_code == 400
     assert resp.json()["error"]
     assert _layout() == DEFAULT
+
+
+def test_layout_error_copy_is_plain(client, admin):
+    resp = _post_json(client, "reports_layout", [{"key": "retired-report", "size": "L"}])
+    assert resp.json() == {"error": "That report isn't available."}
+
+
+def test_layout_save_race_on_a_new_card_is_a_409(client, admin, monkeypatch):
+    from django.db import IntegrityError
+
+    DashboardCard.objects.filter(report_key="missing-po").delete()
+
+    def taken(**kw):
+        raise IntegrityError("Duplicate entry")
+
+    monkeypatch.setattr(DashboardCard.objects, "create", taken)
+    resp = _post_json(client, "reports_layout", [{"key": "missing-po", "size": "L"}])
+    assert resp.status_code == 409
+    assert resp.json()["error"]
 
 
 def test_layout_save_refuses_a_body_that_is_not_json(client, admin):
@@ -471,6 +594,29 @@ def test_toggle_removes_then_adds_at_the_end(client, admin):
     assert _layout()[-1] == ("missing-po", "L")
     card = DashboardCard.objects.get(report_key="missing-po")
     assert (card.range_preset, card.range_start, card.range_end) == ("", None, None)
+
+
+def test_toggle_when_another_admin_just_added_it(client, admin, monkeypatch):
+    DashboardCard.objects.filter(report_key="missing-po").delete()
+    real = dashboard.next_position
+
+    def racing() -> int:
+        # The other admin's request lands between our check and our insert.
+        DashboardCard.objects.create(report_key="missing-po", position=99, size="S")
+        return real()
+
+    monkeypatch.setattr(dashboard, "next_position", racing)
+    resp = client.post(reverse("reports_toggle", args=["missing-po"]))
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "on_dashboard": True}
+    assert DashboardCard.objects.filter(report_key="missing-po").count() == 1
+
+
+def test_card_range_and_toggle_refuse_a_report_the_admin_cannot_see(client, admin, fake):
+    fake({"kind": "buckets", "buckets": []}, allowed=lambda u: False)
+    assert _range(client, FAKE, preset="n7").status_code == 403
+    assert client.post(reverse("reports_toggle", args=[FAKE])).status_code == 403
+    assert DashboardCard.objects.filter(report_key=FAKE).exists()
 
 
 def test_toggle_unknown_report_is_404(client, admin):

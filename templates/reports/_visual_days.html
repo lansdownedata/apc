@@ -1,10 +1,11 @@
 {% comment %}
 The days visual (Unpaid balances): one stacked bar per day, needs action at the bottom and
 scheduled to charge above, heights worked out in dashboard._days(). Hover or focus a bar to
-read its day in the readout line; today is selected until then. A day with no snapshot is
+read its day in the readout line (a focused bar keeps it when the mouse leaves); today is
+selected until then. A day with no snapshot is
 an empty outline.
 {% endcomment %}
-<div class="flex flex-col gap-2" x-data="{ on: {{ v.today }} }">
+<div class="flex flex-col gap-2" x-data="{ on: {{ v.today }}, focused: null }">
   <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
     <span class="text-[12px] font-semibold text-ink/80">Last 7 days</span>
     <span role="status" class="text-[12.5px] text-ink/80 num">{% for d in v.days %}<span x-show="on === {{ forloop.counter0 }}"{% if not forloop.last %} style="display: none"{% endif %}>{{ d.readout }}</span>{% endfor %}</span>
@@ -12,7 +13,7 @@ an empty outline.
   <div class="flex items-end gap-2 h-32">
     {% for d in v.days %}
     <button type="button" aria-label="{{ d.readout }}"{% if not d.has_data %} title="No data yet"{% endif %}
-            @mouseenter="on = {{ forloop.counter0 }}" @focus="on = {{ forloop.counter0 }}" @mouseleave="on = {{ v.today }}" @blur="on = {{ v.today }}"
+            @mouseenter="on = {{ forloop.counter0 }}" @focus="focused = on = {{ forloop.counter0 }}" @mouseleave="on = focused ?? {{ v.today }}" @blur="focused = null; on = {{ v.today }}"
             class="flex-1 min-w-0 h-full flex flex-col justify-end items-center gap-1.5 rounded-md cursor-default focus-gold">
       <span class="text-[11.5px] font-semibold text-ink num whitespace-nowrap{% if not forloop.last %} invisible{% endif %}" :class="{ invisible: on !== {{ forloop.counter0 }} }" aria-hidden="true">{% if d.value %}{{ d.value }}{% else %}&nbsp;{% endif %}</span>
       <span class="w-full max-w-11 h-24 flex flex-col justify-end rounded-t-md rounded-b-sm overflow-hidden {% if d.has_data %}bg-surface2{% else %}border border-dashed border-line{% endif %}{% if forloop.last %} outline outline-2 outline-offset-2 outline-ink{% endif %}"

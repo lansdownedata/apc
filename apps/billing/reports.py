@@ -96,6 +96,10 @@ def _row(lead: Lead, trip: Reservation, today, term_labels: dict[str, str]) -> R
             "invoice_email": group.invoice_email,
             "trips": _trips_text(len(done), len(live) - len(done)),
             "order_total": money(total, cents=True),
+            # Dashboard card only (card_columns): not columns, so never on the page or export.
+            "label": f"{lead.quote_no} · {customer}",
+            "amount": money(amount),
+            "pickup_day": day_label(trip.pickup_date),
         },
         sort={
             "order": lead.pk,

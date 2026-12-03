@@ -521,6 +521,9 @@ def _balance_row(lead: Lead, trip, owed: Decimal, collected: Decimal, today: dat
             "due_date": dateformat.format(due, "M j, Y") if due else "",
             "order_total": money(total, cents=True),
             "collected": money(collected, cents=True),
+            # Dashboard card only (card_columns): not a column, so never on the page or export.
+            "amount": money(owed),
+            "pickup_day": day_label(trip.pickup_date),
         },
         sort={"order": lead.pk, "pickup": trip.pickup_at, "owed": owed, "status": rank},
         tags=frozenset({"problem" if problem else "ok"}),
@@ -665,6 +668,9 @@ def _deposit_row(lead: Lead, trip, collected: Decimal, today: date) -> Row:
             "quote_sent": when(lead.quote_sent_at),
             "order_total": money(total, cents=True),
             "collected": money(collected, cents=True),
+            # Dashboard card only (card_columns): not a column, so never on the page or export.
+            "amount": money(due),
+            "pickup_day": day_label(trip.pickup_date),
         },
         sort={"order": lead.pk, "pickup": trip.pickup_at, "deposit_due": due, "days_out": days},
         tags=frozenset({"problem" if problem else "ok"}),

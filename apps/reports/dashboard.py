@@ -13,7 +13,7 @@ from django.utils import timezone
 from apps.accounts.models import User
 
 from . import ranges, registry
-from .format import money
+from .format import SEPARATOR, money, split
 from .models import DashboardCard
 from .ranges import DateRange
 from .registry import Report, Row
@@ -104,21 +104,32 @@ def _visual(visual: dict) -> dict | None:
     return build(visual) if build else None
 
 
-def _rows(report: Report, rows: list[Row]) -> list[dict]:
-    """A card's top rows: the first visible column (main line, then the muted rest), the
-    pickup (or the next visible column), and the status pill."""
+def _card_columns(report: Report) -> tuple[str, ...]:
+    """The cell keys a card row shows (Report.card_columns), else the first visible column
+    then the pickup (or the next visible column)."""
+    if report.card_columns:
+        return report.card_columns
     visible = [c.key for c in report.columns if c.visible]
-    first = visible[0] if visible else ""
-    second = "pickup" if "pickup" in visible[1:] else (visible[1] if len(visible) > 1 else "")
+    if not visible:
+        return ()
+    rest = visible[1:]
+    return (visible[0], "pickup") if "pickup" in rest else tuple(visible[:2])
+
+
+def _rows(report: Report, rows: list[Row]) -> list[dict]:
+    """A card's top rows: the lead cell (main line, then the muted rest), the middle cell
+    (the other card columns joined), and the status pill."""
+    lead, *middle = _card_columns(report) or ("",)
     out = []
     for row in rows:
-        primary, _, rest = (row.cells.get(first, "") or "").partition(" · ")
+        primary, rest = split(row.cells.get(lead, ""))
+        detail = SEPARATOR.join(v for v in (row.cells.get(k, "") for k in middle) if v)
         out.append(
             {
                 "url": row.url,
                 "primary": primary,
                 "rest": rest,
-                "detail": row.cells.get(second, "") if second else "",
+                "detail": detail,
                 "status": row.status,
                 "tone": row.tone,
             }
@@ -186,9 +197,9 @@ def save_layout(user: User, items: object) -> None:
         if not isinstance(item, dict):
             raise LayoutError("Each card needs a key and a size.")
         key, size = item.get("key"), item.get("size")
-        if key not in allowed:
-            raise LayoutError(f"There is no report called {key!r}.")
-        if size not in SPANS:
+        if not isinstance(key, str) or key not in allowed:
+            raise LayoutError("That report isn't available.")
+        if not isinstance(size, str) or size not in SPANS:
             raise LayoutError("A card's size is S, M, L or XL.")
         if any(key == k for k, _ in layout):
             raise LayoutError("A report can be on the dashboard once.")

@@ -22,6 +22,7 @@ register(
         columns=payments.BALANCE_COLUMNS,
         rows=payments.balance_rows,
         card=payments.balance_card,
+        card_columns=("order", "amount", "pickup_day"),
     )
 )
 
@@ -40,6 +41,7 @@ register(
         columns=payments.DEPOSIT_COLUMNS,
         rows=payments.deposit_rows,
         card=payments.deposit_card,
+        card_columns=("order", "amount", "pickup_day"),
     )
 )
 
@@ -59,6 +61,7 @@ register(
         columns=billing.MISSING_PO_COLUMNS,
         rows=billing.missing_po_rows,
         card=billing.missing_po_card,
+        card_columns=("label", "amount", "pickup_day"),
     )
 )
 

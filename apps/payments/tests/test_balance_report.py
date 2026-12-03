@@ -298,6 +298,8 @@ def test_row_cells_detail_tags_and_link():
         "due_date": "Nov 9, 2026",
         "order_total": "$2,400.00",
         "collected": "$1,200.00",
+        "amount": "$1,200",
+        "pickup_day": "Dec 9",
     }
     assert (row.status, row.tone, row.problem) == ("Declined", "danger", True)
     assert row.tags == frozenset({"problem"})
