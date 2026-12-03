@@ -6803,7 +6803,24 @@ function rangePicker(configId) {
       if (this.open) return this.close(true);
       this.draft = fresh();
       this.open = true;
-      this.$nextTick(() => this._calendar());
+      this.$nextTick(() => {
+        this._calendar();
+        this._place();
+      });
+    },
+    /* Keep the popover inside the window: a card's date button can sit at either edge of
+       the grid, so shift the popover left or right by however much it would overflow. */
+    _place() {
+      const pop = this.$refs.pop;
+      if (!pop) return;
+      pop.style.left = "";
+      const left = pop.offsetParent ? pop.offsetParent.getBoundingClientRect().left : 0;
+      const edge = 16;
+      const right = left + pop.offsetWidth;
+      let shift = 0;
+      if (right > window.innerWidth - edge) shift = window.innerWidth - edge - right;
+      if (left + shift < edge) shift = edge - left;
+      if (shift) pop.style.left = `${shift}px`;
     },
     close(refocus = false) {
       if (!this.open) return;
@@ -6937,3 +6954,161 @@ function reportDetail() {
   };
 }
 window.reportDetail = reportDetail;
+
+/* reportsDashboard: the Reports home (templates/reports/dashboard.html). Cards render on the
+ * server; this holds edit mode over the layout from the page's json_script
+ * (dashboard_config: layout [{key, size}] in order, the "Add a card" catalog, the save URL).
+ * Move, resize and remove change a draft; a card's place and width are CSS order and --span,
+ * so the server markup stays put. Done saves the whole layout and reloads; Cancel drops it.
+ * A card added from the picker shows a placeholder until Done. */
+function reportsDashboard(configId) {
+  const config = JSON.parse(document.getElementById(configId).textContent);
+  const SPANS = { S: 3, M: 4, L: 6, XL: 12 };
+  const reports = {};
+  config.catalog.forEach((g) => g.reports.forEach((r) => { reports[r.key] = r; }));
+  const rendered = new Set(config.layout.map((c) => c.key));
+  const saved = () => config.layout.map((c) => ({ ...c }));
+  return {
+    editing: false,
+    busy: false,
+    layout: saved(),
+    sizes: [
+      { code: "S", name: "small" },
+      { code: "M", name: "medium" },
+      { code: "L", name: "large" },
+      { code: "XL", name: "full width" },
+    ],
+
+    init() {
+      this._onAdd = (e) => this.add(e.detail);
+      window.addEventListener("reports-add-card", this._onAdd);
+    },
+    destroy() {
+      window.removeEventListener("reports-add-card", this._onAdd);
+    },
+    index(key) {
+      return this.layout.findIndex((c) => c.key === key);
+    },
+    has(key) {
+      return this.index(key) >= 0;
+    },
+    sizeOf(key) {
+      const card = this.layout.find((c) => c.key === key);
+      return card ? card.size : "L";
+    },
+    largeOf(key) {
+      return ["L", "XL"].includes(this.sizeOf(key));
+    },
+    place(key) {
+      return { "--span": SPANS[this.sizeOf(key)], order: this.index(key) };
+    },
+    titleOf(key) {
+      return (reports[key] || {}).title || key;
+    },
+    questionOf(key) {
+      return (reports[key] || {}).question || "";
+    },
+    /* Cards added in this edit that the server hasn't drawn yet. */
+    pending() {
+      return this.layout.filter((c) => !rendered.has(c.key));
+    },
+    startEdit() {
+      this.editing = true;
+    },
+    cancel() {
+      this.layout = saved();
+      this.editing = false;
+    },
+    move(key, step) {
+      const i = this.index(key);
+      const j = i + step;
+      if (i < 0 || j < 0 || j >= this.layout.length) return;
+      const next = this.layout.slice();
+      [next[i], next[j]] = [next[j], next[i]];
+      this.layout = next;
+    },
+    resize(key, size) {
+      this.layout = this.layout.map((c) => (c.key === key ? { ...c, size } : c));
+    },
+    remove(key) {
+      this.layout = this.layout.filter((c) => c.key !== key);
+    },
+    add(key) {
+      if (!reports[key]) return;
+      if (!this.has(key)) this.layout = [...this.layout, { key, size: "L" }];
+      this.editing = true;
+      Alpine.store("modal").close();
+    },
+    /* The picker: every report this admin may see, grouped; its Add buttons fire
+       "reports-add-card" because the modal's html sits outside this component. */
+    openCatalog() {
+      const item = (r) => {
+        const action = this.has(r.key)
+          ? '<button type="button" disabled class="shrink-0 min-h-9 px-3 rounded-lg text-[12.5px] font-medium text-muted">On dashboard</button>'
+          : `<button type="button" data-add-card="${escapeHtml(r.key)}" onclick="window.dispatchEvent(new CustomEvent('reports-add-card', { detail: this.dataset.addCard }))" class="shrink-0 min-h-9 px-3.5 rounded-lg ring-1 ring-line bg-surface text-[13px] font-medium text-ink hover:bg-surface2 focus-gold">Add</button>`;
+        return `<div class="flex items-center gap-3 py-2.5 border-t border-line">
+            <div class="flex-1 min-w-0"><div class="text-[13.5px] font-semibold text-ink">${escapeHtml(r.title)}</div>
+            <div class="text-[12.5px] text-muted">${escapeHtml(r.question)}</div></div>${action}</div>`;
+      };
+      const html = config.catalog
+        .map((g) => `<div class="mt-3 text-left"><div class="pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted">${escapeHtml(g.group)}</div>${g.reports.map(item).join("")}</div>`)
+        .join("");
+      Alpine.store("modal").show({
+        title: "Add a card",
+        message: "Every report has a card. New reports show up here when they're added.",
+        html,
+        variant: "gold",
+        confirmText: "Close",
+        showCancel: false,
+      });
+    },
+    async save() {
+      this.busy = true;
+      try {
+        const resp = await fetch(config.layout_url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
+          body: JSON.stringify(this.layout),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) throw new Error(data.error || "");
+        window.location.reload();
+      } catch (e) {
+        this.busy = false;
+        Alpine.store("toast").push({ type: "danger", title: "Could not save the dashboard", message: e.message });
+      }
+    },
+  };
+}
+window.reportsDashboard = reportsDashboard;
+
+/* reportDashboardToggle: "Add to dashboard" / "On the dashboard" on a report page. Reads its
+ * URL and state from data-url and data-on; the label changes in place, no reload. */
+function reportDashboardToggle() {
+  return {
+    on: false,
+    busy: false,
+    url: "",
+    init() {
+      this.on = this.$el.dataset.on === "true";
+      this.url = this.$el.dataset.url;
+    },
+    async toggle() {
+      this.busy = true;
+      try {
+        const resp = await fetch(this.url, {
+          method: "POST",
+          headers: { "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) throw new Error(data.error || "");
+        this.on = data.on_dashboard;
+      } catch (e) {
+        Alpine.store("toast").push({ type: "danger", title: "Could not change the dashboard", message: e.message });
+      } finally {
+        this.busy = false;
+      }
+    },
+  };
+}
+window.reportDashboardToggle = reportDashboardToggle;

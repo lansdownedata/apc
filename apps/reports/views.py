@@ -1,22 +1,26 @@
 """The Reports area (spec 2026-12-02 §7, §11). Every page here is generic over the registry:
 nothing in a view or template is written for one report."""
 
+import json
 from dataclasses import replace
+from datetime import date
 from urllib.parse import urlencode
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
-from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBadRequest
-from django.shortcuts import redirect, render
+from django.db import transaction
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseBadRequest, JsonResponse
+from django.shortcuts import render
 from django.urls import reverse
 from django.utils import dateformat, timezone
 from django.utils.http import content_disposition_header
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_GET, require_POST
 
 from apps.accounts.permissions import owner_admin_required
 
-from . import exports, ranges, registry
+from . import dashboard, exports, ranges, registry
+from .models import DashboardCard
 from .query import ALL, ReportQuery
 from .registry import Report, Row
 
@@ -27,11 +31,95 @@ SEPARATOR = " · "
 @login_required
 @owner_admin_required
 def reports_dashboard(request: HttpRequest) -> HttpResponse:
-    """The Reports home. Until the dashboard of cards exists it opens the first report."""
-    reports = registry.visible_to(request.user)
-    if not reports:
+    """The Reports home (spec §6): the shared grid of cards, each for its own saved dates."""
+    now = timezone.now()
+    cards = dashboard.cards_for(request.user, now)
+    local = timezone.localtime(now)
+    return render(
+        request,
+        "reports/dashboard.html",
+        {
+            "nav": "reports",
+            "cards": cards,
+            "as_of": f"{dateformat.format(local, 'g:i A')} {local.tzname()}",
+            "dashboard_config": {
+                "layout": [{"key": c["report"].key, "size": c["size"]} for c in cards],
+                "catalog": dashboard.catalog(request.user),
+                "layout_url": reverse("reports_layout"),
+            },
+        },
+    )
+
+
+def _error(message: str, status: int = 400) -> JsonResponse:
+    return JsonResponse({"error": message}, status=status)
+
+
+@login_required
+@owner_admin_required
+@require_POST
+def reports_layout(request: HttpRequest) -> JsonResponse:
+    """Done in edit mode: the whole layout, `[{"key", "size"}, ...]` in order, as JSON."""
+    try:
+        items = json.loads(request.body or b"")
+    except ValueError:
+        return _error("That layout didn't come through. Try again.")
+    try:
+        dashboard.save_layout(request.user, items)
+    except dashboard.LayoutError as e:
+        return _error(str(e))
+    return JsonResponse({"ok": True})
+
+
+@login_required
+@owner_admin_required
+@require_POST
+def reports_card_range(request: HttpRequest, key: str) -> JsonResponse:
+    """A card's dates, saved for every admin: `preset`, or `start` and `end` (ISO dates)."""
+    report = registry.get(key)
+    entry = DashboardCard.objects.filter(report_key=key).first()
+    if report is None or entry is None:
         raise Http404
-    return redirect("report_detail", reports[0].key)
+    if not report.allowed(request.user):
+        raise PermissionDenied
+    preset = request.POST.get("preset", "")
+    if preset:
+        if preset not in ranges.PRESETS:
+            return _error("Pick one of the date ranges.")
+        entry.range_preset, entry.range_start, entry.range_end = preset, None, None
+    else:
+        try:
+            start = date.fromisoformat(request.POST.get("start", ""))
+            end = date.fromisoformat(request.POST.get("end", ""))
+        except ValueError:
+            return _error("Pick a start and an end date.")
+        if start > end:
+            return _error("The start date has to come before the end date.")
+        entry.range_preset, entry.range_start, entry.range_end = "", start, end
+    entry.save(update_fields=["range_preset", "range_start", "range_end"])
+    return JsonResponse({"ok": True})
+
+
+@login_required
+@owner_admin_required
+@require_POST
+def reports_toggle(request: HttpRequest, key: str) -> JsonResponse:
+    """The report page's "Add to dashboard": adds the card at the end, large, on the
+    report's default dates; or takes it off."""
+    report = registry.get(key)
+    if report is None:
+        raise Http404
+    if not report.allowed(request.user):
+        raise PermissionDenied
+    with transaction.atomic():
+        entry = DashboardCard.objects.select_for_update().filter(report_key=key).first()
+        if entry is not None:
+            entry.delete()
+            return JsonResponse({"ok": True, "on_dashboard": False})
+        DashboardCard.objects.create(
+            report_key=key, position=dashboard.next_position(), size=DashboardCard.Size.L
+        )
+    return JsonResponse({"ok": True, "on_dashboard": True})
 
 
 def _split(text: str) -> tuple[str, str]:
@@ -141,6 +229,7 @@ def report_detail(request: HttpRequest, key: str) -> HttpResponse:
             "switch_groups": _switch_groups(request.user, report),
             "as_of": f"{dateformat.format(local, 'g:i A')} {local.tzname()}",
             "range_picker": ranges.picker_config(query.range, today, "page"),
+            "on_dashboard": DashboardCard.objects.filter(report_key=report.key).exists(),
         },
     )
 

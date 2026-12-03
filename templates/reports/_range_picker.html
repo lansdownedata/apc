@@ -15,8 +15,8 @@ range's name). rangePicker() in static/js/app.js does the rest.
     {{ label }}
     <i class="ti ti-chevron-down text-[13px] text-muted" aria-hidden="true"></i>
   </button>
-  <div x-show="open" x-cloak x-transition role="dialog" aria-label="Pickup dates"
-       class="absolute left-0 mt-2 z-40 w-max max-w-xl bg-surface rounded-xl shadow-2xl ring-1 ring-line p-3 flex flex-col sm:flex-row gap-3">
+  <div x-show="open" x-cloak x-transition x-ref="pop" role="dialog" aria-label="Pickup dates"
+       class="absolute left-0 mt-2 z-40 w-max max-w-[calc(100vw-2rem)] sm:max-w-xl bg-surface rounded-xl shadow-2xl ring-1 ring-line p-3 flex flex-col sm:flex-row gap-3">
     <div class="sm:w-40 shrink-0 flex flex-col gap-0.5 sm:pr-3 sm:border-r sm:border-line">
       <div class="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">Quick ranges</div>
       <template x-for="p in presets" :key="p.id">

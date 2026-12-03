@@ -1,0 +1,27 @@
+{% comment %}
+A dashboard card's edit-mode tools: move earlier or later, size, remove. Needs `key` (the
+report key) in Alpine scope, inside reportsDashboard().
+{% endcomment %}
+<div x-show="editing" x-cloak class="flex flex-wrap items-center gap-1.5 pb-2.5 border-b border-dashed border-line">
+  <button type="button" @click="move(key, -1)" :aria-disabled="(index(key) === 0).toString()" :aria-label="'Move ' + titleOf(key) + ' earlier'"
+          class="grid place-items-center w-8 h-8 rounded-lg ring-1 ring-line bg-surface text-ink hover:bg-surface2 focus-gold" :class="{ 'opacity-40': index(key) === 0 }">
+    <i class="ti ti-arrow-left text-[15px]" aria-hidden="true"></i>
+  </button>
+  <button type="button" @click="move(key, 1)" :aria-disabled="(index(key) === layout.length - 1).toString()" :aria-label="'Move ' + titleOf(key) + ' later'"
+          class="grid place-items-center w-8 h-8 rounded-lg ring-1 ring-line bg-surface text-ink hover:bg-surface2 focus-gold" :class="{ 'opacity-40': index(key) === layout.length - 1 }">
+    <i class="ti ti-arrow-right text-[15px]" aria-hidden="true"></i>
+  </button>
+  <span class="w-2" aria-hidden="true"></span>
+  <div role="group" aria-label="Card size" class="flex gap-1.5">
+    <template x-for="z in sizes" :key="z.code">
+      <button type="button" @click="resize(key, z.code)" :aria-pressed="(sizeOf(key) === z.code).toString()" :aria-label="'Size ' + z.name"
+              class="grid place-items-center min-w-8 h-8 px-1.5 rounded-lg ring-1 text-[12px] font-semibold focus-gold"
+              :class="sizeOf(key) === z.code ? 'bg-ink text-paper ring-ink' : 'bg-surface text-ink ring-line hover:bg-surface2'" x-text="z.code"></button>
+    </template>
+  </div>
+  <span class="flex-1"></span>
+  <button type="button" @click="remove(key)" :aria-label="'Remove ' + titleOf(key)"
+          class="grid place-items-center w-8 h-8 rounded-lg ring-1 ring-line bg-surface text-muted hover:bg-surface2 hover:text-ink focus-gold">
+    <i class="ti ti-x text-[15px]" aria-hidden="true"></i>
+  </button>
+</div>

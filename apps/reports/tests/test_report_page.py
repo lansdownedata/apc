@@ -410,15 +410,11 @@ def test_nav_marks_reports_active(client, admin):
     assert resp.context["nav"] == "reports"
 
 
-def test_reports_home_refuses_agents_and_opens_the_first_report(client):
+def test_reports_home_refuses_agents_and_opens_for_admins(client):
     client.force_login(UserFactory(role=User.Role.AGENT))
     assert client.get(reverse("reports_dashboard")).status_code == 403
-    admin = UserFactory(role=User.Role.OWNER_ADMIN)
-    client.force_login(admin)
-    resp = client.get(reverse("reports_dashboard"))
-    first = registry.visible_to(admin)[0]
-    assert resp.status_code == 302
-    assert resp["Location"] == reverse("report_detail", args=[first.key])
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+    assert client.get(reverse("reports_dashboard")).status_code == 200
 
 
 def test_picker_config_names_its_own_json_id(client, admin):

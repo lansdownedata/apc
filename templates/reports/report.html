@@ -17,6 +17,14 @@ Every control is a link built from ReportQuery.params(), so the URL holds the wh
     </nav>
     <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
       <h1 class="font-display text-[26px] font-semibold text-ink tracking-tight">{{ report.title }}</h1>
+      <div x-data="reportDashboardToggle()" data-url="{% url 'reports_toggle' report.key %}" data-on="{{ on_dashboard|yesno:'true,false' }}">
+        <button type="button" @click="toggle()" :disabled="busy"
+                class="inline-flex items-center gap-1.5 min-h-9 px-3 rounded-lg ring-1 text-[13px] font-medium focus-gold disabled:opacity-60 {% if on_dashboard %}ring-gold/40 bg-goldl text-goldd{% else %}ring-line bg-surface text-ink hover:bg-surface2{% endif %}"
+                :class="{ 'ring-gold/40 bg-goldl text-goldd': on, 'ring-line bg-surface text-ink hover:bg-surface2': !on }">
+          <i class="ti text-[15px] {% if on_dashboard %}ti-check{% else %}ti-plus{% endif %}" :class="{ 'ti-check': on, 'ti-plus': !on }" aria-hidden="true"></i>
+          <span x-text="on ? 'On the dashboard' : 'Add to dashboard'">{% if on_dashboard %}On the dashboard{% else %}Add to dashboard{% endif %}</span>
+        </button>
+      </div>
       <div class="relative" x-data="{ open: false }" @click.outside="open = false"
            @keydown.escape.window="if (open) { open = false; $refs.switchButton.focus() }">
         <button type="button" x-ref="switchButton" @click="open = !open" :aria-expanded="open.toString()" aria-controls="switch-report"
