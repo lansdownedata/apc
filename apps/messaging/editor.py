@@ -663,7 +663,7 @@ def sample_context(base_url: str, trigger_key: str = "") -> dict[str, str]:
             "pickup_address": "1 Main St, Washington, DC",
             "dropoff_address": "Dulles International Airport (IAD)",
             "quote_breakdown": (
-                f"{pickup:%b %-d} · {time_text} — Luxury SUV · 4 passengers — $450.00"
+                f"{pickup:%b %-d} · {time_text} · Luxury SUV · 4 passengers · $450.00"
             ),
             "agent_first": "Alex",
             "balance_amount": "$225.00",
@@ -763,7 +763,7 @@ def sample_context(base_url: str, trigger_key: str = "") -> dict[str, str]:
             "new_complaints": "1 new customer complaint",
             "overdue_tasks": "2 overdue tasks",
             "tasks": "2 tasks",
-            "critical_mark": "CRITICAL — ",
+            "critical_mark": "CRITICAL: ",
             "alert_summary": "2 dispatch exceptions need attention",
             "exceptions": "2 exceptions",
             "critical_note": " (1 CRITICAL)",

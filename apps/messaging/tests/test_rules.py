@@ -309,6 +309,29 @@ def test_quote_program_stops_once_booked_or_engaged(status, scenario):
         assert rules.check(_tp(row, lead), row) == ("skip", golden(scenario)), key
 
 
+def test_the_lead_follow_up_stops_once_a_quote_was_sent():
+    lead = LeadFactory(status=Lead.Status.QUOTED, quote_sent_at=timezone.now())
+    row = _row("tp2_lead_followup")
+    assert rules.check(_tp(row, lead), row) == ("skip", rules.QUOTE_SENT)
+
+
+def test_the_lead_follow_up_sends_while_no_quote_was_sent():
+    lead = LeadFactory(status=Lead.Status.NEW, quote_sent_at=None)
+    row = _row("tp2_lead_followup")
+    assert rules.check(_tp(row, lead), row) == SEND
+
+
+@pytest.mark.parametrize("key", ["tp1_welcome", "tp6_quote_followup"])
+def test_a_sent_quote_stops_only_the_lead_follow_up(key):
+    lead = LeadFactory(status=Lead.Status.QUOTED, quote_sent_at=timezone.now())
+    row = _row(key)
+    assert rules.check(_tp(row, lead), row) == SEND
+
+
+def test_the_editor_says_the_lead_follow_up_stops_once_quoted():
+    assert "Stops once a quote has been sent" in rules.built_in_descriptions("tp2_lead_followup")
+
+
 @pytest.mark.parametrize(
     "deposit", [PaymentPlan.DepositStatus.PAID, PaymentPlan.DepositStatus.AUTHORIZED]
 )

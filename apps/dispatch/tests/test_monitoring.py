@@ -515,3 +515,13 @@ def test_exceptions_tray_detail_shows_the_trip_local_pickup_labelled_when_not_ea
     east_note = notes.get(lead=east.lead)
     assert la_note.detail.endswith("pickup Nov 9, 9:01 PM PST")
     assert east_note.detail.endswith("pickup Nov 10, 2:31 AM")
+
+
+def test_a_critical_alert_has_no_em_dash(mailoutbox):
+    _cfg(critical_sms="+12025550100")
+    _trip(timedelta(hours=3))
+    with patch("apps.integrations.podium.send_message") as text:
+        monitoring.run_dispatch_monitor()
+
+    assert mailoutbox[0].subject.startswith("CRITICAL: ")
+    assert "—" not in text.call_args.kwargs["body"]
