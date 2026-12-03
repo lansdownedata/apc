@@ -54,6 +54,7 @@ LOCAL_APPS = [
     "apps.dispatch",
     "apps.payments",
     "apps.billing",
+    "apps.reports",
     "apps.messaging",
     "apps.integrations",
     "apps.notifications",
