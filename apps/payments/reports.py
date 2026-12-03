@@ -405,7 +405,7 @@ def _balance_rank(plan: PaymentPlan, today: date) -> int:
     return _LATER
 
 
-def _day(day: date | None) -> str:
+def day_label(day: date | None) -> str:
     return dateformat.format(day, "M j") if day else ""
 
 
@@ -413,7 +413,7 @@ def balance_status(plan: PaymentPlan, today: date) -> tuple[str, str, bool]:
     """(status text, tone, needs action) for an open balance. Tone is danger, warn or
     quiet; the four danger statuses are the ones that need action."""
     rank = _balance_rank(plan, today)
-    due = _day(plan.balance_due_date)
+    due = day_label(plan.balance_due_date)
     if rank == _NO_CARD_YET:
         return (f"No card yet, due {due}" if due else "No card yet"), "warn", False
     if rank == _LATER:
@@ -453,7 +453,7 @@ def _open_balance_leads():
     )
 
 
-def _earliest_live_trip(lead: Lead):
+def earliest_live_trip(lead: Lead):
     """The order's first trip that isn't cancelled (a late cancel or no-show is still
     billable), from the prefetch. None when every dated trip is cancelled."""
     live = [
@@ -464,12 +464,12 @@ def _earliest_live_trip(lead: Lead):
     return min(live, key=lambda r: (r.pickup_date, r.pickup_at, r.pk), default=None)
 
 
-def _pickup_cell(trip) -> str:
+def pickup_cell(trip) -> str:
     """ "Dec 2, 7:30 AM EST": the pickup on the trip's own clock, with its zone."""
     from apps.core.templatetags.time_filters import pickup_clock_tz
 
     clock = pickup_clock_tz(trip)
-    return f"{_day(trip.pickup_date)}, {clock}" if clock else _day(trip.pickup_date)
+    return f"{day_label(trip.pickup_date)}, {clock}" if clock else day_label(trip.pickup_date)
 
 
 def _saved_card(plan: PaymentPlan) -> str:
@@ -482,7 +482,7 @@ def _saved_card(plan: PaymentPlan) -> str:
     return receipts.card_brand(plan.card_brand) if plan.card_brand else "Saved card"
 
 
-def _customer(lead: Lead) -> str:
+def customer_name(lead: Lead) -> str:
     company = lead.contact.company
     return company.name if company else lead.contact.name
 
@@ -507,8 +507,8 @@ def _balance_row(lead: Lead, trip, owed: Decimal, collected: Decimal, today: dat
     return Row(
         id=str(lead.pk),
         cells={
-            "order": f"{lead.quote_no} · {_customer(lead)}",
-            "pickup": _pickup_cell(trip),
+            "order": f"{lead.quote_no} · {customer_name(lead)}",
+            "pickup": pickup_cell(trip),
             "owed": f"{money(owed, cents=True)} of {money(total, cents=True)}",
             "status": status,
             "contact": lead.contact.name,
@@ -532,7 +532,7 @@ def _balance_row(lead: Lead, trip, owed: Decimal, collected: Decimal, today: dat
     )
 
 
-def _default_order(row: Row) -> tuple:
+def default_order(row: Row) -> tuple:
     """Overdue first, then problems, then the soonest pickup."""
     return (
         not row.overdue,
@@ -554,33 +554,35 @@ def balance_rows(rng: DateRange, now: datetime) -> list[Row]:
     owed_by = services.remaining_balances(leads, collected)
     rows = []
     for lead in leads:
-        trip = _earliest_live_trip(lead)
+        trip = earliest_live_trip(lead)
         if trip is None or not rng.contains(trip.pickup_date, today):
             continue
         if owed_by[lead.pk] <= 0:
             continue
         rows.append(_balance_row(lead, trip, owed_by[lead.pk], collected[lead.pk], today))
-    rows.sort(key=_default_order)
+    rows.sort(key=default_order)
     return rows
 
 
-def _orders(n: int, noun: str = "order") -> str:
+def count_orders(n: int, noun: str = "order") -> str:
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
 
 def balance_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
     """The dashboard card: total owed, what needs action, and the most urgent order."""
-    ordered = sorted(rows, key=_default_order)
+    ordered = sorted(rows, key=default_order)
     problems = [r for r in ordered if r.problem]
     first = problems[0] if problems else None
     return Card(
         big=money(sum((r.sort["owed"] for r in ordered), Decimal("0"))),
-        big_label=f"owed on {_orders(len(ordered), 'card order')}",
+        big_label=f"owed on {count_orders(len(ordered), 'card order')}",
         stat_value=money(sum((r.sort["owed"] for r in problems), Decimal("0"))),
-        stat_text=f"needs action, on {_orders(len(problems))}",
+        stat_text=f"needs action, on {count_orders(len(problems))}",
         tone="danger" if problems else "ok",
         next=(
-            f"{first.cells['order']} · {_day(first.pickup_date)} · {first.status}" if first else ""
+            f"{first.cells['order']} · {day_label(first.pickup_date)} · {first.status}"
+            if first
+            else ""
         ),
         visual={"kind": "days", "days": []},
         rows=ordered[:3],
@@ -645,8 +647,8 @@ def _deposit_row(lead: Lead, trip, collected: Decimal, today: date) -> Row:
     return Row(
         id=str(lead.pk),
         cells={
-            "order": f"{lead.quote_no} · {_customer(lead)}",
-            "pickup": _pickup_cell(trip),
+            "order": f"{lead.quote_no} · {customer_name(lead)}",
+            "pickup": pickup_cell(trip),
             "deposit_due": f"{money(due, cents=True)} of {money(total, cents=True)}",
             "days_out": _days_out_text(days),
             "email": lead.contact.email or "",
@@ -679,18 +681,18 @@ def deposit_rows(rng: DateRange, now: datetime) -> list[Row]:
     collected = ledger.collected_by_lead([lead.pk for lead in leads])
     rows = []
     for lead in leads:
-        trip = _earliest_live_trip(lead)
+        trip = earliest_live_trip(lead)
         if trip is None or not rng.contains(trip.pickup_date, today):
             continue
         rows.append(_deposit_row(lead, trip, collected[lead.pk], today))
-    rows.sort(key=_default_order)
+    rows.sort(key=default_order)
     return rows
 
 
 def deposit_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
     """The dashboard card: deposits outstanding, who has not been asked, and when the
     outstanding money is due to fall."""
-    ordered = sorted(rows, key=_default_order)
+    ordered = sorted(rows, key=default_order)
     no_link = [r for r in ordered if r.status == "No link yet"]
 
     def total(group: list[Row]) -> str:
@@ -702,14 +704,16 @@ def deposit_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
     first = ordered[0] if ordered else None
     return Card(
         big=total(ordered),
-        big_label=f"outstanding on {_orders(len(ordered), 'booked order')}",
+        big_label=f"outstanding on {count_orders(len(ordered), 'booked order')}",
         stat_value=str(len(no_link)),
         stat_text=(
             "hasn't been sent a pay link" if len(no_link) == 1 else "haven't been sent a pay link"
         ),
         tone="warn" if no_link else "ok",
         next=(
-            f"{first.cells['order']} · {_day(first.pickup_date)} · {first.status}" if first else ""
+            f"{first.cells['order']} · {day_label(first.pickup_date)} · {first.status}"
+            if first
+            else ""
         ),
         visual={
             "kind": "buckets",

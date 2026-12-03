@@ -1,6 +1,7 @@
 """The reports. Each one's rows and card live beside the data they read; this file only
 wires them into the registry (spec 2026-12-02 §5)."""
 
+from apps.billing import reports as billing
 from apps.payments import reports as payments
 
 from .registry import Report, register
@@ -38,5 +39,24 @@ register(
         columns=payments.DEPOSIT_COLUMNS,
         rows=payments.deposit_rows,
         card=payments.deposit_card,
+    )
+)
+
+register(
+    Report(
+        key="missing-po",
+        title="Missing PO",
+        group="Billing",
+        question="Which account orders can't be invoiced yet?",
+        description=(
+            "Booked orders on an account that requires a PO number, where none has been "
+            "entered. Orders with finished trips come first, because that money can't be "
+            "invoiced until the PO arrives."
+        ),
+        default_preset="p30n60",
+        filters=(("problem", "Trips done"), ("ok", "Upcoming")),
+        columns=billing.MISSING_PO_COLUMNS,
+        rows=billing.missing_po_rows,
+        card=billing.missing_po_card,
     )
 )
