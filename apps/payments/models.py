@@ -49,6 +49,8 @@ class PaymentPlan(TimeStampedModel):
     stripe_payment_method_id = models.CharField(max_length=64, blank=True)
     card_brand = models.CharField(max_length=20, blank=True)
     card_last4 = models.CharField(max_length=4, blank=True)
+    card_changed_at = models.DateTimeField(null=True, blank=True)
+    pay_link_sent_at = models.DateTimeField(null=True, blank=True)
     fail_reason = models.CharField(max_length=255, blank=True)
 
     # --- amounts ---

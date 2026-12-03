@@ -221,3 +221,41 @@ def test_the_money_card_says_nothing_beside_a_charge_that_does_not():
     plan = _plan()
     charge = plan.record_charge(kind=Charge.Kind.DEPOSIT, amount=Decimal("500.00"))
     assert "••••" not in _money_card([charge])
+
+
+def _pm(pm_id="pm_1", brand="visa", last4="4242"):
+    return MagicMock(id=pm_id, card=MagicMock(brand=brand, last4=last4))
+
+
+def test_the_first_card_stored_counts_as_a_change():
+    plan = _plan()
+    services._store_card(plan, _pm("pm_1"))
+    plan.refresh_from_db()
+    assert plan.card_changed_at is not None
+
+
+def test_a_different_payment_method_moves_card_changed_at():
+    plan = _plan()
+    services._store_card(plan, _pm("pm_1"))
+    plan.card_changed_at = plan.card_changed_at.replace(year=2020)
+    plan.save(update_fields=["card_changed_at"])
+    services._store_card(plan, _pm("pm_2", brand="amex", last4="0005"))
+    plan.refresh_from_db()
+    assert plan.card_changed_at.year > 2020
+
+
+def test_storing_the_same_payment_method_again_leaves_card_changed_at():
+    plan = _plan()
+    services._store_card(plan, _pm("pm_1"))
+    plan.card_changed_at = plan.card_changed_at.replace(year=2020)
+    plan.save(update_fields=["card_changed_at"])
+    services._store_card(plan, _pm("pm_1"))
+    plan.refresh_from_db()
+    assert plan.card_changed_at.year == 2020
+
+
+def test_no_payment_method_leaves_card_changed_at_empty():
+    plan = _plan()
+    services._store_card(plan, None)
+    plan.refresh_from_db()
+    assert plan.card_changed_at is None
