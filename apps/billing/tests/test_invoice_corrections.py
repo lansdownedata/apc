@@ -311,6 +311,7 @@ def _replace(invoice, user, **kw):
 
 def test_replace_voids_and_recreates_linked_both_ways(accountant) -> None:
     old, trips = _invoiced(accountant, qbo_id="900", qbo_realm_id="123", number="1042")
+    _blank_order_pos(trips)  # the invoice's PO had filled them
     new = _replace(old, accountant)
     old.refresh_from_db()
     assert old.status == Invoice.Status.VOID
@@ -465,7 +466,8 @@ def test_replace_validates_its_fields_like_edit(accountant, fields, message) -> 
 
 def test_replace_needs_a_po_when_the_group_requires_one(accountant) -> None:
     group = AccountGroupFactory(terms="net_30", po_required=True)
-    old, _ = _invoiced(accountant, group=group, po_number="")
+    old, trips = _invoiced(accountant, group=group, po_number="")
+    _blank_order_pos(trips)
     with pytest.raises(invoices.InvoiceError, match="This group needs a PO number."):
         _replace(old, accountant, po_number="  ")
     _still_open(old)
@@ -540,3 +542,27 @@ def test_invoice_admin_keeps_corrections_and_quickbooks_dates_read_only(rf) -> N
     assert "book_close_date" in site._registry[QboAccountMapping].get_readonly_fields(
         request, mapping
     )
+
+
+def _blank_order_pos(trips) -> None:
+    for trip in trips:
+        trip.lead.po_number = ""
+        trip.lead.save(update_fields=["po_number"])
+
+
+def test_edit_invoice_po_fills_blank_order_po(accountant) -> None:
+    invoice, trips = _invoiced(accountant)
+    _blank_order_pos(trips)
+    _edit(invoice, po_number="C3")
+    for trip in trips:
+        trip.lead.refresh_from_db()
+        assert trip.lead.po_number == "C3"
+
+
+def test_replace_invoice_po_fills_blank_order_po(accountant) -> None:
+    old, trips = _invoiced(accountant)
+    _blank_order_pos(trips)
+    _replace(old, accountant, po_number="D4")
+    for trip in trips:
+        trip.lead.refresh_from_db()
+        assert trip.lead.po_number == "D4"
