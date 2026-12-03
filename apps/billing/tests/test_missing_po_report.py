@@ -7,6 +7,7 @@ from decimal import Decimal
 import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 
 from apps.billing import reports
 from apps.billing.factories import AccountGroupFactory, BillingAccountFactory, InvoiceLineFactory
@@ -148,7 +149,7 @@ def test_cells_and_detail():
     assert row.cells["invoice_email"] == "ap@ridge.test"
     assert row.cells["contact"] == lead.contact.name
     assert row.cells["email"] == (lead.contact.email or "")
-    assert row.url.endswith(f"/{lead.pk}/") or str(lead.pk) in row.url
+    assert row.url == reverse("order_detail", args=[lead.pk])
 
 
 def test_group_terms_override_the_account():
@@ -218,6 +219,18 @@ def test_card_next_is_first_problem_row():
     card = reports.missing_po_card(_rows(), RANGE, NOW)
     customer = lead.contact.company.name if lead.contact.company else lead.contact.name
     assert card.next == f"{lead.quote_no} · {customer} · Nov 30 · Done, can't invoice"
+
+
+def test_card_stat_when_done_trips_have_no_pickup_date():
+    lead = _order((5, "100", Status.ASSIGNED), (6, "100", Status.DONE))
+    Reservation.objects.filter(pk=lead.made[1].pk).update(pickup_date=None)
+    card = reports.missing_po_card(_rows(), RANGE, NOW)
+    assert card.stat_value == "1"
+    assert card.stat_text == "finished order still without a PO"
+    assert card.tone == "danger"
+    _order((-3, "100", Status.DONE))
+    two = [r for r in _rows() if r.problem]
+    assert len(two) == 2
 
 
 def test_card_with_nothing_done():

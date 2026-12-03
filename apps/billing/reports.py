@@ -67,7 +67,8 @@ def _row(lead: Lead, trip: Reservation, today, term_labels: dict[str, str]) -> R
     live = [r for r in lead.reservations.all() if r.trip_status != r.TripStatus.CANCELLED]
     done = [r for r in live if _is_done(r)]
     problem = bool(done)
-    # `lead.quote_total` minus cancelled trips: a cancelled trip is not part of the order here.
+    # Like `lead.quote_total` (gratuity included, reversed trips dropped) but also without
+    # cancelled trips. Upcoming rows show this; done rows show `trip_figure` (no gratuity).
     total = sum(
         (r.line_total for r in live if r.revenue_status != r.RevenueStatus.REVERSED),
         Decimal("0.00"),
@@ -147,10 +148,19 @@ def missing_po_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
     def total(group: list[Row]) -> Decimal:
         return sum((r.sort["amount"] for r in group), Decimal("0.00"))
 
-    if done:
-        days = (today - min(r.sort["done_last"] for r in done if r.sort["done_last"])).days
+    dates = [r.sort["done_last"] for r in done if r.sort["done_last"]]
+    if dates:
+        days = (today - min(dates)).days
         stat_value = f"{days} day" if days == 1 else f"{days} days"
         stat_text = "since the oldest finished trip, still no PO"
+    elif done:
+        # Finished trips with no pickup date: there is no age to show, so count the orders.
+        stat_value = str(len(done))
+        stat_text = (
+            "finished order still without a PO"
+            if len(done) == 1
+            else "finished orders still without a PO"
+        )
     else:
         stat_value, stat_text = "None", "of the finished trips are waiting on a PO"
     first = done[0] if done else None
