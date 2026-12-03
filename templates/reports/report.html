@@ -83,13 +83,16 @@ Every control is a link built from ReportQuery.params(), so the URL holds the wh
         <div class="relative" x-data="{ open: false }" @click.outside="open = false"
              @keydown.escape.window="if (open) { open = false; $refs.exportButton.focus() }">
           <button type="button" x-ref="exportButton" @click="open = !open" :aria-expanded="open.toString()" aria-controls="export-report"
-                  class="inline-flex items-center gap-2 min-h-9 px-3.5 rounded-lg ring-1 ring-line bg-surface text-[13px] font-medium text-ink hover:bg-surface2 focus-gold">
-            <i class="ti ti-download text-[15px]" aria-hidden="true"></i> Export <i class="ti ti-chevron-down text-[13px] text-muted" aria-hidden="true"></i>
+                  :disabled="exporting" :aria-busy="exporting.toString()"
+                  class="inline-flex items-center gap-2 min-h-9 px-3.5 rounded-lg ring-1 ring-line bg-surface text-[13px] font-medium text-ink hover:bg-surface2 focus-gold disabled:opacity-60 disabled:cursor-wait">
+            <i class="ti text-[15px]" :class="exporting ? 'ti-loader-2 animate-spin' : 'ti-download'" aria-hidden="true"></i>
+            <span x-text="exporting ? 'Exporting' : 'Export'">Export</span>
+            <i class="ti ti-chevron-down text-[13px] text-muted" aria-hidden="true"></i>
           </button>
           <div x-show="open" x-cloak x-transition id="export-report"
                class="absolute right-0 mt-2 z-40 w-48 bg-surface rounded-xl shadow-2xl ring-1 ring-line py-1.5">
-            <a href="{{ export_links.xlsx }}" class="block px-3.5 py-2 text-[13px] text-ink hover:bg-surface2 focus-visible:bg-surface2 focus-visible:outline-none">Excel (.xlsx)</a>
-            <a href="{{ export_links.csv }}" class="block px-3.5 py-2 text-[13px] text-ink hover:bg-surface2 focus-visible:bg-surface2 focus-visible:outline-none">CSV</a>
+            <a href="{{ export_links.xlsx }}" @click.prevent="exportFile($el.href); open = false" class="block px-3.5 py-2 text-[13px] text-ink hover:bg-surface2 focus-visible:bg-surface2 focus-visible:outline-none">Excel (.xlsx)</a>
+            <a href="{{ export_links.csv }}" @click.prevent="exportFile($el.href); open = false" class="block px-3.5 py-2 text-[13px] text-ink hover:bg-surface2 focus-visible:bg-surface2 focus-visible:outline-none">CSV</a>
           </div>
         </div>
         <button type="button" data-link="{{ copy_link }}" @click="copyLink($el.dataset.link)"

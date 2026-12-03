@@ -6897,12 +6897,15 @@ window.rangePicker = rangePicker;
 /* reportDetail: the report page (templates/reports/report.html). A row on the table opens a
  * side panel with every column of that row, read from the page's json_script ("report-rows",
  * one entry per row on this page, in table order). Esc and the backdrop close it, and focus
- * goes back to the row. Also holds "Copy link", which copies the page's URL state. */
+ * goes back to the row. Also holds "Copy link", which copies the page's URL state, and
+ * Export, which fetches the file so the button can show it working and a failure toasts
+ * (the links keep their hrefs, so without JS they still download). */
 function reportDetail() {
   return {
     rows: [],
     current: null,
     _opener: null,
+    exporting: false,
 
     init() {
       const el = document.getElementById("report-rows");
@@ -6951,9 +6954,42 @@ function reportDetail() {
         Alpine.store("toast").push({ type: "danger", title: "Could not copy the link" });
       }
     },
+    async exportFile(url) {
+      if (this.exporting) return;
+      this.exporting = true;
+      try {
+        const resp = await fetch(url, { credentials: "same-origin" });
+        if (!resp.ok) throw new Error(`The server answered ${resp.status}`);
+        const blob = await resp.blob();
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = href;
+        a.download = exportFilename(resp.headers.get("Content-Disposition")) || "report";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(href), 0);
+      } catch (e) {
+        Alpine.store("toast").push({ type: "danger", title: "Could not export the report", message: "Try again in a moment." });
+      } finally {
+        this.exporting = false;
+      }
+    },
   };
 }
 window.reportDetail = reportDetail;
+
+/* The file name from a Content-Disposition header: the RFC 5987 `filename*` when present
+ * (Django sends it for non-ASCII names), else the quoted or bare `filename`. */
+function exportFilename(header) {
+  if (!header) return "";
+  const star = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(header);
+  if (star) {
+    try { return decodeURIComponent(star[1].trim()); } catch (e) { /* fall through */ }
+  }
+  const plain = /filename\s*=\s*"([^"]*)"|filename\s*=\s*([^;]+)/.exec(header);
+  return plain ? (plain[1] || plain[2] || "").trim() : "";
+}
 
 /* reportsDashboard: the Reports home (templates/reports/dashboard.html). Cards render on the
  * server; this holds edit mode over the layout from the page's json_script
@@ -7093,7 +7129,18 @@ function reportDashboardToggle() {
       this.on = this.$el.dataset.on === "true";
       this.url = this.$el.dataset.url;
     },
-    async toggle() {
+    /* Adding is instant; removing takes the card off every admin's dashboard, so ask. */
+    toggle() {
+      if (!this.on) return this.send();
+      Alpine.store("modal").confirm({
+        title: "Remove from the dashboard?",
+        message: "Remove this card from the dashboard for every admin?",
+        variant: "danger",
+        confirmText: "Remove",
+        onConfirm: () => this.send(),
+      });
+    },
+    async send() {
       this.busy = true;
       try {
         const resp = await fetch(this.url, {

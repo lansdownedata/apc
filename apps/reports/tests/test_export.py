@@ -7,6 +7,7 @@ import re
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
+from django.conf import settings
 from django.urls import reverse
 from openpyxl import load_workbook
 
@@ -182,3 +183,35 @@ def test_history_names_the_report(client, admin, fake):
     assert (
         "Exported 3 rows of gone-report" in client.get(reverse("import_history")).content.decode()
     )
+
+
+# --- export states on the page (spec 2026-12-02 §7.2) ---
+
+APP_JS = (settings.BASE_DIR / "static" / "js" / "app.js").read_text()
+
+
+def _component(name: str) -> str:
+    start = APP_JS.index(f"function {name}()")
+    return APP_JS[start : APP_JS.index(f"window.{name} = {name};", start)]
+
+
+def test_export_links_fetch_with_a_loading_state_and_keep_their_hrefs(client, admin, fake):
+    fake(_rows())
+    html = client.get(reverse("report_detail", args=[FAKE])).content.decode()
+    links = re.findall(r'<a href="([^"]+)"[^>]*@click\.prevent="exportFile\(\$el\.href\)', html)
+    assert len(links) == 2
+    assert all("format=" in h for h in links)
+    assert ':disabled="exporting"' in html
+    assert ':aria-busy="exporting.toString()"' in html
+    assert "ti-loader-2 animate-spin" in html
+
+
+def test_export_fetches_the_file_and_toasts_a_failure():
+    js = _component("reportDetail")
+    assert "async exportFile(" in js
+    assert "await fetch(" in js
+    assert ".blob()" in js
+    assert "Content-Disposition" in js
+    assert "URL.createObjectURL(" in js and "URL.revokeObjectURL(" in js
+    assert 'Alpine.store("toast").push({ type: "danger", title: "Could not export the report"' in js
+    assert "this.exporting = false" in js

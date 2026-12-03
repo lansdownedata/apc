@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from django.conf import settings
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -630,6 +631,26 @@ def test_report_page_shows_the_toggle(client, admin):
     assert "On the dashboard" in body
     DashboardCard.objects.filter(report_key="missing-po").delete()
     assert 'data-on="false"' in client.get(url).content.decode()
+
+
+def _js_component(name: str) -> str:
+    js = (settings.BASE_DIR / "static" / "js" / "app.js").read_text()
+    start = js.index(f"function {name}(")
+    return js[start : js.index(f"window.{name} = {name};", start)]
+
+
+def test_report_page_toggle_asks_before_removing_the_card():
+    js = _js_component("reportDashboardToggle")
+    assert 'Alpine.store("modal").confirm({' in js
+    assert "Remove this card from the dashboard for every admin?" in js
+    # Adding needs no confirm: the send runs straight away when the card is off.
+    assert "if (!this.on) return this.send();" in js
+
+
+def test_edit_mode_remove_is_a_draft_change_with_no_confirm():
+    js = _js_component("reportsDashboard")
+    remove = js[js.index("    remove(key) {") : js.index("    add(key) {")]
+    assert "confirm" not in remove
 
 
 # --- access ---
