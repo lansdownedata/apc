@@ -10,6 +10,7 @@ from django.utils.http import content_disposition_header
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.accounts.permissions import owner_admin_required
+from apps.reports import registry
 
 from . import services
 from .models import ImportRun
@@ -45,6 +46,10 @@ def _result(run: ImportRun) -> str:
     if run.kind == ImportRun.Kind.EXPORT:
         noun = SCREENS[run.screen].noun.removesuffix("s") if run.screen in SCREENS else "row"
         text = f"Exported {_plural(run.counts.get('rows', 0), noun)}"
+        if run.screen == ImportRun.Screen.REPORTS:
+            key = run.filters.get("report", "")
+            report = registry.get(key)
+            return f"{text} of {report.title if report else key}"
         parts = [
             labels.get(run.filters[key], run.filters[key])
             for key, labels in FILTER_LABELS.items()

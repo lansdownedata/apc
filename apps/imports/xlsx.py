@@ -211,6 +211,10 @@ def write_workbook(spec: SheetSpec, dataset: tablib.Dataset) -> bytes:
         if col and col.text:
             ws.column_dimensions[get_column_letter(col_idx)].number_format = "@"
 
+    if not spec.accepted and not spec.rules:
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
     acc = wb.create_sheet(ACCEPTED_SHEET)
     counts: dict[str, int] = {}
     for col_idx, (title, values) in enumerate(spec.accepted, start=1):

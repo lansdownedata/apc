@@ -124,7 +124,7 @@ def test_import_history_renders_with_a_reports_run(client, admin, fake):
     client.get(_export(format="xlsx"))
     resp = client.get(reverse("import_history"))
     assert resp.status_code == 200
-    assert "Exported 3 rows" in resp.content.decode()
+    assert "Exported 3 rows of Test report" in resp.content.decode()
     assert client.get(reverse("import_history"), {"screen": "reports"}).status_code == 200
 
 
@@ -153,3 +153,32 @@ def test_export_links_carry_the_pages_query_not_page(client, admin, fake):
 
 def _hrefs(html: str) -> list[str]:
     return re.findall(r'href="([^"]+)"', html)
+
+
+def test_csv_neutralises_formula_cells(client, admin, fake):
+    rows = [_row(1, TODAY, owed=5)]
+    rows[0].cells["order"] = '=HYPERLINK("http://evil","x")'
+    rows[0].cells["email"] = "@SUM(1)"
+    fake(rows)
+    table = _csv(client.get(_export(format="csv")))
+    assert table[1][0] == '\'=HYPERLINK("http://evil","x")'
+    assert table[1][3] == "'@SUM(1)"
+    assert table[1][1] == "$5"
+
+
+def test_reports_xlsx_has_one_sheet(client, admin, fake):
+    fake(_rows())
+    wb = load_workbook(io.BytesIO(client.get(_export(format="xlsx")).content))
+    assert wb.sheetnames == ["Test report"]
+
+
+def test_history_names_the_report(client, admin, fake):
+    fake(_rows())
+    client.get(_export(format="csv"))
+    assert (
+        "Exported 3 rows of Test report" in client.get(reverse("import_history")).content.decode()
+    )
+    ImportRun.objects.update(filters={"report": "gone-report"})
+    assert (
+        "Exported 3 rows of gone-report" in client.get(reverse("import_history")).content.decode()
+    )
