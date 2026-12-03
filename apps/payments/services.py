@@ -530,6 +530,19 @@ def remaining_balance(lead) -> Decimal:
     return leftover if leftover > ZERO else ZERO
 
 
+def remaining_balances(leads, collected: dict[int, Decimal] | None = None) -> dict[int, Decimal]:
+    """`remaining_balance` for many orders, {lead id: owed}, with one ledger query instead
+    of several per order. Prefetch the leads' `reservations` (the total reads them). Pass
+    `collected` from `ledger.collected_by_lead` when the caller already has it."""
+    if collected is None:
+        collected = ledger.collected_by_lead([lead.pk for lead in leads])
+    owed = {}
+    for lead in leads:
+        leftover = Decimal(lead.quote_total) - collected.get(lead.pk, ZERO)
+        owed[lead.pk] = leftover if leftover > ZERO else ZERO
+    return owed
+
+
 def open_trip_link(plan: PaymentPlan) -> Charge | None:
     """The newest open pay-link intent for a trip that still owes exactly its amount."""
     from . import trip_money

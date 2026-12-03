@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from django.conf import settings
-from django.db.models import Count, Min, Q
+from django.db.models import Count, Min, Prefetch, Q
 from django.urls import reverse
-from django.utils import timezone
+from django.utils import dateformat, timezone
 
 from apps.leads.models import Lead
+from apps.reports.format import money
+from apps.reports.ranges import DateRange
+from apps.reports.registry import Card, Column, Row
 
 from . import ledger, receipts
 from .models import Charge, PaymentPlan
@@ -330,3 +333,222 @@ def unpaid_deposit_rows(today: date | None = None) -> list[dict]:
             }
         )
     return rows
+
+
+# --- Unpaid balances report (spec 2026-12-02 §8.1) ---
+
+BALANCE_COLUMNS = (
+    Column("order", "Order", visible=True),
+    Column("pickup", "Pickup", visible=True),
+    Column("owed", "Owed", visible=True),
+    Column("status", "Status", visible=True),
+    Column("contact", "Contact"),
+    Column("email", "Email"),
+    Column("phone", "Phone"),
+    Column("card", "Card"),
+    Column("tried_at", "Charge tried"),
+    Column("reason", "Reason"),
+    Column("due_date", "Balance due"),
+    Column("order_total", "Order total"),
+    Column("collected", "Collected"),
+)
+
+# The statuses in the order they are tried; a row's `status` sort key is its place here,
+# so sorting by status puts the most urgent first.
+_NEW_CARD, _DECLINED, _MISSED, _NO_CARD, _NO_CARD_YET, _TODAY, _LATER = range(7)
+
+
+def _newest_failed_balance(plan: PaymentPlan) -> Charge | None:
+    """The plan's newest failed balance attempt: from the report's prefetch when there is
+    one, else one query."""
+    charges = getattr(plan, "failed_balance_charges", None)
+    if charges is None:
+        charges = plan.charges.filter(
+            kind=Charge.Kind.BALANCE, status=Charge.Status.FAILED
+        ).order_by("-updated_at", "-pk")[:1]
+    return next(iter(charges), None)
+
+
+def _balance_rank(plan: PaymentPlan, today: date) -> int:
+    """Which status applies, first match wins (spec §8.1). The due date is the charge
+    run's own rule (`balance_due_date`: earliest pickup over every trip, less the window),
+    against the `today` passed in rather than the server's date."""
+    Bal = PaymentPlan.BalanceStatus
+    if plan.balance_status == Bal.FAILED:
+        failed = _newest_failed_balance(plan)
+        changed = plan.card_changed_at
+        if failed is not None and changed is not None and changed > failed.updated_at:
+            return _NEW_CARD
+        return _DECLINED
+    due = plan.balance_due_date
+    scheduled = plan.balance_status == Bal.SCHEDULED
+    if not plan.stripe_payment_method_id:
+        return _NO_CARD if due is not None and due <= today else _NO_CARD_YET
+    if scheduled and due is not None and due < today:
+        return _MISSED
+    if scheduled and due == today:
+        return _TODAY
+    return _LATER
+
+
+def _day(day: date | None) -> str:
+    return dateformat.format(day, "M j") if day else ""
+
+
+def balance_status(plan: PaymentPlan, today: date) -> tuple[str, str, bool]:
+    """(status text, tone, needs action) for an open balance. Tone is danger, warn or
+    quiet; the four danger statuses are the ones that need action."""
+    rank = _balance_rank(plan, today)
+    due = _day(plan.balance_due_date)
+    if rank == _NO_CARD_YET:
+        return (f"No card yet, due {due}" if due else "No card yet"), "warn", False
+    if rank == _LATER:
+        return (f"Charges {due}" if due else "Scheduled"), "quiet", False
+    return {
+        _NEW_CARD: ("New card, not retried", "danger", True),
+        _DECLINED: ("Declined", "danger", True),
+        _MISSED: ("Charge missed", "danger", True),
+        _NO_CARD: ("No card on file", "danger", True),
+        _TODAY: ("Charging today", "quiet", False),
+    }[rank]
+
+
+def _open_balance_leads():
+    """Booked card orders with the deposit paid and the balance still open: the same
+    card-order exclusions as `unpaid_deposit_leads` (not billed to an account, not an
+    affiliate's farm-in). Joined and prefetched so a row costs no query."""
+    Bal = PaymentPlan.BalanceStatus
+    failed = Charge.objects.filter(kind=Charge.Kind.BALANCE, status=Charge.Status.FAILED)
+    return (
+        Lead.objects.filter(
+            status=Lead.Status.BOOKED,
+            billing_group__isnull=True,
+            payment__deposit_status=PaymentPlan.DepositStatus.PAID,
+            payment__balance_status__in=(Bal.SCHEDULED, Bal.FAILED),
+        )
+        .exclude(contact__company__is_affiliate_account=True)
+        .select_related("contact__company", "payment")
+        .prefetch_related(
+            "reservations",
+            Prefetch(
+                "payment__charges",
+                queryset=failed.order_by("-updated_at", "-pk"),
+                to_attr="failed_balance_charges",
+            ),
+        )
+    )
+
+
+def _earliest_live_trip(lead: Lead):
+    """The order's first trip that isn't cancelled (a late cancel or no-show is still
+    billable), from the prefetch. None when every dated trip is cancelled."""
+    live = [
+        r
+        for r in lead.reservations.all()
+        if r.pickup_date and r.trip_status != r.TripStatus.CANCELLED
+    ]
+    return min(live, key=lambda r: (r.pickup_date, r.pickup_at, r.pk), default=None)
+
+
+def _customer(lead: Lead) -> str:
+    company = lead.contact.company
+    return company.name if company else lead.contact.name
+
+
+def _balance_row(lead: Lead, trip, owed: Decimal, collected: Decimal, today: date) -> Row:
+    from apps.core.templatetags.phone_filters import phone_display
+    from apps.core.templatetags.time_filters import pickup_clock_tz, trip_clock_tz
+
+    plan = lead.payment
+    rank = _balance_rank(plan, today)
+    status, tone, problem = balance_status(plan, today)
+    tried, reason = "", ""
+    if plan.balance_status == PaymentPlan.BalanceStatus.FAILED:
+        failed = _newest_failed_balance(plan)
+        reason = plan.fail_reason or (failed.failure_reason if failed else "")
+        if failed is not None:
+            tried = trip_clock_tz(failed.attempted_at or failed.updated_at, trip)
+    clock = pickup_clock_tz(trip)
+    due = plan.balance_due_date
+    total = lead.quote_total
+    return Row(
+        id=str(lead.pk),
+        cells={
+            "order": f"{lead.quote_no} · {_customer(lead)}",
+            "pickup": f"{_day(trip.pickup_date)}, {clock}" if clock else _day(trip.pickup_date),
+            "owed": f"{money(owed, cents=True)} of {money(total, cents=True)}",
+            "status": status,
+            "contact": lead.contact.name,
+            "email": lead.contact.email or "",
+            "phone": phone_display(lead.contact.phone),
+            "card": receipts.card_label(plan.card_brand, plan.card_last4) or "None saved",
+            "tried_at": tried,
+            "reason": reason,
+            "due_date": dateformat.format(due, "M j, Y") if due else "",
+            "order_total": money(total, cents=True),
+            "collected": money(collected, cents=True),
+        },
+        sort={"order": lead.pk, "pickup": trip.pickup_at, "owed": owed, "status": rank},
+        tags=frozenset({"problem" if problem else "ok"}),
+        problem=problem,
+        tone=tone,
+        status=status,
+        pickup_date=trip.pickup_date,
+        overdue=trip.pickup_date < today,
+        url=reverse("order_detail", args=[lead.pk]),
+    )
+
+
+def _default_order(row: Row) -> tuple:
+    """Overdue first, then problems, then the soonest pickup."""
+    return (
+        not row.overdue,
+        not row.problem,
+        row.pickup_date,
+        row.sort["pickup"],
+        row.sort["order"],
+    )
+
+
+def balance_rows(rng: DateRange, now: datetime) -> list[Row]:
+    """One row per open card-order balance whose earliest live trip is in `rng`, in the
+    default order. `today` is `now` on the business calendar."""
+    from . import services
+
+    today = timezone.localdate(now)
+    leads = list(_open_balance_leads())
+    collected = ledger.collected_by_lead([lead.pk for lead in leads])
+    owed_by = services.remaining_balances(leads, collected)
+    rows = []
+    for lead in leads:
+        trip = _earliest_live_trip(lead)
+        if trip is None or not rng.contains(trip.pickup_date, today):
+            continue
+        if owed_by[lead.pk] <= 0:
+            continue
+        rows.append(_balance_row(lead, trip, owed_by[lead.pk], collected[lead.pk], today))
+    rows.sort(key=_default_order)
+    return rows
+
+
+def _orders(n: int, noun: str = "order") -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def balance_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
+    """The dashboard card: total owed, what needs action, and the most urgent order."""
+    ordered = sorted(rows, key=_default_order)
+    problems = [r for r in ordered if r.problem]
+    first = problems[0] if problems else None
+    return Card(
+        big=money(sum((r.sort["owed"] for r in ordered), Decimal("0"))),
+        big_label=f"owed on {_orders(len(ordered), 'card order')}",
+        stat_value=money(sum((r.sort["owed"] for r in problems), Decimal("0"))),
+        stat_text=f"needs action, on {_orders(len(problems))}",
+        tone="danger" if problems else "ok",
+        next=(
+            f"{first.cells['order']} · {_day(first.pickup_date)} · {first.status}" if first else ""
+        ),
+        visual={"kind": "days", "days": []},
+        rows=ordered[:3],
+    )
