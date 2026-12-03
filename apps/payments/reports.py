@@ -14,6 +14,7 @@ from apps.leads.models import Lead
 from apps.reports.format import money
 from apps.reports.ranges import DateRange
 from apps.reports.registry import Card, Column, Row
+from apps.reports.snapshots import balance_series
 from apps.reservations.models import Reservation
 
 from . import ledger, receipts
@@ -573,10 +574,17 @@ def balance_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
     ordered = sorted(rows, key=default_order)
     problems = [r for r in ordered if r.problem]
     first = problems[0] if problems else None
+    owed = sum((r.sort["owed"] for r in ordered), Decimal("0"))
+    needs_action = sum((r.sort["owed"] for r in problems), Decimal("0"))
+    today = timezone.localdate(now)
+    series = balance_series(rng, today)
+    live = {"day": today, "owed": owed, "needs_action": needs_action, "has_data": True}
+    days = [{**d, "label": day_label(d["day"])} for d in series]
+    days.append({**live, "label": "Today"})
     return Card(
-        big=money(sum((r.sort["owed"] for r in ordered), Decimal("0"))),
+        big=money(owed),
         big_label=f"owed on {count_orders(len(ordered), 'card order')}",
-        stat_value=money(sum((r.sort["owed"] for r in problems), Decimal("0"))),
+        stat_value=money(needs_action),
         stat_text=f"needs action, on {count_orders(len(problems))}",
         tone="danger" if problems else "ok",
         next=(
@@ -584,7 +592,7 @@ def balance_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
             if first
             else ""
         ),
-        visual={"kind": "days", "days": []},
+        visual={"kind": "days", "days": days, "max": max(d["owed"] for d in days)},
         rows=ordered[:3],
     )
 

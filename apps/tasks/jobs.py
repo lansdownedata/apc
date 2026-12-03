@@ -31,6 +31,7 @@ from django.utils import timezone
 
 from apps.dispatch.selectors import CANCELLED_STATUSES
 from apps.leads.models import Lead
+from apps.reports.snapshots import record_balances
 from apps.reservations.models import Reservation
 
 from . import escalation, exceptions, post_trip, vendor_tasks
@@ -159,10 +160,13 @@ def _post_trip(config: TaskConfig, now, evaluated: list[Task]) -> int:
 
 
 def run_tasks() -> int:
+    now = timezone.now()
+    # The Unpaid balances card's 7-day bars (spec 2026-12-02 §9). Recorded even while task
+    # processing is off, and not counted as work done.
+    record_balances(now)
     config = TaskConfig.load()
     if not config.enabled:
         return 0
-    now = timezone.now()
     processed = _sweep(now)
     processed += _open(now)
     evaluated = _evaluate(now)

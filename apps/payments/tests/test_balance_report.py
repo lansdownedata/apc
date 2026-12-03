@@ -400,7 +400,7 @@ def test_card_figures_match_the_mockup():
     assert (card.stat_value, card.stat_text) == ("$3,345", "needs action, on 2 orders")
     assert card.tone == "danger"
     assert card.next == f"{orders['hartwell'].quote_no} · Hartwell Group · Dec 9 · Declined"
-    assert card.visual == {"kind": "days", "days": []}
+    assert card.visual["kind"] == "days" and len(card.visual["days"]) == 7
     assert [r.id for r in card.rows] == [
         str(orders["hartwell"].pk),
         str(orders["whitfield"].pk),
