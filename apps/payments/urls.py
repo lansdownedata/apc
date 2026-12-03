@@ -21,6 +21,7 @@ urlpatterns = [
     path(
         "<int:lead_id>/bill-to-account/", views.order_bill_to_account, name="order_bill_to_account"
     ),
+    path("<int:lead_id>/po/", views.order_set_po, name="order_set_po"),
     path("<int:lead_id>/bill-to-card/", views.order_bill_to_card, name="order_bill_to_card"),
     path("charges/<int:pk>/qbo-sync/", views.charge_qbo_sync, name="charge_qbo_sync"),
     path("receipts/<int:pk>/", views.order_receipt, name="order_receipt"),

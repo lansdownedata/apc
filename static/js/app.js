@@ -953,6 +953,25 @@ function billToAccount(opts) {
 }
 window.billToAccount = billToAccount;
 
+/* The PO field on an account order's money card: saves on its own, no reload. */
+function orderPo(opts) {
+  return {
+    po: opts.po,
+    busy: false,
+    async save() {
+      this.busy = true;
+      try {
+        await postForm(opts.url, { po_number: this.po });
+        window.location.reload();
+      } catch (e) {
+        Alpine.store("toast").push({ type: "danger", title: e.message || "That didn't save." });
+        this.busy = false;
+      }
+    },
+  };
+}
+window.orderPo = orderPo;
+
 /* -------------------------------------------------- Excel import / export (APC-141) */
 /* The "Excel" menu on the Contacts and Vendors headers — templates/imports/_excel_menu.html.
    Import opens the shared modal with the server-rendered upload body; the upload answers with

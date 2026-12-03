@@ -82,12 +82,14 @@ def test_another_customers_group_is_refused():
     assert Lead.objects.get(pk=lead.pk).billing_group is None
 
 
-def test_a_group_that_needs_a_po_refuses_a_blank_one_and_names_itself():
+def test_po_required_group_accepts_an_order_without_a_po():
     lead = LeadFactory(status=Lead.Status.BOOKED)
     group = _account(lead.contact, po_required=True, group_name="Events").groups.get()
 
-    with pytest.raises(BillingError, match="Events needs a PO number"):
-        services.bill_to_account(lead, group, po_number="  ", user=None)
+    services.bill_to_account(lead, group, po_number="  ", user=None)
+
+    lead.refresh_from_db()
+    assert lead.billing_group == group and lead.po_number == ""
 
 
 def test_a_lost_order_is_refused():
