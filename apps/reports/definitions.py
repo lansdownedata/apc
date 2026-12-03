@@ -2,6 +2,7 @@
 wires them into the registry (spec 2026-12-02 §5)."""
 
 from apps.billing import reports as billing
+from apps.dispatch import reports as dispatch
 from apps.payments import reports as payments
 
 from .registry import Report, register
@@ -58,5 +59,23 @@ register(
         columns=billing.MISSING_PO_COLUMNS,
         rows=billing.missing_po_rows,
         card=billing.missing_po_card,
+    )
+)
+
+register(
+    Report(
+        key="missing-driver-details",
+        title="Missing driver details",
+        group="Dispatch",
+        question="Which trips could roll without a confirmed driver?",
+        description=(
+            "Trips an affiliate has accepted but whose driver details are not on file yet. "
+            "Trips picking up within 24 hours come first."
+        ),
+        default_preset="n7",
+        filters=(("problem", "Within 24 hours"), ("ok", "Later")),
+        columns=dispatch.MISSING_DRIVER_COLUMNS,
+        rows=dispatch.missing_driver_rows,
+        card=dispatch.missing_driver_card,
     )
 )
