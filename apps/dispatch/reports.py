@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from django.db.models import Exists, OuterRef, Prefetch
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import urlencode
 
 from apps.core.templatetags.phone_filters import phone_display
 from apps.core.templatetags.time_filters import trip_clock_tz
@@ -19,7 +20,7 @@ from apps.reports.ranges import DateRange
 from apps.reports.registry import Card, Column, Row
 from apps.reservations.models import Reservation
 
-from .models import Assignment, DispatchAlertConfig
+from .models import Assignment, DispatchAlertConfig, DispatchException
 from .selectors import CANCELLED_STATUSES, confirmed_assignment
 from .services import driver_details_ready
 
@@ -32,6 +33,7 @@ MISSING_DRIVER_COLUMNS = (
     Column("accepted_at", "Accepted at"),
     Column("payout", "Payout"),
     Column("customer", "Customer"),
+    Column("last_alert", "Last alert sent"),
 )
 
 URGENT_HOURS = 24
@@ -79,12 +81,24 @@ def _customer(lead: Lead) -> str:
     return company.name if company else lead.contact.name
 
 
-def _row(trip: Reservation, assignment: Assignment, hours: float, today) -> Row:
+def _last_alert(trip: Reservation) -> str:
+    """When the monitor raised this trip's driver-info exception and told staff, else None.
+
+    `opened_at` is the only alert time the exception keeps: an escalation re-notifies but
+    stamps nothing, so this is the first alert of the current breach."""
+    for exc in trip.dispatch_exceptions.all():
+        if exc.kind == DispatchException.Kind.NO_DRIVER_INFO and exc.notified_tier:
+            return trip_clock_tz(exc.opened_at, trip)
+    return "None"
+
+
+def _row(trip: Reservation, assignment: Assignment, hours: float) -> Row:
     bucket, tone = _bucket(hours)
     problem = tone == "danger"
     accepted = assignment.resolved_at or assignment.offer_accepted_at
     vendor = assignment.vendor
     phone = phone_display(vendor.phone)
+    params = {"day": trip.pickup_date.isoformat(), "trip": trip.pk}
     return Row(
         id=f"trip-{trip.pk}",
         cells={
@@ -96,6 +110,7 @@ def _row(trip: Reservation, assignment: Assignment, hours: float, today) -> Row:
             "accepted_at": trip_clock_tz(accepted, trip),
             "payout": money(assignment.payout, cents=True),
             "customer": _customer(trip.lead),
+            "last_alert": _last_alert(trip),
         },
         sort={
             "order": trip.pk,
@@ -108,9 +123,11 @@ def _row(trip: Reservation, assignment: Assignment, hours: float, today) -> Row:
         tone=tone,
         status=bucket,
         pickup_date=trip.pickup_date,
-        overdue=trip.pickup_date < today,
-        # The drawer opens from the board by script event only; no page link reaches it.
-        url=reverse("order_detail", args=[trip.lead_id]),
+        # Past pickups are never listed, and a west-coast local date can trail the business
+        # date without being late, so nothing here is overdue.
+        overdue=False,
+        # The board shows that day and `openLinkedTrip()` (app.js) opens the trip's drawer.
+        url=f"{reverse('dispatch_board')}?{urlencode(params)}",
     )
 
 
@@ -136,10 +153,11 @@ def missing_driver_rows(rng: DateRange, now: datetime) -> list[Row]:
         .exclude(trip_status__in=CANCELLED_STATUSES)
         .select_related("lead__contact__company", "vehicle")
         .prefetch_related(
+            "dispatch_exceptions",
             Prefetch(
                 "assignments",
                 queryset=Assignment.objects.select_related("vendor", "driver", "vehicle"),
-            )
+            ),
         )
     )
     rows = []
@@ -154,7 +172,7 @@ def missing_driver_rows(rng: DateRange, now: datetime) -> list[Row]:
             continue
         if not rng.contains(trip.pickup_date, today):
             continue
-        rows.append(_row(trip, assignment, (pickup - now).total_seconds() / 3600, today))
+        rows.append(_row(trip, assignment, (pickup - now).total_seconds() / 3600))
     rows.sort(key=default_order)
     return rows
 

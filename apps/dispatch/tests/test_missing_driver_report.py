@@ -10,7 +10,7 @@ from django.urls import reverse
 
 from apps.dispatch import reports
 from apps.dispatch.factories import AssignmentFactory
-from apps.dispatch.models import Assignment, DispatchAlertConfig
+from apps.dispatch.models import Assignment, DispatchAlertConfig, DispatchException
 from apps.leads.factories import LeadFactory
 from apps.leads.models import Lead
 from apps.reports import registry
@@ -55,7 +55,7 @@ def test_confirmed_affiliate_without_driver_lists():
     _covered(trip)
     (row,) = _rows()
     assert row.id == f"trip-{trip.pk}"
-    assert row.tags == frozenset({"ok"}) and not row.overdue
+    assert row.tags == frozenset({"ok"}) and row.overdue is False
 
 
 def test_in_house_is_excluded():
@@ -173,7 +173,9 @@ def test_cells_and_detail():
     assert row.cells["affiliate_email"] == "d@cc.test"
     assert row.cells["accepted_at"] == "Dec 1, 10:05 AM EST"
     assert row.cells["payout"] == "$140.00"
-    assert row.url == reverse("order_detail", args=[lead.pk])
+    assert (
+        row.url == f"{reverse('dispatch_board')}?day={trip.pickup_date.isoformat()}&trip={trip.pk}"
+    )
     assert row.status == "Under 24 hours"
 
 
@@ -239,3 +241,44 @@ def test_query_count_is_constant():
     with CaptureQueriesContext(connection) as many:
         assert len(reports.missing_driver_rows(RANGE, NOW)) == 6
     assert len(many) == len(few)
+
+
+def test_west_coast_trip_is_never_overdue():
+    # 11:30 PM PT on Dec 2 is Dec 3 UTC but still Dec 2 locally: the business date, not late.
+    _covered(_trip(day=0, at=time(23, 30), tz="America/Los_Angeles"))
+    (row,) = _rows()
+    assert row.overdue is False
+
+
+def test_trip_without_a_pickup_time_lists_from_the_start_of_its_day():
+    # pickup_at treats a blank time as 00:00 local, so a future date still lists.
+    _covered(_trip(day=2, at=None))
+    (row,) = _rows()
+    assert row.cells["pickup"] == "Dec 4"
+    assert row.cells["time_to_pickup"] == "1 day 9 hrs"
+
+
+def test_last_alert_is_when_the_monitor_raised_the_exception():
+    trip = _trip(day=1)
+    _covered(trip)
+    DispatchException.objects.create(
+        reservation=trip,
+        kind=DispatchException.Kind.NO_DRIVER_INFO,
+        opened_at=datetime(2026, 12, 2, 15, 0, tzinfo=UTC),
+        notified_tier="warning",
+    )
+    (row,) = _rows()
+    assert row.cells["last_alert"] == "Dec 2, 10:00 AM EST"
+
+
+def test_last_alert_none_when_never_alerted_or_other_kind():
+    quiet = _trip(day=1)
+    other = _trip(day=2)
+    unsent = _trip(day=3)
+    for t in (quiet, other, unsent):
+        _covered(t)
+    DispatchException.objects.create(reservation=other, kind=DispatchException.Kind.UNASSIGNED)
+    DispatchException.objects.create(
+        reservation=unsent, kind=DispatchException.Kind.NO_DRIVER_INFO, notified_tier=""
+    )
+    assert {r.cells["last_alert"] for r in _rows()} == {"None"}
