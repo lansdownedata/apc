@@ -6911,9 +6911,9 @@ function reportDetail() {
     get subtitle() {
       return this._first().slice(1).join(" · ");
     },
-    /* Every column with something in it (an empty one says nothing). */
+    /* Every column, empty ones included (the panel shows those as "None"). */
     get cells() {
-      return this.current ? this.current.cells.filter((c) => c.value) : [];
+      return this.current ? this.current.cells : [];
     },
     get toneClass() {
       const tone = this.current && this.current.tone;

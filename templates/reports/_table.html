@@ -21,7 +21,7 @@ beneath it. The last column is the row's status pill. A row opens the detail pan
     </thead>
     <tbody>
       {% for item in table %}
-      <tr tabindex="0" @click="openRow({{ forloop.counter0 }})" @keydown.enter.prevent="openRow({{ forloop.counter0 }})"
+      <tr tabindex="0" aria-label="Open details for {{ item.cells.0.0 }}" @click="openRow({{ forloop.counter0 }})" @keydown.enter.prevent="openRow({{ forloop.counter0 }})"
           class="border-t border-line/60 align-top cursor-pointer hover:bg-surface2 focus-visible:outline-none focus-visible:bg-surface2">
         {% for primary, rest in item.cells %}
         <td class="px-5 py-3 max-w-0">

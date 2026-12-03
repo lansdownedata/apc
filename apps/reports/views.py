@@ -131,6 +131,6 @@ def report_detail(request: HttpRequest, key: str) -> HttpResponse:
             "detail_rows": [_detail(report, row) for row in page_obj.object_list],
             "switch_groups": _switch_groups(request.user, report),
             "as_of": f"{dateformat.format(local, 'g:i A')} {local.tzname()}",
-            "range_picker": ranges.picker_config(query.range, today, mode="navigate"),
+            "range_picker": ranges.picker_config(query.range, today, "page"),
         },
     )

@@ -79,13 +79,17 @@ def query_params(rng: DateRange) -> dict[str, str]:
     return {"preset": rng.preset}
 
 
-def picker_config(rng: DateRange, today: date, **action: str) -> dict:
-    """What the shared range picker (`templates/reports/_range_picker.html`) needs: the
-    current range, every preset's dates today, and how Apply acts (`mode` "navigate" moves
-    the page's URL; "post" sends the range to `url`)."""
+def picker_config(
+    rng: DateRange, today: date, picker_id: str, mode: str = "navigate", url: str = ""
+) -> dict:
+    """What the shared range picker (`templates/reports/_range_picker.html`) needs: its
+    json_script id (`range-<picker_id>`, unique on the page), the current range, every
+    preset's dates today, and how Apply acts (`mode` "navigate" moves the page's URL;
+    "post" sends the range to `url`)."""
     return {
-        "mode": action.get("mode", "navigate"),
-        "url": action.get("url", ""),
+        "id": f"range-{picker_id}",
+        "mode": mode,
+        "url": url,
         "preset": rng.preset,
         "start": rng.start.isoformat(),
         "end": rng.end.isoformat(),

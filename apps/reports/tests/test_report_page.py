@@ -1,6 +1,7 @@
 """The report page (spec 2026-12-02 §7): one generic page for every registered report, its
 state (dates, Show, sort, problems first, page) all in the URL."""
 
+import re
 from datetime import date, timedelta
 from urllib.parse import parse_qsl, urlsplit
 
@@ -12,9 +13,11 @@ from django.utils import timezone
 
 from apps.accounts.factories import UserFactory
 from apps.accounts.models import User
+from apps.leads.models import Lead
 from apps.payments.tests.test_balance_report import _order
 from apps.reports import registry
 from apps.reports.query import ReportQuery
+from apps.reports.ranges import picker_config, resolve
 from apps.reports.registry import Card, Column, Report, Row
 
 pytestmark = pytest.mark.django_db
@@ -366,10 +369,11 @@ def test_cells_split_into_primary_and_muted_lines(client, admin, fake):
 
 
 def test_as_of_is_in_the_business_zone(client, admin):
-    body = client.get(_url("unpaid-balances")).content.decode()
-    local = timezone.localtime()
-    assert "As of " in body
-    assert local.tzname() in body
+    resp = client.get(_url("unpaid-balances"))
+    as_of = resp.context["as_of"]
+    assert re.fullmatch(r"\d{1,2}:\d{2} (AM|PM) [A-Z]{3,4}", as_of)
+    assert as_of.endswith(timezone.localtime().tzname())
+    assert f"As of {as_of}" in resp.content.decode()
 
 
 def test_switch_menu_lists_every_visible_report(client, admin):
@@ -379,15 +383,15 @@ def test_switch_menu_lists_every_visible_report(client, admin):
 
 
 def test_query_count_is_constant(client, admin):
-    def count(n: int) -> int:
-        for _ in range(n):
+    def count(total: int) -> int:
+        while Lead.objects.count() < total:
             _order(timezone.localdate() + timedelta(days=10))
         with CaptureQueriesContext(connection) as ctx:
-            assert client.get(_url("unpaid-balances")).status_code == 200
+            resp = client.get(_url("unpaid-balances"))
+        assert resp.context["page_obj"].paginator.count == total
         return len(ctx.captured_queries)
 
-    small = count(3)
-    assert count(9) == small
+    assert count(3) == count(12)
 
 
 # --- navigation ---
@@ -406,8 +410,32 @@ def test_nav_marks_reports_active(client, admin):
     assert resp.context["nav"] == "reports"
 
 
-def test_reports_home_refuses_agents(client):
+def test_reports_home_refuses_agents_and_opens_the_first_report(client):
     client.force_login(UserFactory(role=User.Role.AGENT))
     assert client.get(reverse("reports_dashboard")).status_code == 403
-    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
-    assert client.get(reverse("reports_dashboard")).status_code in (200, 302)
+    admin = UserFactory(role=User.Role.OWNER_ADMIN)
+    client.force_login(admin)
+    resp = client.get(reverse("reports_dashboard"))
+    first = registry.visible_to(admin)[0]
+    assert resp.status_code == 302
+    assert resp["Location"] == reverse("report_detail", args=[first.key])
+
+
+def test_picker_config_names_its_own_json_id(client, admin):
+    rng = resolve({"preset": "n7"}, "n7", TODAY)
+    config = picker_config(rng, TODAY, "card-3", mode="post", url="/x/")
+    assert (config["id"], config["mode"], config["url"]) == ("range-card-3", "post", "/x/")
+    assert picker_config(rng, TODAY, "page")["mode"] == "navigate"
+    body = client.get(_url("unpaid-balances")).content.decode()
+    assert '<script id="range-page" type="application/json">' in body
+    assert "rangePicker('range-page')" in body
+
+
+def test_detail_panel_is_a_labelled_dialog_and_rows_are_labelled(client, admin, fake):
+    fake([_row(7, timezone.localdate())])
+    body = client.get(_url()).content.decode()
+    assert 'role="dialog"' in body and 'aria-modal="true"' in body
+    assert 'aria-labelledby="report-detail-title"' in body
+    assert 'id="report-detail-title"' in body
+    assert 'aria-label="Open details for Q-7"' in body
+    assert 'role="menu"' not in body.split('id="switch-report"')[1][:200]
