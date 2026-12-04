@@ -126,3 +126,20 @@ def test_on_account_wins_over_awaiting_flag():
         "payment_label": "On account · Acme — HQ",
         "payment_state": "set",
     }
+
+
+def test_a_link_with_money_already_collected_is_not_link_sent():
+    """Spec: "a pay link went out and nothing is paid yet". Money in, deposit not yet
+    flagged paid: fall through rather than say "link sent"."""
+    from apps.payments import ledger
+    from apps.payments.models import JournalEntry
+
+    lead = _lead()
+    PaymentPlanFactory(lead=lead, quote_total=Decimal("400.00"), pay_link_sent_at=timezone.now())
+    ledger.post_capture(
+        lead=lead,
+        amount=Decimal("50.00"),
+        kind=JournalEntry.Kind.DEPOSIT_CAPTURED,
+        idempotency_key="part",
+    )
+    assert reports.payment_summary(lead)["payment_label"] == "Payment not set"

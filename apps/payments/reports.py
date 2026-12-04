@@ -57,7 +57,7 @@ def payment_summary(lead: Lead) -> dict:
             label = "Card · deposit paid"
         elif plan.card_last4:
             label = "Card on file"
-        elif plan.pay_link_sent_at:
+        elif plan.pay_link_sent_at and ledger.order_balances(lead)["collected"] == 0:
             label = "Card · link sent"
     if label:
         return {"payment_label": label, "payment_state": "set"}

@@ -184,3 +184,138 @@ def test_a_discarded_order_sends_nothing(podium_stub):
     with pytest.raises(services.PaymentError):
         _send(lead)
     podium_stub.assert_not_called()
+
+
+# --- the deposit follows the order until money moves -----------------------------------
+
+
+def _deposit_due(lead):
+    return services.pay_state(Lead.objects.get(pk=lead.pk))
+
+
+def test_a_resend_after_adding_a_trip_asks_for_the_new_deposit(podium_stub):
+    lead = _new_order()
+    _send(lead)
+    TransferReservationFactory(lead=lead, rate=Decimal("600.00"))
+
+    _send(lead)
+
+    plan = PaymentPlan.objects.get(lead=lead)
+    assert plan.quote_total == Decimal("1000.00")
+    assert plan.deposit_amount == Decimal("500.00")
+    assert _deposit_due(lead) == (Charge.Kind.DEPOSIT, Decimal("500.00"))
+
+
+def test_a_resend_after_repricing_down_asks_for_the_lower_deposit(podium_stub):
+    lead = _new_order()
+    _send(lead)
+    trip = lead.reservations.get()
+    trip.rate = Decimal("200.00")
+    trip.save()
+
+    _send(lead)
+
+    plan = PaymentPlan.objects.get(lead=lead)
+    assert plan.quote_total == Decimal("200.00")
+    assert _deposit_due(lead) == (Charge.Kind.DEPOSIT, Decimal("100.00"))
+
+
+def _settled_plan(lead, **plan_kw):
+    return PaymentPlanFactory(lead=lead, quote_total=Decimal("400.00"), **plan_kw)
+
+
+def test_a_resend_leaves_a_held_deposits_total_alone(podium_stub):
+    lead = _new_order(status=Lead.Status.ENGAGED)
+    plan = _settled_plan(lead, deposit_status=PaymentPlan.DepositStatus.AUTHORIZED)
+    charge = plan.record_charge(kind=Charge.Kind.DEPOSIT, amount=Decimal("200.00"))
+    charge.status = Charge.Status.AUTHORIZED
+    charge.save(update_fields=["status", "updated_at"])
+    TransferReservationFactory(lead=lead, rate=Decimal("600.00"))
+
+    _send(lead)
+
+    assert PaymentPlan.objects.get(lead=lead).quote_total == Decimal("400.00")
+
+
+def test_a_resend_leaves_a_paid_deposits_total_alone(podium_stub):
+    lead = _new_order()
+    _settled_plan(lead, deposit_status=PaymentPlan.DepositStatus.PAID)
+    TransferReservationFactory(lead=lead, rate=Decimal("600.00"))
+
+    _send(lead)
+
+    assert PaymentPlan.objects.get(lead=lead).quote_total == Decimal("400.00")
+
+
+def test_a_resend_leaves_collected_money_s_total_alone(podium_stub):
+    from apps.payments import ledger
+    from apps.payments.models import JournalEntry
+
+    lead = _new_order()
+    _settled_plan(lead)
+    ledger.post_capture(
+        lead=lead,
+        amount=Decimal("50.00"),
+        kind=JournalEntry.Kind.DEPOSIT_CAPTURED,
+        idempotency_key="part",
+    )
+    TransferReservationFactory(lead=lead, rate=Decimal("600.00"))
+
+    _send(lead)
+
+    assert PaymentPlan.objects.get(lead=lead).quote_total == Decimal("400.00")
+
+
+def test_a_resend_leaves_a_booked_orders_total_alone(podium_stub):
+    lead = _new_order(status=Lead.Status.BOOKED)
+    _settled_plan(lead)
+    TransferReservationFactory(lead=lead, rate=Decimal("600.00"))
+
+    _send(lead)
+
+    assert PaymentPlan.objects.get(lead=lead).quote_total == Decimal("400.00")
+
+
+# --- the two minor guards ----------------------------------------------------------------
+
+
+def test_a_failed_send_does_not_undo_another_senders_stamp():
+    """Two staff press Send at once; the second one's stamp lands while the first is
+    sending, and the first then fails. The first must not wipe the second's stamp."""
+    lead = _new_order(staff=True)
+    other = timezone.now() + timedelta(seconds=5)
+
+    def _other_sender_lands_then_we_fail(**_):
+        plan = PaymentPlan.objects.get(lead=lead)
+        plan.pay_link_sent_at = other
+        plan.save(update_fields=["pay_link_sent_at", "updated_at"])
+        raise PodiumAPIError("boom")
+
+    with (
+        patch(
+            "apps.integrations.podium.send_message",
+            side_effect=_other_sender_lands_then_we_fail,
+        ),
+        pytest.raises(PodiumAPIError),
+    ):
+        _send(lead)
+
+    assert PaymentPlan.objects.get(lead=lead).pay_link_sent_at == other
+
+
+def test_an_order_billed_to_an_account_meanwhile_sends_no_link(podium_stub):
+    """The caller loaded the order before a bill-to-account landed: the check under the
+    order's lock sees the account and refuses."""
+    from apps.billing import services as billing
+
+    lead = _new_order()
+    stored = Lead.objects.get(pk=lead.pk)
+    stored.billing_group = billing.create_account(
+        stored.contact, name="Acme", group_name="HQ"
+    ).groups.get()
+    stored.save(update_fields=["billing_group", "updated_at"])
+
+    with pytest.raises(services.PaymentError, match="billed to an account"):
+        _send(lead)
+    podium_stub.assert_not_called()
+    assert not PaymentPlan.objects.filter(lead=lead).exists()
