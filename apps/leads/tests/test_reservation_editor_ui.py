@@ -167,11 +167,15 @@ def test_stop_prompt_copy_is_in_app_js():
 _HARNESS = """
 const vm = require("vm");
 const fs = require("fs");
-const calls = { confirm: [], alert: [], toast: [] };
+const calls = { confirm: [], alert: [], toast: [], reload: 0 };
 let nextResponse = { ok: true, status: 200, text: "" };
 const ctx = {
   calls,
-  JSON, Math, Number, String, Date, Promise, Object, Array, isNaN,
+  JSON, Math, Number, String, Date, Promise, Object, Array, isNaN, setTimeout,
+  window: {
+    location: { reload: () => { calls.reload += 1; } },
+    dispatchEvent: () => {},
+  },
   document: { getElementById: () => null },
   getCookie: () => "token",
   localDate: (d) => d.toISOString().slice(0, 10),
@@ -389,3 +393,162 @@ def test_a_refused_stop_rule_save_goes_to_the_route_step():
     assert (
         out["toasts"][0] == "Transfers allow one extra stop. Switch the trip to Hourly to add more."
     )
+
+
+# --- browser-pass fixes (I-1, I-2, M-1, M-9) -----------------------------------------------
+
+_VOID = {"input", "img", "br", "hr", "meta", "link", "source", "col", "area", "wbr"}
+
+
+def _ancestry(html: str) -> dict[str, tuple[dict[str, str], list[dict[str, str]]]]:
+    """For each element marked `data-editor-part`, its attributes and its ancestors' (outer
+    first). Enough of a DOM to ask what sits inside what."""
+    from html.parser import HTMLParser
+
+    found: dict[str, tuple[dict[str, str], list[dict[str, str]]]] = {}
+
+    class Tree(HTMLParser):
+        stack: list[dict[str, str]] = []
+
+        def handle_starttag(self, tag, attrs):
+            node = {k: v or "" for k, v in attrs}
+            if "data-editor-part" in node:
+                found[node["data-editor-part"]] = (node, list(self.stack))
+            if tag not in _VOID:
+                self.stack.append(node)
+
+        def handle_startendtag(self, tag, attrs):
+            node = {k: v or "" for k, v in attrs}
+            if "data-editor-part" in node:
+                found[node["data-editor-part"]] = (node, list(self.stack))
+
+        def handle_endtag(self, tag):
+            if tag not in _VOID and self.stack:
+                self.stack.pop()
+
+    Tree().feed(html)
+    return found
+
+
+def test_the_footer_stays_put_between_steps(client, agent):
+    """I-1: the panel resized per step, so Next moved under the cursor and a second click
+    landed on the backdrop. The panel has a fixed height on sm+, the step body takes what is
+    left and scrolls, and the footer sits outside it, pinned at the bottom."""
+    parts = _ancestry(_editor_html(client, agent))
+    panel, _ = parts["panel"]
+    body, body_parents = parts["body"]
+    footer, footer_parents = parts["footer"]
+    panel_classes = panel["class"].split()
+    assert any(c.startswith("sm:h-[") for c in panel_classes), panel["class"]
+    assert "max-h-[94vh]" in panel_classes
+    assert {"flex-1", "sm:min-h-0", "overflow-y-auto"} <= set(body["class"].split())
+    assert body.get("x-ref") == "stepBody"
+    assert "shrink-0" in footer["class"].split()
+    assert body not in footer_parents, "the footer is outside the scrolling step body"
+    assert panel in footer_parents and panel in body_parents
+
+
+def test_every_step_lives_inside_the_step_body(client, agent):
+    editor = _editor_html(client, agent)
+    body_at = editor.index('data-editor-part="body"')
+    footer_at = editor.index('data-editor-part="footer"')
+    for n in range(1, 5):
+        assert body_at < editor.index(f'data-step="{n}"') < footer_at, n
+
+
+def test_the_service_dropdown_has_room_on_the_mobile_sheet(client, agent):
+    """I-2: on the bottom sheet (no fixed height) the step body keeps a floor tall enough
+    for the Service dropdown under the trip-type tiles; sm+ drops it for the fixed panel."""
+    body, _ = _ancestry(_editor_html(client, agent))["body"]
+    classes = body["class"].split()
+    assert "min-h-96" in classes and "sm:min-h-0" in classes
+
+
+def test_the_stepper_never_scrolls_vertically(client, agent):
+    """M-1: overflow-x:auto forces overflow-y to auto, which drew a sliver of scrollbar."""
+    nav, _ = _ancestry(_editor_html(client, agent))["stepper"]
+    assert {"overflow-x-auto", "overflow-y-hidden"} <= set(nav["class"].split())
+
+
+def test_trip_type_tiles_take_the_gold_focus_ring():
+    """M-9: the tiles showed the browser's blue outline when focus came back to them."""
+    src = EDITOR.read_text()
+    for kind in ("transfer", "hourly"):
+        tile = src[src.index(f"@click=\"setDraftType('{kind}')\"") :].split(">", 1)[0]
+        for cls in ("outline-none", "ring-2", "ring-gold"):
+            assert f"focus-visible:{cls}" in tile, (kind, cls)
+
+
+def test_backdrop_and_escape_go_through_the_discard_guard():
+    src = EDITOR.read_text()
+    handler = src[src.index("@keydown.escape.window=") :].split('">', 1)[0]
+    assert "dismissEditor()" in handler and "$store.modal.open" in handler
+    backdrop = src[src.index('class="absolute inset-0 bg-charcoal/55') :].split(">", 1)[0]
+    assert '@click="dismissEditor()"' in backdrop
+
+
+def test_dismissing_a_dirty_new_trip_asks_first():
+    out = _run("""
+      const tick = () => new Promise((r) => setTimeout(r, 0));
+      const ed = make({ vehicles: [{ id: 3, rate: 100, hourlyMin: 4, transferMin: 1 }] });
+
+      ed.newReservation();
+      ed.dismissEditor(); await tick();
+      out.untouched = [ed.editorOpen, calls.confirm.length];
+
+      ed.newReservation();
+      ed.draft.stops[0].address = "Dulles";
+      ed.dismissEditor(); await tick();
+      out.dirty = [ed.editorOpen, calls.confirm.length];
+      const ask = calls.confirm[0];
+      out.ask = { title: ask.title, variant: ask.variant, confirmText: ask.confirmText };
+      if (ask.onCancel) ask.onCancel();
+      out.cancelled = ed.editorOpen;
+      ed.dismissEditor(); await tick();
+      calls.confirm[1].onConfirm();
+      out.discarded = ed.editorOpen;
+      ed.dismissEditor(); await tick();
+      out.closedStaysQuiet = calls.confirm.length;
+
+      ed.newReservation();
+      out.fresh = ed.draft.stops[0].address;
+      ed.setDraftType("hourly");
+      ed.dismissEditor(); await tick();
+      out.typeChanged = [ed.editorOpen, calls.confirm.length];
+      calls.confirm[2].onConfirm();
+    """)
+    assert out["untouched"] == [False, 0], "an untouched new trip closes as before"
+    assert out["dirty"] == [True, 1]
+    assert out["ask"] == {
+        "title": "Discard this trip?",
+        "variant": "danger",
+        "confirmText": "Discard",
+    }
+    assert out["cancelled"] is True
+    assert out["discarded"] is False
+    assert out["closedStaysQuiet"] == 2, "an Escape elsewhere on the page asks nothing"
+    assert out["fresh"] == ""
+    assert out["typeChanged"] == [True, 3]
+
+
+def test_an_existing_trip_and_a_save_close_without_asking():
+    out = _run(f"""
+      const tick = () => new Promise((r) => setTimeout(r, 0));
+      const ed = make({{ reservations: [{_trip()}] }});
+      ed.editReservation(7);
+      ed.dismissEditor(); await tick();
+      out.viewed = [ed.editorOpen, calls.confirm.length];
+
+      ed.editReservation(7);
+      ed.draft.pax = 9;
+      ed.dismissEditor(); await tick();
+      out.edited = [ed.editorOpen, calls.confirm.length];
+
+      ed.newReservation();
+      ed.draft.stops[0].address = "Dulles";
+      await ed._save(true);
+      out.afterSave = [ed.editorOpen, calls.confirm.length, calls.reload];
+    """)
+    assert out["viewed"] == [False, 0]
+    assert out["edited"] == [False, 0], "an existing trip closes as before"
+    assert out["afterSave"] == [False, 0, 1], "Save trip closes without the discard prompt"

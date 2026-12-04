@@ -11,12 +11,16 @@ from apps.contacts.factories import ContactFactory
 from apps.leads import services
 from apps.leads.factories import LeadFactory
 from apps.leads.models import Lead
+from apps.public.wedding import blank_payload
 from apps.reservations.factories import ReservationFactory
 from apps.reservations.models import Stop
 
 pytestmark = pytest.mark.django_db
 
 BANNER = "Draft: nothing is saved to the customer's history until you add a trip."
+WEDDING_BANNER = (
+    "Draft: nothing is saved to the customer's history until you save the wedding details."
+)
 
 
 @pytest.fixture
@@ -99,8 +103,16 @@ def test_trips_open_when_a_trip_lacks_a_vehicle():
 
 def test_payment_warn_when_unset_or_waiting():
     lead = _lead()
-    assert services.completion(lead, [], "unset")["payment"] == "warn"
-    assert services.completion(lead, [], "waiting")["payment"] == "warn"
+    _trip(lead)
+    assert services.completion(lead, _loaded(lead), "unset")["payment"] == "warn"
+    assert services.completion(lead, _loaded(lead), "waiting")["payment"] == "warn"
+
+
+def test_payment_open_with_no_trips():
+    """No trip, no Payment button to act on: nothing to warn about yet."""
+    lead = _lead()
+    assert services.completion(lead, [], "unset")["payment"] == "open"
+    assert services.completion(lead, [], "waiting")["payment"] == "open"
 
 
 def test_completion_adds_no_queries(django_assert_num_queries):
@@ -129,6 +141,50 @@ def test_draft_wedding_gets_the_banner_and_discard_beside_the_summary(staff_clie
     html = staff_client.get(reverse("lead_detail", args=[lead.pk]) + "?wedding=1").content.decode()
     assert BANNER in html
     assert "data-discard" in html
+
+
+def test_draft_wedding_banner_names_the_wedding_details_and_sits_above_the_summary(
+    staff_client,
+):
+    """A wedding leaves draft when its details are first saved, not when a trip is added."""
+    lead = LeadFactory(
+        status=Lead.Status.DRAFT, started_by=UserFactory(), intake_payload=blank_payload()
+    )
+    html = staff_client.get(reverse("lead_detail", args=[lead.pk]) + "?wedding=1").content.decode()
+    assert WEDDING_BANNER in html
+    assert BANNER not in html
+    assert html.index("data-draft-banner") < html.index("Day-of wedding details")
+    assert html.index("data-draft-banner") < html.index("Edit details\n")
+
+
+def test_ordinary_draft_keeps_the_trip_sentence(staff_client):
+    lead = LeadFactory(status=Lead.Status.DRAFT, started_by=UserFactory())
+    html = _page(staff_client, lead)
+    assert BANNER in html
+    assert WEDDING_BANNER not in html
+
+
+def test_draft_header_has_no_empty_actions_row(staff_client):
+    lead = LeadFactory(status=Lead.Status.DRAFT, started_by=UserFactory())
+    assert "data-order-actions" not in _page(staff_client, lead)
+
+
+def test_new_order_header_keeps_its_actions_row(staff_client):
+    lead = LeadFactory(status="new", started_by=UserFactory())
+    _trip(lead)
+    html = _page(staff_client, lead)
+    row = html[html.index("data-order-actions") :]
+    assert "Book now" in row and "Mark lost" in row
+
+
+def test_header_side_column_wraps_below_the_name_on_small_screens(staff_client):
+    """Status, total and the Payment button take their own row under sm, so the editable
+    customer name keeps its width at 375px."""
+    lead = LeadFactory(status="new", started_by=UserFactory())
+    _trip(lead)
+    html = _page(staff_client, lead)
+    side = html[html.index("data-header-side") :].split(">", 1)[0]
+    assert "w-full" in side and "sm:w-auto" in side
 
 
 def test_old_booking_in_progress_banner_is_gone(staff_client):
@@ -175,7 +231,7 @@ def test_progress_row_renders_three_items(staff_client):
     lead = _lead(status="new", started_by=UserFactory())
     html = _page(staff_client, lead)
     found = re.findall(r'data-progress="(\w+)" data-state="(\w+)"', html)
-    assert found == [("customer", "done"), ("trips", "open"), ("payment", "warn")]
+    assert found == [("customer", "done"), ("trips", "open"), ("payment", "open")]
 
 
 def test_progress_row_has_no_box_or_border(staff_client):

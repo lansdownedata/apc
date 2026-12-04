@@ -2205,7 +2205,7 @@ function sendPayLink(url, title) {
         })
         .catch((e) =>
           Alpine.store("toast").push({
-            type: "error",
+            type: "danger",
             title: "Could not send",
             message: e.message || "Please try again.",
           }),
@@ -2226,7 +2226,7 @@ window.sendPayLink = sendPayLink;
 function paymentModal(opts) {
   const urls = opts.urls || {};
   const failed = (title) => (e) =>
-    Alpine.store("toast").push({ type: "error", title, message: e.message || "Please try again." });
+    Alpine.store("toast").push({ type: "danger", title, message: e.message || "Please try again." });
   return {
     open: false,
     label: opts.label,
@@ -3122,6 +3122,8 @@ function reservationEditor(opts = {}) {
     dropoffPinned: false,
     dropoffTimePinned: false,
     draft: null,
+    /* A new trip as it opened, so dismissing can tell an untouched one from one with work in it. */
+    pristineDraft: "",
     _stopResults: {},
 
     blankReservation() {
@@ -3176,6 +3178,7 @@ function reservationEditor(opts = {}) {
       this.returnDrawerUrl = null;
       this.draftLeadId = this.leadId;
       this.draft = this.blankReservation();
+      this.pristineDraft = this.draftSnapshot();
       this.groupSizeAtOpen = 1;
       this.applyToGroup = false;
       this.dropoffPinned = false;
@@ -3399,6 +3402,26 @@ function reservationEditor(opts = {}) {
         return;
       }
       if (saved) window.location.reload();
+    },
+    /* The draft as text, less the flight check's client-only state. */
+    draftSnapshot() {
+      return JSON.stringify(this.draft, (key, value) =>
+        key === "verify" || key === "verifying" ? undefined : value);
+    },
+    /* Escape and the backdrop. A new trip with anything entered asks first: one stray click
+     * beside the panel used to throw the whole walk-through away. A saved trip, an untouched
+     * new one, Cancel, the × and the Save buttons close straight away, as before. */
+    dismissEditor() {
+      if (!this.editorOpen) return;  // the Escape listener is on the window, open or not
+      if (!this.draftIsNew || this.draftSnapshot() === this.pristineDraft) return this.closeEditor();
+      // Not in this tick: the Escape that got here is still on its way to the shared modal's
+      // own window listener, which would cancel a confirm opened under it.
+      setTimeout(() => Alpine.store("modal").confirm({
+        title: "Discard this trip?",
+        variant: "danger",
+        confirmText: "Discard",
+        onConfirm: () => this.closeEditor(),
+      }), 0);
     },
     /* "Copy Reservation ×N" — the wedding-shuttle case is several identical minibuses on
      * one itinerary (feedback B1). Opens the shared modal (never a native prompt); the

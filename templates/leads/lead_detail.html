@@ -38,13 +38,12 @@
   {% endcomment %}
   {% if messages %}{% include "components/inline_messages.html" %}{% endif %}
 
-  {% include "leads/_wedding_summary.html" %}
-  {% include "leads/_wedding_day_of_details.html" %}
-
   {% if lead.status == 'draft' %}
   <div data-draft-banner class="flex items-center gap-2.5 rounded-xl bg-goldl ring-1 ring-gold/25 px-4 py-3 mb-4 text-[13px] text-goldd">
     <i class="ti ti-calendar-plus text-[17px]"></i>
-    <span class="font-medium">Draft: nothing is saved to the customer's history until you add a trip.</span>
+    {% comment %} A wedding leaves draft when its details are first saved; any other order
+       when its first trip is. {% endcomment %}
+    <span class="font-medium">{% if wedding_state %}Draft: nothing is saved to the customer's history until you save the wedding details.{% else %}Draft: nothing is saved to the customer's history until you add a trip.{% endif %}</span>
     {% if can_discard %}
     <button type="button" data-discard
             class="ml-auto btn-ghost text-[12px] font-semibold text-rose-600 rounded-lg px-3 py-1.5 hover:bg-rose-50 focus-visible:outline-none focus-visible:bg-rose-50 disabled:opacity-50 disabled:cursor-not-allowed"
@@ -58,6 +57,10 @@
     {% endif %}
   </div>
   {% endif %}
+
+  {% include "leads/_wedding_summary.html" %}
+  {% include "leads/_wedding_day_of_details.html" %}
+
   {% if can_discard %}
   <form id="form-discard" method="post" action="{% url 'lead_discard' lead.pk %}" class="hidden">{% csrf_token %}</form>
   {% endif %}
@@ -177,9 +180,11 @@
           </button>
         </div>
       </div>
-      <div class="flex flex-col items-end gap-2.5">
+      {% comment %} Under sm this takes its own row below the name, so the Payment button does
+         not squeeze the editable customer name to a few letters. {% endcomment %}
+      <div data-header-side class="w-full sm:w-auto flex flex-wrap items-center gap-2.5 sm:flex-col sm:flex-nowrap sm:items-end">
         {% include "components/status_badge.html" with status=lead.status label=lead.get_status_display %}
-        <div class="text-right">
+        <div class="sm:text-right">
           <div class="text-[11px] text-muted">Quote total</div>
           <div class="font-display text-[28px] font-semibold text-ink leading-none num mt-0.5">${{ lead.quote_total|floatformat:2|intcomma }}</div>
         </div>
@@ -187,8 +192,9 @@
       </div>
     </div>
 
-    <!-- actions -->
-    <div class="flex flex-wrap items-center gap-2.5 mt-5 pt-4 border-t border-line">
+    <!-- actions: none on a draft (its Discard is in the banner), so no empty row -->
+    {% if lead.status != 'draft' %}
+    <div data-order-actions class="flex flex-wrap items-center gap-2.5 mt-5 pt-4 border-t border-line">
       {% if not farm_in %}{% if lead.status == 'new' or lead.status == 'quoted' or lead.status == 'booked' and not payment.is_paid_in_full %}
       <div class="flex flex-col gap-1">
         <button class="btn-gold flex items-center gap-1.5 text-[12.5px] font-semibold rounded-lg px-3.5 py-2"
@@ -323,6 +329,7 @@
       </form>
       {% endif %}
     </div>
+    {% endif %}
   </div>
 
   {% include "leads/_order_progress.html" %}

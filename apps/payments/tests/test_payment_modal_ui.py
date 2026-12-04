@@ -340,3 +340,55 @@ def test_with_the_modal_the_card_and_account_show_once_inside_it(staff_client, p
     html = _page(staff_client, page, account_order)
     setup = html[html.index("data-payment-setup") :]
     assert html.count("data-account-billing") == 1 and "data-account-billing" in setup
+
+
+# --- browser-pass fixes ------------------------------------------------------------------
+
+
+def _account_cells(html: str) -> str:
+    """The account billing cells, from their marker to the last cell's text."""
+    start = html.index("data-account-billing")
+    return html[start : html.index("Not yet invoiced", start)]
+
+
+@pytest.mark.parametrize(
+    ("page", "status", "trip"),
+    [("lead_detail", Lead.Status.BOOKED, True), *NO_MODAL],
+)
+def test_the_po_shows_once_in_the_account_cells(staff_client, page, status, trip):
+    """The PO's value and a "PO 4471" chip said the same thing twice, in the modal and in
+    the money card alike."""
+    lead = _order(status=Lead.Status.BOOKED, trip=trip)
+    PaymentPlanFactory(lead=lead, quote_total=0)
+    billing.bill_to_account(lead, _group(lead), po_number="4471", user=None)
+    Lead.objects.filter(pk=lead.pk).update(status=status)
+    cells = _account_cells(_page(staff_client, page, lead))
+    assert cells.count("4471") == 1
+    assert "PO 4471" not in cells
+
+
+def test_a_required_but_missing_po_still_warns(staff_client):
+    lead = _order(status=Lead.Status.BOOKED)
+    PaymentPlanFactory(lead=lead)
+    group = _group(lead)
+    group.po_required = True
+    group.save(update_fields=["po_required"])
+    billing.bill_to_account(lead, group, po_number="", user=None)
+    assert "PO missing" in _account_cells(_page(staff_client, "lead_detail", lead))
+
+
+def test_payment_modal_error_toasts_use_the_danger_type():
+    """The toast component draws an icon for success/danger/info/gold only; "error" left the
+    icon box empty."""
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[3] / "static" / "js" / "app.js").read_text()
+    toasts = (
+        Path(__file__).resolve().parents[3] / "templates" / "components" / "toasts.html"
+    ).read_text()
+    assert "t.type==='danger'" in toasts
+    for name in ("function sendPayLink(", "function paymentModal("):
+        start = source.index(name)
+        body = source[start : source.index("\nwindow.", start)]
+        assert 'type: "error"' not in body, name
+        assert 'type: "danger"' in body, name

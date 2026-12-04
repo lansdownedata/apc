@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from django.urls import reverse
 
@@ -62,6 +64,57 @@ def test_lead_list_search_matches_quote_number(client, agent):
     # The "APC-" prefixed form works too.
     resp = client.get(reverse("lead_list"), {"q": match.quote_no})
     assert list(resp.context["leads"]) == [match]
+
+
+def _status_tabs(html: str) -> dict[str, dict[str, str]]:
+    """Each status tab's attributes (entities decoded), keyed by the status it carries."""
+    from html.parser import HTMLParser
+
+    tabs: dict[str, dict[str, str]] = {}
+
+    class Tabs(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            found = dict(attrs)
+            if "data-status-tab" in found:
+                assert tag == "a", "a status tab is a real link, not an Alpine-driven button"
+                tabs[found["data-status-tab"]] = found
+
+    Tabs().feed(html)
+    return tabs
+
+
+def test_lead_list_status_tabs_are_links_that_keep_the_other_filters(client, agent):
+    """The tabs used to set an Alpine value and submit in the same tick, so the request went
+    out with the old status and no tab did anything. A link carries its own status."""
+    from urllib.parse import parse_qs, urlsplit
+
+    LeadFactory(status=Lead.Status.DRAFT)
+    client.force_login(agent)
+    resp = client.get(reverse("lead_list"), {"status": "quoted", "q": "wanda", "channel": "phone"})
+    html = resp.content.decode()
+    tabs = _status_tabs(html)
+    assert list(tabs) == ["all", "new", "quoted", "booked", "lost", "draft"]
+    for status, attrs in tabs.items():
+        query = parse_qs(urlsplit(attrs["href"]).query)
+        assert query.get("status", [""]) == ["" if status == "all" else status], status
+        assert query["q"] == ["wanda"], status
+        assert query["channel"] == ["phone"], status
+    assert tabs["quoted"].get("aria-current") == "page"
+    assert "bg-charcoal" in tabs["quoted"]["class"]
+    assert "aria-current" not in tabs["new"]
+    assert "bg-charcoal" not in tabs["new"]["class"]
+    # The channel select and the search box still submit the form, which keeps the status.
+    assert re.search(r'<input type="hidden" name="status" value="quoted">', html)
+
+
+def test_lead_list_drafts_tab_reaches_the_drafts(client, agent):
+    draft = LeadFactory(status=Lead.Status.DRAFT)
+    LeadFactory(status=Lead.Status.NEW)
+    client.force_login(agent)
+    tabs = _status_tabs(client.get(reverse("lead_list")).content.decode())
+    assert tabs["all"].get("aria-current") == "page"
+    resp = client.get(reverse("lead_list") + tabs["draft"]["href"])
+    assert list(resp.context["leads"]) == [draft]
 
 
 def test_lead_detail_shows_reservations_and_total(client, agent):

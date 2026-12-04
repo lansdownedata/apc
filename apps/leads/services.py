@@ -432,13 +432,18 @@ def completion(
 ) -> dict[str, str]:
     """The order page's three indicators, each "done", "open" or "warn". Reads only what the
     page already loaded: the trips' prefetched stops (never `Reservation.pickup`/`dropoff`,
-    which re-query per trip) and the contact on the lead."""
+    which re-query per trip) and the contact on the lead. Payment warns only once there is a
+    trip: before that the page has no Payment button to act on."""
     contact = lead.contact
     trips = list(reservations)
+    if payment_state == "set":
+        payment = "done"
+    else:
+        payment = "warn" if trips else "open"
     return {
         "customer": "done" if contact.phone or contact.email else "open",
         "trips": "done" if trips and all(_trip_complete(r) for r in trips) else "open",
-        "payment": "done" if payment_state == "set" else "warn",
+        "payment": payment,
     }
 
 

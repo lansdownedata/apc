@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from decimal import Decimal
+from urllib.parse import urlencode
 
 import stripe
 from django.conf import settings
@@ -115,6 +116,7 @@ def lead_list(request):
         "page_title": "Leads & Quotes",
         "leads": leads,
         "counts": counts,
+        "status_tabs": _status_tabs(request, status or "all", counts),
         "open_pipeline": Lead.objects.open_pipeline_value(),
         "status_filter": status or "all",
         "channel_filter": channel or "",
@@ -123,6 +125,27 @@ def lead_list(request):
         "agent_options": services.agent_options(),
     }
     return render(request, "leads/lead_list.html", context)
+
+
+def _status_tabs(request: HttpRequest, current: str, counts: dict[str, int]) -> list[dict]:
+    """The Leads list's status tabs as plain links, each keeping the search and channel. The
+    Drafts tab shows only while there are drafts."""
+    tabs = [("all", "All"), ("new", "New"), ("quoted", "Quoted"), ("booked", "Booked")]
+    tabs += [("lost", "Lost")] + ([("draft", "Drafts")] if counts["draft"] else [])
+    rows = []
+    for value, label in tabs:
+        query = request.GET.copy()
+        query["status"] = "" if value == "all" else value
+        rows.append(
+            {
+                "value": value,
+                "label": label,
+                "count": None if value == "all" else counts[value],
+                "url": "?" + urlencode({k: v for k, v in query.items() if v}),
+                "active": value == current,
+            }
+        )
+    return rows
 
 
 @login_required
