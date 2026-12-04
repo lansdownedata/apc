@@ -90,3 +90,21 @@ def test_open_leads_still_offer_mark_lost(logged_in_client, status):
     lead = LeadFactory(status=status)
     page = logged_in_client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
     assert "form-mark-lost" in page
+
+
+def test_reopen_refuses_a_draft(logged_in_client):
+    """Final review M-1: a Draft may also move to New, but only by gaining a trip. Reopen is
+    for a Lost order only."""
+    lead = LeadFactory(status=Lead.Status.DRAFT)
+    resp = logged_in_client.post(reverse("lead_reopen", args=[lead.pk]), **JSON_HEADERS)
+    assert resp.status_code == 400
+    lead.refresh_from_db()
+    assert lead.status == Lead.Status.DRAFT
+
+
+def test_reopen_still_reopens_a_lost_order(logged_in_client):
+    lead = LeadFactory(status=Lead.Status.LOST, lost_reason="gone")
+    resp = logged_in_client.post(reverse("lead_reopen", args=[lead.pk]), **JSON_HEADERS)
+    assert resp.json()["ok"] is True
+    lead.refresh_from_db()
+    assert lead.status == Lead.Status.NEW

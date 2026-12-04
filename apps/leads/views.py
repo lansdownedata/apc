@@ -484,7 +484,8 @@ def lead_discard(request, pk: int) -> HttpResponse:
 @require_POST
 def lead_reopen(request, pk: int) -> HttpResponse:
     lead = get_object_or_404(Lead, pk=pk)
-    if not lead.can_transition(Lead.Status.NEW):
+    # Not `can_transition(NEW)`: a Draft may move to New too, but only by gaining a trip.
+    if lead.status != Lead.Status.LOST:
         return _transition_refused(request, "Only lost leads can be reopened.")
     lead.status = Lead.Status.NEW
     lead.lost_reason = ""
@@ -616,6 +617,11 @@ def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
     }
 
 
+def _quote_page_opens(lead: Lead) -> bool:
+    """Whether `quote_page` shows this order rather than 404ing: only QUOTED and BOOKED."""
+    return lead.status in (Lead.Status.QUOTED, Lead.Status.BOOKED)
+
+
 @require_GET
 def quote_page(request, token: str) -> HttpResponse:
     """The customer-facing quote page a `send_quote` link points to. Forged/stale
@@ -625,7 +631,7 @@ def quote_page(request, token: str) -> HttpResponse:
         lead = services.read_deposit_token(token)
     except (BadSignature, Lead.DoesNotExist):
         raise Http404 from None
-    if lead.status not in (Lead.Status.QUOTED, Lead.Status.BOOKED):
+    if not _quote_page_opens(lead):
         raise Http404
 
     if lead.status == Lead.Status.QUOTED:
@@ -758,6 +764,8 @@ def quote_pay(request, token: str) -> HttpResponse:
             "token": token,
             "quote_no": lead.quote_no,
             "lead": lead,
+            # A pay link also goes out on a New order, whose quote page 404s.
+            "has_quote_page": _quote_page_opens(lead),
             "pay_kind": kind,
             "amount": amount,
             "amount_cents": int(amount * 100),
@@ -918,6 +926,10 @@ def lead_change_customer(request, pk: int) -> HttpResponse:
     """Point an untouched order at the picked (or newly entered) customer. A picked
     customer's profile is left alone: unlike `lead_create`, picking is enough."""
     lead = get_object_or_404(Lead, pk=pk)
+    if not services.can_discard(lead):
+        # Before the form: a refused change must not create or match a contact.
+        messages.error(request, services.CHANGE_CUSTOMER_REFUSED)
+        return redirect("lead_detail", pk=pk)
     form = ChangeCustomerForm(request.POST)
     if not form.is_valid():
         messages.error(request, _form_errors(form, "Could not change the customer."))

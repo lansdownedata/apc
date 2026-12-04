@@ -395,6 +395,7 @@ class LeadStateError(Exception):
 
 
 STALE_DRAFT_AFTER = timedelta(hours=24)
+CHANGE_CUSTOMER_REFUSED = "The customer on this order can no longer be changed."
 
 
 def can_discard(lead: Lead) -> bool:
@@ -477,7 +478,11 @@ def change_customer(lead: Lead, contact: Contact) -> Lead:
     Same rule as `discard` (`can_discard`, re-checked on the locked row). Queued sends were
     scheduled for the old customer, so they are withdrawn; if one was a `lead_created` send
     the new customer gets the lead program afresh. A People row that held the old customer
-    as the couple follows to the new one. The new customer's profile is not edited."""
+    as the couple follows to the new one. The new customer's profile is not edited.
+
+    The old customer's payment setup does not follow: the payment plan goes (the guard means
+    it has no charge and no link sent, but it may hold their Stripe customer and a card saved
+    with "Use for this order") and so does the waiting-on-billing-account flag."""
     from apps.messaging.models import MessageTemplate, TouchPoint
 
     from .models import LeadContact
@@ -485,9 +490,12 @@ def change_customer(lead: Lead, contact: Contact) -> Lead:
     with transaction.atomic():
         locked = type(lead).objects.select_for_update().get(pk=lead.pk)
         if not can_discard(locked):
-            raise LeadStateError("The customer on this order can no longer be changed.")
+            raise LeadStateError(CHANGE_CUSTOMER_REFUSED)
         if locked.contact_id == contact.pk:
             return locked
+        plan = PaymentPlan.objects.filter(lead=locked).first()
+        if plan is not None:
+            plan.delete()
         old_id = locked.contact_id
         welcome_keys = MessageTemplate.objects.filter(trigger="lead_created")
         had_welcome = TouchPoint.objects.filter(
@@ -498,7 +506,8 @@ def change_customer(lead: Lead, contact: Contact) -> Lead:
         ).exists()
         events.cancel(locked, triggers=events.EVERY)
         locked.contact = contact
-        locked.save(update_fields=["contact", "updated_at"])
+        locked.awaiting_billing_account = False
+        locked.save(update_fields=["contact", "awaiting_billing_account", "updated_at"])
         follows = LeadContact.objects.filter(
             lead=locked, contact_id=old_id, role=LeadContact.Role.COUPLE
         ).first()
@@ -513,6 +522,7 @@ def change_customer(lead: Lead, contact: Contact) -> Lead:
         if had_welcome:
             events.emit("lead_created", locked)
     lead.contact = contact
+    lead.awaiting_billing_account = False
     return locked
 
 

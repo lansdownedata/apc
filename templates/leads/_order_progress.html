@@ -1,7 +1,8 @@
 {% comment %}
   leads/_order_progress.html — three completion indicators under the order header.
-  Requires `progress` (leads.services.completion): customer / trips / payment, each
-  "done", "open" or "warn". Icon and weight carry the state; no boxes or dividers.
+  Requires `progress_items`: (key, label, state) rows built from leads.services.completion
+  (customer / trips / payment), each state "done", "open" or "warn". Icon and weight
+  carry the state; no boxes or dividers.
 {% endcomment %}
 <ul data-progress-row class="flex flex-wrap items-center gap-x-6 gap-y-1.5 mb-4 px-1 text-[12.5px]">
   {% for key, label, state in progress_items %}

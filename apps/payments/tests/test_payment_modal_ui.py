@@ -21,7 +21,7 @@ from apps.leads.factories import LeadFactory
 from apps.leads.models import Lead
 from apps.payments import reports
 from apps.payments.factories import PaymentPlanFactory
-from apps.payments.models import SavedCard
+from apps.payments.models import PaymentPlan, SavedCard
 from apps.reservations.factories import TransferReservationFactory
 
 pytestmark = pytest.mark.django_db
@@ -392,3 +392,63 @@ def test_payment_modal_error_toasts_use_the_danger_type():
         body = source[start : source.index("\nwindow.", start)]
         assert 'type: "error"' not in body, name
         assert 'type: "danger"' in body, name
+
+
+# --- a draft has no payment setup (final review M-2) -------------------------------------
+
+
+def _draft():
+    return _order(status=Lead.Status.DRAFT, trip=False)
+
+
+def _refused(resp) -> None:
+    assert resp.status_code == 400
+    assert resp.json() == {"ok": False, "error": "Add a trip before setting up payment."}
+
+
+def test_save_card_refuses_a_draft(staff_client):
+    lead = _draft()
+    with patch("apps.payments.services.save_payment_method") as save:
+        resp = staff_client.post(
+            reverse("order_save_card", args=[lead.pk]), {"payment_method_id": "pm_x"}
+        )
+    _refused(resp)
+    save.assert_not_called()
+    assert not PaymentPlan.objects.filter(lead=lead).exists()
+
+
+def test_admin_intent_refuses_a_draft(staff_client):
+    lead = _draft()
+    with patch("apps.payments.services.create_admin_payment_intent") as create:
+        resp = staff_client.post(reverse("order_admin_intent", args=[lead.pk]), {"amount": "50.00"})
+    _refused(resp)
+    create.assert_not_called()
+    assert not PaymentPlan.objects.filter(lead=lead).exists()
+
+
+def test_bill_to_account_refuses_a_draft(staff_client):
+    lead = _draft()
+    group = _group(lead)
+    resp = staff_client.post(
+        reverse("order_bill_to_account", args=[lead.pk]), {"group": group.pk, "po_number": ""}
+    )
+    _refused(resp)
+    lead.refresh_from_db()
+    assert lead.billing_group_id is None
+
+
+def test_awaiting_account_refuses_a_draft(staff_client):
+    lead = _draft()
+    resp = staff_client.post(reverse("order_awaiting_account", args=[lead.pk]), {"on": "1"})
+    _refused(resp)
+    lead.refresh_from_db()
+    assert lead.awaiting_billing_account is False
+
+
+def test_send_pay_link_refuses_a_draft(staff_client, outbound_on, podium_stub):
+    lead = _draft()
+    resp = staff_client.post(reverse("order_send_pay_link", args=[lead.pk]))
+    assert resp.status_code == 400
+    assert resp.json()["ok"] is False
+    podium_stub.assert_not_called()
+    assert not PaymentPlan.objects.filter(lead=lead).exists()

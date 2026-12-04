@@ -284,6 +284,14 @@ def _json_error(message: str, status: int = 400):
     return JsonResponse({"ok": False, "error": message}, status=status)
 
 
+def _draft_refused(lead: Lead) -> JsonResponse | None:
+    """A draft has no payment setup: the Payment modal's endpoints refuse it. (The pay link
+    refuses a draft in `services._claim_pay_link`, under the order's lock.)"""
+    if lead.status == Lead.Status.DRAFT:
+        return _json_error("Add a trip before setting up payment.")
+    return None
+
+
 @login_required
 @payment_access_required
 @require_POST
@@ -348,6 +356,8 @@ def order_cancel(request, lead_id):
 @require_POST
 def order_admin_intent(request, lead_id):
     lead, plan = _plan(lead_id)
+    if refused := _draft_refused(lead):
+        return refused
     plan = plan or services.ensure_plan(lead)
     try:
         charge, client_secret = services.create_admin_payment_intent(
@@ -380,6 +390,8 @@ def order_admin_complete(request, lead_id):
 @require_POST
 def order_save_card(request, lead_id):
     lead, plan = _plan(lead_id)
+    if refused := _draft_refused(lead):
+        return refused
     plan = plan or services.ensure_plan(lead)
     pm_id = (request.POST.get("payment_method_id") or "").strip()
     if not pm_id:
@@ -474,6 +486,8 @@ def order_bill_to_account(request, lead_id):
     from apps.billing.models import AccountGroup
 
     lead = get_object_or_404(Lead, pk=lead_id)
+    if refused := _draft_refused(lead):
+        return refused
     raw = request.POST.get("group", "")
     group = (
         AccountGroup.objects.select_related("account").filter(pk=raw).first()
@@ -506,6 +520,8 @@ def order_awaiting_account(request, lead_id):
     """Turn "Waiting on billing account" on (`on=1`) or off; answers the Payment button's
     new label and state."""
     lead = get_object_or_404(Lead, pk=lead_id)
+    if refused := _draft_refused(lead):
+        return refused
     try:
         services.set_awaiting_account(lead, request.POST.get("on") == "1")
     except services.PaymentError as exc:
