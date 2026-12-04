@@ -166,3 +166,51 @@ def test_new_lead_modal_still_renders_its_fields(staff_client):
     html = staff_client.get(reverse("lead_list")).content.decode()
     for ident in ("nl-search", "nl-name", "nl-email"):
         assert f'id="{ident}"' in html
+
+
+def test_customer_picker_markup_is_balanced():
+    from django.template.loader import render_to_string
+
+    html = render_to_string("components/customer_picker.html", {"id_prefix": "zz"})
+    assert html.count("<div") == html.count("</div>")
+
+
+def test_channel_and_footer_sit_outside_the_picker_grid(staff_client):
+    from html.parser import HTMLParser
+
+    html = staff_client.get(reverse("lead_list")).content.decode()
+
+    class Depth(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack, self.channel_stack = [], None
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if tag == "div":
+                self.stack.append(a.get("class") or "")
+            if a.get("id") == "nl-channel" or a.get("name") == "channel":
+                self.channel_stack = list(self.stack)
+
+        def handle_endtag(self, tag):
+            if tag == "div" and self.stack:
+                self.stack.pop()
+
+    p = Depth()
+    p.feed(html)
+    form_depth = next(i for i, c in enumerate(p.channel_stack) if "grid-cols-1" in c)
+    # channel's own grid is the one that holds only channel and agent
+    assert sum("grid-cols-1" in c for c in p.channel_stack[form_depth:]) == 1
+
+
+def test_welcome_already_sent_to_the_old_customer_is_refused_not_re_emitted():
+    lead = _order()
+    events.emit("lead_created", lead)
+    TouchPoint.objects.filter(lead=lead).update(status=TouchPoint.Status.SENT)
+    before = TouchPoint.objects.filter(lead=lead).count()
+
+    with pytest.raises(services.LeadStateError):
+        services.change_customer(lead, ContactFactory())
+
+    assert TouchPoint.objects.filter(lead=lead).count() == before
+    assert not TouchPoint.objects.filter(lead=lead, status=TouchPoint.Status.SCHEDULED).exists()
