@@ -3003,6 +3003,9 @@ window.duplicateReservation = duplicateReservation;
  * Alpine scope its own rows happen to sit in.
  */
 function reservationEditor(opts = {}) {
+  // The server's transfer stop rule, word for word (apps/reservations/drafts.py).
+  const TRANSFER_STOP_LIMIT = "Transfers allow one extra stop. Switch the trip to Hourly to add more.";
+  const HOURLY_TO_TRANSFER_STOPS = "Remove extra stops first: a transfer allows one.";
   return {
     leadId: opts.leadId ?? null,
     saveUrl: opts.saveUrl,
@@ -3041,6 +3044,23 @@ function reservationEditor(opts = {}) {
     vehicles: opts.vehicles || [],
     editorOpen: false,
     draftIsNew: false,
+    /* The walk-through (spec 2026-12-04 §5.4). A new trip moves forward one checked step
+     * at a time; a saved one opens on step 2 with every step a click away. The labels are
+     * repeated in the template's stepper so it renders before Alpine does. */
+    steps: [
+      { n: 1, label: "Type" },
+      { n: 2, label: "When & who" },
+      { n: 3, label: "Route" },
+      { n: 4, label: "Price" },
+    ],
+    step: 1,
+    furthestStep: 1,
+    /* The first field Next found missing ("date", "pickup"…); its hint shows while empty. */
+    invalidField: "",
+    /* What the trip was when it was opened, for the server's transfer grandfathering:
+     * a saved transfer keeps extra stops it already had until one is added. */
+    openedType: "",
+    stopsAtOpen: 0,
     groupSizeAtOpen: 1,
     applyToGroup: false,
     dropoffPinned: false,
@@ -3105,13 +3125,17 @@ function reservationEditor(opts = {}) {
       this.dropoffPinned = false;
       this.dropoffTimePinned = false;
       this.draftIsNew = true;
+      this.openedType = "";
+      this.stopsAtOpen = 0;
+      this.resetSteps(1);
       this.editorOpen = true;
       this.syncVehicleSelect();
     },
-    editReservation(id, drawerUrl = null) {
+    /* `step` lets an opener land on the part it is about (Trip review's Edit price → 4). */
+    editReservation(id, drawerUrl = null, step = null) {
       this.returnDrawerUrl = drawerUrl || null;
       const r = this.reservations.find((x) => x.id === id);
-      if (r) return this.openDraft(r, this.leadId);
+      if (r) return this.openDraft(r, this.leadId, step);
       // Not one of this page's trips: fetch it, if this screen knows where from.
       if (!this.draftUrl) return;
       fetch(this.draftUrl.replace("0", String(id)), { headers: { "X-Requested-With": "XMLHttpRequest" } })
@@ -3121,13 +3145,13 @@ function reservationEditor(opts = {}) {
         })
         .then((body) => {
           this.bookingContactName = body.bookingContactName || "";
-          this.openDraft(body.draft, body.leadId);
+          this.openDraft(body.draft, body.leadId, step);
         })
         .catch(() =>
           Alpine.store("toast").push({ type: "danger", title: "Could not open that trip" }),
         );
     },
-    openDraft(r, leadId) {
+    openDraft(r, leadId, step = null) {
       this.draftLeadId = leadId ?? this.leadId;
       this.draft = JSON.parse(JSON.stringify(r));
       this.draft.quantity = Number(this.draft.quantity) || 1;
@@ -3158,12 +3182,90 @@ function reservationEditor(opts = {}) {
       this.dropoffPinned = !!this.draft.dropoffDate && this.draft.dropoffDate !== this.draft.date;
       this.dropoffTimePinned =
         !!this.draft.dropoffTime && this.draft.dropoffTime !== this.derivedDropoffTime();
+      this.openedType = this.draft.tripType;
+      this.stopsAtOpen = this.draft.stops.length;
+      this.resetSteps(Number(step) >= 1 && Number(step) <= this.steps.length ? Number(step) : 2);
       this.editorOpen = true;
       // Older rows can predate the derived drop-off — fill it so the hourly
       // read-out shows the end time instead of the "set a date" prompt.
       this.onHoursChanged();
       this.syncVehicleSelect();
       this.loadCoverage();
+    },
+
+    /* ---- steps ----------------------------------------------------------------
+     * Every step's fields stay in the DOM (x-show, never x-if) so Tom Select and flatpickr
+     * keep their instances; moving between steps only changes which section shows. */
+    get isNew() { return this.draftIsNew; },
+    resetSteps(n) {
+      this.invalidField = "";
+      this.furthestStep = this.draftIsNew ? n : this.steps.length;
+      this.showStep(n);
+    },
+    showStep(n) {
+      this.step = n;
+      this.furthestStep = Math.max(this.furthestStep, n);
+      if (this.$refs && this.$refs.stepBody) this.$refs.stepBody.scrollTop = 0;
+    },
+    /* The field a step still needs, in the order the agent reads them; "" when done.
+     * Only dates, times, vehicle and the route's ends: the rest has a usable default. */
+    missingField(n) {
+      const d = this.draft;
+      if (n === 2) {
+        if (!d.date) return "date";
+        if (!d.time) return "time";
+        if (!d.vehicle) return "vehicle";
+      }
+      if (n === 3) {
+        if (!String(d.stops[0].address || "").trim()) return "pickup";
+        if (!String(d.stops[d.stops.length - 1].address || "").trim()) return "dropoff";
+      }
+      return "";
+    },
+    stepValid(n) { return !this.missingField(n); },
+    /* A new trip can revisit any step it has reached; a saved one can go anywhere. */
+    stepReachable(n) { return !this.draftIsNew || n <= this.furthestStep; },
+    stepDone(n) { return n !== this.step && n <= this.furthestStep && this.stepValid(n); },
+    /* Forward on a new trip checks each step it passes and stops on the first gap. */
+    goTo(n) {
+      if (this.draftIsNew && n > this.step) {
+        for (let k = this.step; k < n; k++) {
+          const missing = this.missingField(k);
+          if (missing) {
+            this.showStep(k);
+            this.markMissing(missing);
+            return;
+          }
+        }
+      }
+      this.invalidField = "";
+      this.showStep(n);
+    },
+    next() { if (this.step < this.steps.length) this.goTo(this.step + 1); },
+    markMissing(field) {
+      this.invalidField = field;
+      if (!this.$nextTick) return;
+      this.$nextTick(() => {
+        const el = this.$root && this.$root.querySelector(`[data-field="${field}"]`);
+        if (!el) return;
+        el.scrollIntoView({ block: "nearest" });
+        // The address boxes are plain inputs; the pickers would pop open on focus.
+        if (el.tagName === "INPUT") el.focus();
+      });
+    },
+    /* The step owning a field the server refused, so the agent sees what to fix. Messages
+     * from apps/reservations/drafts.py; anything unlisted leaves the step where it is. */
+    stepForError(message) {
+      const owners = [
+        [TRANSFER_STOP_LIMIT, 3], [HOURLY_TO_TRANSFER_STOPS, 3],
+        ["a reservation needs at least a pickup and a drop-off", 3],
+        ["flight number", 3], ["tail number", 3], ["choose an airline", 3],
+        ["unknown airport", 3], ["choose arriving or departing", 3],
+        ["drop-off must be after pickup", 2], ["invalid date", 2], ["invalid time", 2],
+        ["invalid passenger count", 2], ["invalid trip type", 1],
+      ];
+      const hit = owners.find(([text]) => message.startsWith(text));
+      return hit ? hit[1] : null;
     },
 
     /* ---- passenger list (spec C §1) ----------------------------------------------
@@ -3308,11 +3410,44 @@ function reservationEditor(opts = {}) {
       this.draft.dropoffDate = localDate(end);  // not toISOString(): that is the UTC date
       this.draft.dropoffTime = end.toTimeString().slice(0, 5);
     },
+    /* A transfer is pickup, drop-off and one extra stop — the rule reservation_save
+     * enforces. A trip saved as a transfer with more keeps them until a stop is added,
+     * exactly as the server grandfathers it. */
+    extraStops() { return this.draft.stops.length - 2; },
+    transferGrandfathered() {
+      return !this.draftIsNew && this.openedType === "transfer"
+        && this.draft.stops.length <= this.stopsAtOpen;
+    },
     setDraftType(t) {
+      if (t === "transfer" && this.draft.tripType !== "transfer"
+          && this.extraStops() >= 2 && !this.transferGrandfathered()) {
+        Alpine.store("modal").alert({
+          title: "Too many stops for a transfer",
+          message: HOURLY_TO_TRANSFER_STOPS,
+          variant: "gold",
+        });
+        return;
+      }
       this.draft.tripType = t;
       this.applyVehicleRateCard();
     },
-    addStop() { this.draft.stops.splice(this.draft.stops.length - 1, 0, { address: "", note: "", name: "", time: "", lat: "", lng: "", airport: "", airportCode: "", hasScheduledService: false, airline: "", flight: "", direction: "", verify: null, verifying: false }); },
+    addStop() {
+      if (this.draft.tripType === "transfer" && this.extraStops() >= 1) {
+        Alpine.store("modal").confirm({
+          title: "Switch to Hourly?",
+          message: "Transfers allow one extra stop. Switch this trip to Hourly?",
+          variant: "gold",
+          confirmText: "Switch to Hourly",
+          onConfirm: () => {
+            this.setDraftType("hourly");
+            this.insertStop();
+          },
+        });
+        return;
+      }
+      this.insertStop();
+    },
+    insertStop() { this.draft.stops.splice(this.draft.stops.length - 1, 0, { address: "", note: "", name: "", time: "", lat: "", lng: "", airport: "", airportCode: "", hasScheduledService: false, airline: "", flight: "", direction: "", verify: null, verifying: false }); },
     removeStop(i) { if (this.draft.stops.length > 2) this.draft.stops.splice(i, 1); },
     stopLabel(i, len) { return i === 0 ? "Pickup" : i === len - 1 ? "Drop-off" : "Stop " + i; },
     /* The first and last stop happen at the trip's own times — shown against the row
@@ -3579,6 +3714,8 @@ function reservationEditor(opts = {}) {
         if (r.ok || r.redirected) return true;
         // The server says why (a processed trip is locked, a bad flight number…).
         return r.text().then((message) => {
+          const owner = r.status === 400 ? this.stepForError(message) : null;
+          if (owner) this.showStep(owner);
           Alpine.store("toast").push({
             type: "danger",
             title: "Could not save reservation",

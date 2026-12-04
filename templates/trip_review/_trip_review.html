@@ -48,7 +48,7 @@
       {% if processing %}
       <div class="flex items-center gap-2 mb-2">
         <p class="text-[11px] font-semibold uppercase tracking-wide text-muted">Trip</p>
-        {% if not locked %}<button type="button" class="ml-auto text-[12px] font-semibold text-goldd hover:underline focus-gold" @click="$dispatch('reservation-edit', { id: {{ trip.pk }} })">Edit price</button>{% endif %}
+        {% if not locked %}<button type="button" class="ml-auto text-[12px] font-semibold text-goldd hover:underline focus-gold" @click="$dispatch('reservation-edit', { id: {{ trip.pk }}, step: 4 })">Edit price</button>{% endif %}
       </div>
       {% else %}
       <p class="text-[11px] font-semibold uppercase tracking-wide text-muted mb-2">Trip <span class="normal-case tracking-normal font-medium ml-1 px-1.5 py-0.5 rounded-full chip-ring">as booked · edit it from the order</span></p>
