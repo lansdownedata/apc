@@ -15,6 +15,9 @@ from .models import Reservation, Stop
 from .passengers import parse_passengers, save_passengers
 from .services import initial_status, sheet_signature
 
+TRANSFER_STOP_LIMIT = "Transfers allow one extra stop. Switch the trip to Hourly to add more."
+HOURLY_TO_TRANSFER_STOPS = "Remove extra stops first: a transfer allows one."
+
 
 class DraftError(ValueError):
     """Invalid reservation draft payload — surfaced to the client as HTTP 400."""
@@ -378,6 +381,25 @@ def _derive_transfer_dropoff(data: dict) -> None:
 
 
 @transaction.atomic
+def _check_transfer_stops(payload: dict, instance: Reservation | None) -> None:
+    """A transfer is pickup, drop-off and at most one extra stop; more is an Hourly trip.
+
+    A saved transfer that already has more stops is grandfathered while the edit adds none,
+    so an unrelated change (a new rate) never blocks it. Runs before anything is written."""
+    trip_type = payload.get("tripType") or payload.get("trip_type")
+    if trip_type != Reservation.TripType.TRANSFER:
+        return
+    count = len([s for s in (payload.get("stops") or []) if isinstance(s, dict)])
+    if count - 2 <= 1:
+        return
+    if instance is None:
+        raise DraftError(TRANSFER_STOP_LIMIT)
+    if instance.trip_type == Reservation.TripType.HOURLY:
+        raise DraftError(HOURLY_TO_TRANSFER_STOPS)
+    if count > instance.stops.count():
+        raise DraftError(TRANSFER_STOP_LIMIT)
+
+
 def save_reservation_from_draft(
     lead, payload: dict, instance: Reservation | None = None, *, user=None
 ) -> Reservation:
@@ -385,6 +407,7 @@ def save_reservation_from_draft(
     `user` is stamped on the extras and on an overtime decision made here."""
     from . import pricing
 
+    _check_transfer_stops(payload, instance)
     if instance is not None:
         # Hold the trip row for the whole save: a GNet requester update rewrites the same
         # trip (farm_in_order.apply_update) and the two must not interleave.
