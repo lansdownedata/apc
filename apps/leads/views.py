@@ -601,9 +601,12 @@ def quote_page(request, token: str) -> HttpResponse:
 
 def _lead_from_token(token: str) -> Lead:
     try:
-        return services.read_deposit_token(token)
+        lead = services.read_deposit_token(token)
     except (BadSignature, Lead.DoesNotExist):
         raise Http404 from None
+    if lead.status == Lead.Status.DRAFT:
+        raise Http404
+    return lead
 
 
 def _hold_was_released(lead: Lead) -> bool:
@@ -836,7 +839,8 @@ def lead_create(request) -> HttpResponse:
         contact=contact,
         channel=cd["channel"],
         assigned_agent=cd["agent"],
-        status=Lead.Status.NEW,
+        status=Lead.Status.DRAFT if intent in ("booking", "wedding") else Lead.Status.NEW,
+        started_by=request.user,
         # A wedding from its first second, so the details card — and the way back into
         # Edit details — never depends on the agent finishing a first save.
         intake_payload=blank_payload() if intent == "wedding" else {},
@@ -865,4 +869,5 @@ def lead_wedding_save(request, pk: int) -> HttpResponse:
         )
         return redirect(f"{reverse('lead_detail', args=[lead.pk])}?wedding=1")
     public_services.update_wedding_details(lead, form.cleaned_data)
+    services.leave_draft(lead)
     return redirect("lead_detail", pk=lead.pk)

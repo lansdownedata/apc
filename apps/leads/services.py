@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.core import signing
+from django.db import transaction
 from django.template.defaultfilters import date as date_filter
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -187,6 +188,12 @@ def send_quote(lead: Lead, *, base_url: str, channels: set[str] | None = None) -
     selected = channels or {"email", "sms"}
 
     # 1. preconditions — nothing is written on failure
+    if lead.status == lead.Status.DRAFT:
+        return SendQuoteResult(
+            ok=False,
+            http_status=400,
+            error="Add a trip before sending the quote.",
+        )
     if not outbound.enabled():
         return SendQuoteResult(ok=False, http_status=409, error=outbound.OFF_MESSAGE)
     if lead.status == lead.Status.LOST:
@@ -381,6 +388,23 @@ class LeadStateError(Exception):
     """A lead cannot make the status change asked of it; the message says why."""
 
 
+def leave_draft(lead: Lead) -> bool:
+    """Move a Draft to New once its first trip or wedding details are saved.
+
+    Returns True only when this call changed the status. Emits nothing: `lead_created`
+    deliberately never fires for a staff-started booking.
+    """
+    with transaction.atomic():
+        locked = type(lead).objects.select_for_update().get(pk=lead.pk)
+        if locked.status != lead.Status.DRAFT:
+            lead.status = locked.status
+            return False
+        locked.status = lead.Status.NEW
+        locked.save(update_fields=["status", "updated_at"])
+    lead.status = lead.Status.NEW
+    return True
+
+
 def mark_lost(lead: Lead, reason: str) -> Lead:
     """Mark a new or quoted lead Lost and withdraw every queued send of the order.
 
@@ -391,6 +415,8 @@ def mark_lost(lead: Lead, reason: str) -> Lead:
         raise LeadStateError(
             "Booked orders are cancelled from the Orders console."
             if lead.status == lead.Status.BOOKED
+            else "Discard a draft instead."
+            if lead.status == lead.Status.DRAFT
             else "Already marked lost."
         )
     lead.status = lead.Status.LOST

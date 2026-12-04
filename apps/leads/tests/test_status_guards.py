@@ -14,7 +14,8 @@ JSON_HEADERS = {"HTTP_ACCEPT": "application/json"}
 def test_transition_table_is_exactly_the_spec():
     S = Lead.Status
     assert ALLOWED_TRANSITIONS == {
-        S.NEW: {S.QUOTED, S.LOST, S.BOOKED},
+        S.DRAFT: {S.NEW},
+        S.NEW: {S.QUOTED, S.LOST, S.BOOKED, S.ENGAGED},
         # QUOTED -> BOOKED stays legal alongside ENGAGED: staff "Book now" (direct
         # bookings) never involves a customer authorization (APC-26).
         S.QUOTED: {S.ENGAGED, S.LOST, S.BOOKED},

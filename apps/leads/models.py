@@ -114,6 +114,10 @@ QUOTE_NUMBER_BASE = 100_000
 
 
 class LeadQuerySet(models.QuerySet):
+    def real(self):
+        """Everything except drafts: a draft is a staff-started booking with no trip yet."""
+        return self.exclude(status=Lead.Status.DRAFT)
+
     def open(self):
         """Leads still in play (new or quoted)."""
         return self.filter(status__in=[Lead.Status.NEW, Lead.Status.QUOTED])
@@ -126,6 +130,9 @@ class Lead(TimeStampedModel):
     """A lead = one quote/order with a sales pipeline status."""
 
     class Status(models.TextChoices):
+        # A staff-started booking before its first trip is saved: it leaves no trace in
+        # lists, dashboards or the customer's history until `services.leave_draft` runs.
+        DRAFT = "draft", "Draft"
         NEW = "new", "New"
         QUOTED = "quoted", "Quoted"
         # The customer has authorized their deposit and is waiting on us (APC-26). Money
@@ -137,6 +144,14 @@ class Lead(TimeStampedModel):
         LOST = "lost", "Lost"
 
     contact = models.ForeignKey("contacts.Contact", related_name="leads", on_delete=models.PROTECT)
+    started_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="+",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    awaiting_billing_account = models.BooleanField(default=False)
     assigned_agent = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         related_name="assigned_leads",
@@ -322,7 +337,13 @@ class Lead(TimeStampedModel):
 # lead-mark-lost path bypass the refund flow.
 # NEW → BOOKED is the phone-booking path (spec 2026-08-29): no quote email, no payment.
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
-    Lead.Status.NEW: {Lead.Status.QUOTED, Lead.Status.LOST, Lead.Status.BOOKED},
+    Lead.Status.DRAFT: {Lead.Status.NEW},
+    Lead.Status.NEW: {
+        Lead.Status.QUOTED,
+        Lead.Status.LOST,
+        Lead.Status.BOOKED,
+        Lead.Status.ENGAGED,
+    },
     Lead.Status.QUOTED: {Lead.Status.ENGAGED, Lead.Status.LOST, Lead.Status.BOOKED},
     # Confirm captures and books; Cancel releases the hold and loses it. Nothing else.
     Lead.Status.ENGAGED: {Lead.Status.BOOKED, Lead.Status.LOST},

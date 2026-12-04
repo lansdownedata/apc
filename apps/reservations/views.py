@@ -20,6 +20,7 @@ from apps.addresses.models import Airline, Airport
 from apps.dispatch import services as dispatch_services
 from apps.integrations.aviationstack import AviationstackError
 from apps.leads.models import Lead
+from apps.leads.services import leave_draft
 from apps.notifications.models import Notification
 
 from . import editor, flights
@@ -129,6 +130,7 @@ def reservation_save(request) -> HttpResponse:
         saved = save_reservation_from_draft(lead, payload, instance=instance, user=request.user)
     except DraftError as exc:
         return HttpResponseBadRequest(str(exc))
+    leave_draft(lead)
     if editing_existing:
         _alert_la_stale(instance)
     # "Apply to all in group" first, so the copies a bigger quantity is about to make are
