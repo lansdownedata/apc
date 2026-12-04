@@ -246,9 +246,16 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
         <div>
           <div class="flex items-center justify-between">
             <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Route</label>
-            <span x-show="draft.stops.length > 2" class="text-[10.5px] font-medium text-goldd bg-goldl px-1.5 py-0.5 rounded">
-              <span x-text="draft.stops.length - 2"></span> extra <span x-text="draft.stops.length === 3 ? 'stop' : 'stops'"></span>
-            </span>
+            <div class="flex items-center gap-3">
+              <span x-show="draft.stops.length > 2" class="text-[10.5px] font-medium text-goldd bg-goldl px-1.5 py-0.5 rounded">
+                <span x-text="draft.stops.length - 2"></span> extra <span x-text="draft.stops.length === 3 ? 'stop' : 'stops'"></span>
+              </span>
+              {# Address search is US-only; this opens every stop on the trip to the world. #}
+              <label class="flex items-center gap-1.5 text-[11.5px] text-muted cursor-pointer">
+                <input type="checkbox" x-model="draft.international" @change="resetStopResults()">
+                International trip
+              </label>
+            </div>
           </div>
           <div class="mt-2 space-y-2">
             <template x-for="(s, i) in draft.stops" :key="i">

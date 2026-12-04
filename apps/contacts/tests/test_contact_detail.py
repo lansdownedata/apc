@@ -216,3 +216,22 @@ def test_a_refused_edit_puts_the_saved_value_back():
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"email": "me@x.test", "toasts": ["Could not save"]}
+
+
+def test_smart_address_has_an_international_box(logged_in_client):
+    addr = AddressFactory(line1="5 Rue Cler", city="Paris", country="France")
+    contact = ContactFactory(primary_address=addr, billing_address=addr)
+    html = logged_in_client.get(reverse("contact_detail", args=[contact.pk])).content.decode()
+    assert html.count('x-model="international"') == 2  # primary + billing
+
+
+def test_smart_address_box_opens_ticked_only_for_a_saved_foreign_country():
+    from pathlib import Path
+
+    js = (Path(__file__).resolve().parents[3] / "static/js/app.js").read_text()
+    # Blank country (nothing saved yet) and every spelling of the US stay unticked.
+    assert (
+        'this.international = !!(this.fields.country || "").trim()'
+        " && !this.isUS(this.fields.country);"
+    ) in js
+    assert 'if (this.international) url += "&intl=1";' in js

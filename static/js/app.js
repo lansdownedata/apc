@@ -3061,6 +3061,7 @@ function reservationEditor(opts = {}) {
         discountPct: 0, discountFlat: 0, discountMode: "flat",
         overtimeHours: 0, extras: [],
         affiliateCost: 0, costRatioPct: this.defaultCostRatio, vendorPayMode: "factor",
+        international: false,
         stops: [
           { address: "", note: "", name: "", time: "", lat: "", lng: "", airport: "", airportCode: "", hasScheduledService: false, airline: "", flight: "", direction: "", verify: null, verifying: false },
           { address: "", note: "", name: "", time: "", lat: "", lng: "", airport: "", airportCode: "", hasScheduledService: false, airline: "", flight: "", direction: "", verify: null, verifying: false },
@@ -3334,11 +3335,13 @@ function reservationEditor(opts = {}) {
     /* ---- stop address autocomplete (airport-aware; mirrors bookingStops) ---- */
     _stopResults: {},
     stopRow(i) { return this._stopResults[i] || { open: false, list: [], active: -1 }; },
+    /* The International trip box changed: lists searched under the old scope are stale. */
+    resetStopResults() { this._stopResults = {}; },
     searchStop(i) {
       const s = this.draft.stops[i];
       const q = (s.address || "").trim();
       if (!q) { this._stopResults[i] = { open: false, list: [], active: -1 }; return; }
-      geocodeSearch(this.acUrl, q, null, null).then((rs) => {
+      geocodeSearch(this.acUrl, q, null, null, undefined, !!this.draft.international).then((rs) => {
         const list = rankByProximity(rs, null, null);
         this._stopResults[i] = { open: true, list, active: list.length ? 0 : -1 };
       });
@@ -4904,9 +4907,12 @@ function smartAddress(opts = {}) {
     biasLat: opts.fallbackLat ?? null,
     biasLon: opts.fallbackLon ?? null,
     _saved: null,
+    /* Search worldwide instead of US-only. Never saved: a saved foreign address opens ticked. */
+    international: false,
 
     init() {
       this._saved = JSON.stringify(this.fields);
+      this.international = !!(this.fields.country || "").trim() && !this.isUS(this.fields.country);
       this.$nextTick(() => this.syncStateSelect());
     },
 
@@ -4951,7 +4957,8 @@ function smartAddress(opts = {}) {
     rank(results) {
       const cfg = SMART_ADDRESS_RANKING;
       const [airports, rest] = partitionAirports(results);
-      const center = { lat: this.biasLat, lon: this.biasLon };
+      // Worldwide: no pull toward the home area, or Paris, VA outranks Paris, France.
+      const center = this.international ? { lat: null, lon: null } : { lat: this.biasLat, lon: this.biasLon };
       const ranked = rest
         .map((r, i) => {
           const d = haversineMiles(center, { lat: parseFloat(r.latitude), lon: parseFloat(r.longitude) });
@@ -4969,6 +4976,7 @@ function smartAddress(opts = {}) {
       this.loading = true; this.open = true;
       let url = `${this.acUrl}?q=${encodeURIComponent(q)}`;
       if (this.biasLat != null && this.biasLon != null) url += `&lat=${this.biasLat}&lon=${this.biasLon}`;
+      if (this.international) url += "&intl=1";
       fetch(url, { headers: { "X-Requested-With": "fetch" } })
         .then((r) => r.json())
         .then((d) => { this._raw = d.results || []; this.results = this.rank(this._raw); this.active = this.results.length ? 0 : -1; })
@@ -5009,11 +5017,13 @@ function smartAddress(opts = {}) {
 
 /* ---------------------------------------------- public booking autocomplete */
 /* Shared low-level fetch against the PUBLIC geocode proxy — no auth, no auto-save. */
-function geocodeSearch(acUrl, q, biasLat, biasLon, signal) {
+/* `intl` searches worldwide; the server is US-only otherwise (the public proxy ignores it). */
+function geocodeSearch(acUrl, q, biasLat, biasLon, signal, intl = false) {
   q = (q || "").trim();
   if (!q) return Promise.resolve([]);
   let url = `${acUrl}?q=${encodeURIComponent(q)}`;
   if (biasLat != null && biasLon != null) url += `&lat=${biasLat}&lon=${biasLon}`;
+  if (intl) url += "&intl=1";
   return fetch(url, { headers: { "X-Requested-With": "fetch" }, signal })
     .then((r) => r.json())
     .then((d) => d.results || [])

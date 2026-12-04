@@ -62,6 +62,11 @@
         </template>
       </div>
     </div>
+    {# Search is US-only unless ticked; never saved, a saved foreign address opens ticked. #}
+    <label class="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-muted cursor-pointer">
+      <input type="checkbox" x-model="international" @change="query && search()">
+      International
+    </label>
 
     <div class="sa-grid">
       <div class="sa-field sa-full"><label class="sa-label" for="sa-{{ prefix }}-landmark">Landmark / place</label>

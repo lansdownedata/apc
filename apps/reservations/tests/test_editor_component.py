@@ -205,3 +205,19 @@ def test_the_js_mirrors_round_the_rate_to_cents_like_python():
 def test_a_blank_extra_row_is_dropped_before_the_save_posts():
     body = APP_JS[APP_JS.index("postReservation() {") :][:900]
     assert "d.extras = (d.extras || []).filter((x) => Number(x.amount) > 0);" in body
+
+
+def test_editor_has_one_international_trip_box_for_the_whole_route():
+    assert EDITOR.count('x-model="draft.international"') == 1
+    assert "International trip" in EDITOR
+
+
+def test_a_new_trip_starts_us_only():
+    assert "international: false" in APP_JS
+
+
+def test_stop_search_follows_the_trip_box():
+    assert (
+        "geocodeSearch(this.acUrl, q, null, null, undefined, !!this.draft.international)" in APP_JS
+    )
+    assert 'if (intl) url += "&intl=1";' in APP_JS
