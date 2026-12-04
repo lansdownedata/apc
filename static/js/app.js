@@ -3408,9 +3408,9 @@ function reservationEditor(opts = {}) {
       return JSON.stringify(this.draft, (key, value) =>
         key === "verify" || key === "verifying" ? undefined : value);
     },
-    /* Escape and the backdrop. A new trip with anything entered asks first: one stray click
-     * beside the panel used to throw the whole walk-through away. A saved trip, an untouched
-     * new one, Cancel, the × and the Save buttons close straight away, as before. */
+    /* Escape, the backdrop and the header X. A new trip with anything entered asks first: one
+     * stray click used to throw the whole walk-through away. A saved trip and an untouched new
+     * one close straight away; the footer's Cancel and the Save buttons never come here. */
     dismissEditor() {
       if (!this.editorOpen) return;  // the Escape listener is on the window, open or not
       if (!this.draftIsNew || this.draftSnapshot() === this.pristineDraft) return this.closeEditor();

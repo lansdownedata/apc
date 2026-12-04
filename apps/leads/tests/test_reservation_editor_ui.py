@@ -552,3 +552,57 @@ def test_an_existing_trip_and_a_save_close_without_asking():
     assert out["viewed"] == [False, 0]
     assert out["edited"] == [False, 0], "an existing trip closes as before"
     assert out["afterSave"] == [False, 0, 1], "Save trip closes without the discard prompt"
+
+
+# --- N-1: the header X goes through the discard guard; Cancel and Save stay direct -------
+
+
+def _header_x_click() -> str:
+    """The header X button's own @click expression, read from the template."""
+    src = EDITOR.read_text()
+    button = src[: src.index('<i class="ti ti-x text-xl">')]
+    button = button[button.rindex("<button") :]
+    return re.search(r'@click="([^"]*)"', button).group(1)
+
+
+def test_the_header_x_calls_the_discard_guard(client, agent):
+    editor = _editor_html(client, agent)
+    x = editor[: editor.index('<i class="ti ti-x text-xl">')]
+    x = x[x.rindex("<button") :]
+    assert '@click="dismissEditor()"' in x
+    footer = editor[editor.index('data-editor-part="footer"') :]
+    cancel = footer[: footer.index(">Cancel<")]
+    assert '@click="closeEditor()"' in cancel[cancel.rindex("<button") :], "Cancel stays direct"
+
+
+def test_the_header_x_asks_only_for_a_dirty_new_trip():
+    import json
+
+    click = json.dumps(_header_x_click())
+    out = _run(f"""
+      const tick = () => new Promise((r) => setTimeout(r, 0));
+      const pressX = (ed) => new Function("ed", "with (ed) {{ " + {click} + " }}")(ed);
+      const ed = make({{
+        vehicles: [{{ id: 3, rate: 100, hourlyMin: 4, transferMin: 1 }}],
+        reservations: [{_trip()}],
+      }});
+
+      ed.newReservation();
+      ed.draft.stops[0].address = "Dulles";
+      pressX(ed); await tick();
+      out.dirty = [ed.editorOpen, calls.confirm.length];
+      out.title = calls.confirm.length ? calls.confirm[0].title : "";
+
+      ed.newReservation();
+      pressX(ed); await tick();
+      out.untouched = [ed.editorOpen, calls.confirm.length];
+
+      ed.editReservation(7);
+      ed.draft.pax = 9;
+      pressX(ed); await tick();
+      out.existing = [ed.editorOpen, calls.confirm.length];
+    """)
+    assert out["dirty"] == [True, 1], "X on a dirty new trip asks before discarding"
+    assert out["title"] == "Discard this trip?"
+    assert out["untouched"] == [False, 1], "an untouched new trip closes at once"
+    assert out["existing"] == [False, 1], "an existing trip closes at once"
