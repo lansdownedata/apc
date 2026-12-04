@@ -7,6 +7,7 @@ from apps.leads.factories import LeadFactory, ServiceTypeFactory, VehicleTypeFac
 from apps.reservations import drafts
 from apps.reservations.drafts import DraftError, save_reservation_from_draft
 from apps.reservations.editor import reservation_draft
+from apps.reservations.factories import ReservationFactory
 from apps.reservations.models import Reservation
 
 pytestmark = pytest.mark.django_db
@@ -1012,3 +1013,22 @@ def test_saving_an_existing_trip_locks_its_row():
         drafts.save_reservation_from_draft(lead, _payload(pax=5), instance=res)
     table = Reservation._meta.db_table
     assert any("FOR UPDATE" in q["sql"] and table in q["sql"] for q in ctx.captured_queries)
+
+
+def test_draft_carries_the_international_flag():
+    r = ReservationFactory(international=True)
+    assert reservation_draft(r)["international"] is True
+
+
+def test_saving_a_draft_sets_the_international_flag():
+    r = save_reservation_from_draft(LeadFactory(), _payload(international=True))
+    r.refresh_from_db()
+    assert r.international is True
+
+
+def test_a_draft_without_the_international_key_leaves_it_alone():
+    """The wedding builder posts drafts without the box; its save must not untick it."""
+    r = ReservationFactory(international=True)
+    save_reservation_from_draft(r.lead, _payload(), instance=r)
+    r.refresh_from_db()
+    assert r.international is True

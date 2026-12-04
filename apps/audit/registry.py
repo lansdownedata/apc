@@ -212,6 +212,7 @@ SPECS: list[ModelSpec] = [
             "passengers": "Passenger count",
             "named_passengers": "Passengers",
             "needs_farm_out": "Needs farm-out",
+            "international": "International trip",
             "circling_at": "Circling",
             "cancel_reason": "Cancel reason",
             "cancel_covid": "COVID-19",

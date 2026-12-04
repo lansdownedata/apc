@@ -42,6 +42,7 @@ def reservation_draft(r, *, quantity: int = 1) -> dict:
         "costRatioPct": float(r.cost_ratio_pct),
         "dropoffDate": r.dropoff_date.isoformat() if r.dropoff_date else "",
         "dropoffTime": r.dropoff_time.strftime("%H:%M") if r.dropoff_time else "",
+        "international": r.international,
         # Named people for the trip's messages (spec C §1). Mobiles are shown formatted; the
         # parser takes either form back.
         "passengerList": [

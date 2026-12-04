@@ -261,6 +261,8 @@ def parse_draft(payload: dict, *, grandfathered_airline_ids: frozenset[int] = fr
         "dropoff_time": _time(payload.get("dropoffTime")),
         # None = the surface posted no list (wedding builder): leave the saved one alone.
         "passenger_list": parse_passengers(payload.get("passengerList")),
+        # None = the surface has no International box (wedding builder): leave it alone.
+        "international": (bool(payload["international"]) if "international" in payload else None),
         "stops": [
             {
                 "address": (s.get("address") or "").strip()[:255],
@@ -396,6 +398,9 @@ def save_reservation_from_draft(
     stops = data.pop("stops")
     extras = data.pop("extras")
     passenger_list = data.pop("passenger_list")
+    international = data.pop("international")
+    if international is not None:
+        data["international"] = international
     link_flights(stops, data.get("pickup_date"))
     is_new = instance is None
     prev_pickup = None if is_new else (instance.pickup_date, instance.pickup_time)

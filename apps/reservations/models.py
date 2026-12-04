@@ -239,6 +239,9 @@ class Reservation(TimeStampedModel):
 
     # The trip needs an affiliate (farm-out) and has none yet.
     needs_farm_out = models.BooleanField(default=False)
+    # Address search on this trip's stops covers the whole world, not just the US
+    # (2026-12-03). Stops store no country, so the editor's box is saved here.
+    international = models.BooleanField("International trip", default=False)
     # The driver reported circling at the pickup: when, how it was recorded, and by whom.
     circling_at = models.DateTimeField(null=True, blank=True)
     circling_source = models.CharField(max_length=20, choices=CirclingSource.choices, blank=True)
