@@ -309,14 +309,16 @@ def first_trip_passed(lead: Lead, *, now=None) -> bool:
 
 def visible_leads(contact_id: int, *, now=None) -> QuerySet[Lead]:
     """The orders a planner (by contact) sees (Moe, 2026-10-25): every order they hold any
-    `LeadContact` role on, except lost ones — and a not-yet-booked quote drops off once
-    its first trip's date has passed. Booked weddings stay, past ones as the archive.
+    `LeadContact` role on, except lost ones and drafts — and a not-yet-booked quote drops
+    off once its first trip's date has passed. Booked weddings stay, past ones as the
+    archive.
 
     Derived from the roles on every call — adding a role adds the wedding, removing it
     takes it away — never stored on the account. The staff access card counts this too.
     """
     base = (
-        Lead.objects.filter(people__contact_id=contact_id)
+        Lead.objects.real()
+        .filter(people__contact_id=contact_id)
         .exclude(status=Lead.Status.LOST)
         .distinct()
     )

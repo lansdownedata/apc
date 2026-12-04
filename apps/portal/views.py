@@ -12,7 +12,7 @@ from apps.payments import reports as payment_reports
 
 @login_required
 def dashboard(request):
-    leads = Lead.objects.all()
+    leads = Lead.objects.real()
     counts = {
         "new": leads.filter(status=Lead.Status.NEW).count(),
         "quoted": leads.filter(status=Lead.Status.QUOTED).count(),
@@ -20,7 +20,7 @@ def dashboard(request):
         "lost": leads.filter(status=Lead.Status.LOST).count(),
     }
     recent = (
-        Lead.objects.select_related("contact", "assigned_agent")
+        leads.select_related("contact", "assigned_agent")
         .prefetch_related("reservations")
         .order_by("-created_at")[:8]
     )

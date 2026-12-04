@@ -326,7 +326,9 @@ def test_label_and_bucket_filters_agree_with_python(account):
         for day in (None, today - timedelta(days=3), today + timedelta(days=3))
     )
     trips = list(selectors.lean_trips(account))
-    assert len(trips) == len(leads) * 12 * 3 * 3
+    # A draft's trips are out of scope entirely: no label, no bucket.
+    real = [lead for lead in leads if lead.status != Lead.Status.DRAFT]
+    assert len(trips) == len(real) * 12 * 3 * 3
     labelled = selectors.with_labels(selectors.trips_in_scope(account))
 
     for key in selectors.LABELS:

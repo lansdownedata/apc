@@ -60,13 +60,16 @@ logger = logging.getLogger(__name__)
 
 @login_required
 def lead_list(request):
+    status = request.GET.get("status", "").strip().lower()
+    # A draft shows only under its own tab: every other view, the counts included, reads
+    # `real()`.
+    drafts = Lead.objects.filter(status=Lead.Status.DRAFT)
     leads = (
-        Lead.objects.select_related("contact", "assigned_agent")
+        (drafts if status == Lead.Status.DRAFT else Lead.objects.real())
+        .select_related("contact", "assigned_agent")
         .prefetch_related("reservations")
         .order_by("-created_at")
     )
-
-    status = request.GET.get("status", "").strip().lower()
     if status in Lead.Status.values:
         leads = leads.filter(status=status)
 
@@ -97,13 +100,14 @@ def lead_list(request):
             .distinct()
         )
 
-    everything = Lead.objects.all()
+    everything = Lead.objects.real()
     counts = {
         "all": everything.count(),
         "new": everything.filter(status=Lead.Status.NEW).count(),
         "quoted": everything.filter(status=Lead.Status.QUOTED).count(),
         "booked": everything.filter(status=Lead.Status.BOOKED).count(),
         "lost": everything.filter(status=Lead.Status.LOST).count(),
+        "draft": drafts.count(),
     }
 
     context = {
@@ -125,11 +129,14 @@ def lead_list(request):
 def pipeline(request: HttpRequest) -> HttpResponse:
     """Kanban of leads by status with per-column value (spec 2026-07-12 §1)."""
     leads = (
-        Lead.objects.select_related("contact", "payment")
+        Lead.objects.real()
+        .select_related("contact", "payment")
         .prefetch_related("reservations")
         .order_by("-created_at")
     )
-    by_status: dict[str, list[Lead]] = {s: [] for s in Lead.Status.values}
+    # A draft has no column: it isn't in the pipeline until its first trip makes it New.
+    statuses = [(s, label) for s, label in Lead.Status.choices if s != Lead.Status.DRAFT]
+    by_status: dict[str, list[Lead]] = {s: [] for s, _ in statuses}
     for lead in leads:
         by_status[lead.status].append(lead)
     columns = [
@@ -139,7 +146,7 @@ def pipeline(request: HttpRequest) -> HttpResponse:
             "leads": by_status[status],
             "value": sum((lead.quote_total for lead in by_status[status]), Decimal("0")),
         }
-        for status, label in Lead.Status.choices
+        for status, label in statuses
     ]
     return render(
         request,

@@ -85,10 +85,12 @@ def _in_scope(account: CustomerAccount, lead: str) -> Q:
     (`lead="lead__"`): orders the account's contact booked or is billed for. Never a
     wedding order (`Lead.is_wedding`: any of its trips is a wedding trip) or a farm-in
     (`Lead.is_farm_in`: the booking contact's company is an affiliate account) — those
-    have their own portals."""
+    have their own portals. Never a draft either: it is not in the customer's history
+    until its first trip makes it New."""
     order_pk = OuterRef("lead_id" if lead else "pk")
     return (
         booked_or_billed(account, lead)
+        & ~Q(**{f"{lead}status": Lead.Status.DRAFT})
         & ~Exists(_wedding_trips().filter(lead_id=order_pk))
         & ~Q(**{f"{lead}contact__company__is_affiliate_account": True})
     )

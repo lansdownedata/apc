@@ -50,6 +50,9 @@
       <button type="button" @click="status='quoted'; $root.submit()" class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition" :class="status==='quoted' ? 'bg-charcoal text-white' : 'text-muted hover:text-ink'">Quoted <span class="text-[10.5px] opacity-70">· {{ counts.quoted }}</span></button>
       <button type="button" @click="status='booked'; $root.submit()" class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition" :class="status==='booked' ? 'bg-charcoal text-white' : 'text-muted hover:text-ink'">Booked <span class="text-[10.5px] opacity-70">· {{ counts.booked }}</span></button>
       <button type="button" @click="status='lost'; $root.submit()" class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition" :class="status==='lost' ? 'bg-charcoal text-white' : 'text-muted hover:text-ink'">Lost <span class="text-[10.5px] opacity-70">· {{ counts.lost }}</span></button>
+      {% if counts.draft %}
+      <button type="button" @click="status='draft'; $root.submit()" class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition" :class="status==='draft' ? 'bg-charcoal text-white' : 'text-muted hover:text-ink'">Drafts <span class="text-[10.5px] opacity-70">· {{ counts.draft }}</span></button>
+      {% endif %}
     </div>
 
     <div class="w-40">

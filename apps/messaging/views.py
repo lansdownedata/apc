@@ -129,9 +129,9 @@ def inbox(request):
         # they hold a role on, and Create lead is hidden.
         planner_thread = _is_planner_thread(selected, thread_messages)
         rail = (
-            Lead.objects.filter(people__contact=selected.contact).distinct()
+            Lead.objects.real().filter(people__contact=selected.contact).distinct()
             if planner_thread
-            else selected.contact.leads.all()
+            else selected.contact.leads.real()
         )
         # Only leads still in play: a repeat customer's history would bury the thread.
         # The rest are one "+N more" link away, on the contact page.
