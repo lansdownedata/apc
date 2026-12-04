@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from django.conf import settings
 from django.core import signing
 from django.db import transaction
+from django.db.models import Q
 from django.template.defaultfilters import date as date_filter
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -397,20 +398,26 @@ def can_discard(lead: Lead) -> bool:
     no GNet request. (A terms link only goes to a Booked order, which is already excluded.)"""
     from apps.messaging.models import TouchPoint
 
-    if lead.status == lead.Status.DRAFT:
-        pass
-    elif not (lead.status == lead.Status.NEW and lead.started_by_id):
+    staff_new = lead.status == lead.Status.NEW and lead.started_by_id
+    if lead.status != lead.Status.DRAFT and not staff_new:
         return False
     if lead.quote_sent_at or lead.billing_group_id:
         return False
     if lead.farm_in_requests.exists() or lead.journal_entries.exists():
         return False
+    if (
+        lead.planner_requests.exists()
+        or lead.reservations.filter(customer_requests__isnull=False).exists()
+    ):
+        return False
     plan = PaymentPlan.objects.filter(lead=lead).first()
     if plan and (plan.pay_link_sent_at or plan.charges.exists()):
         return False
     touched = [TouchPoint.Status.SENT, TouchPoint.Status.FAILED]
+    # A SCHEDULED row whose `updated_at` is ahead of now is leased: a send is in flight.
+    in_flight = Q(status=TouchPoint.Status.SCHEDULED, updated_at__gt=timezone.now())
     return not (
-        lead.touchpoints.filter(status__in=touched).exists()
+        lead.touchpoints.filter(Q(status__in=touched) | in_flight).exists()
         or Delivery.objects.filter(touchpoint__lead=lead, status=Delivery.Status.SENT).exists()
     )
 
@@ -440,6 +447,9 @@ def discard_stale_drafts(now: datetime | None = None) -> int:
         try:
             discard(Lead.objects.get(pk=pk))
         except (LeadStateError, Lead.DoesNotExist):
+            continue
+        except Exception:
+            logger.exception("discarding stale draft %s failed", pk)
             continue
         count += 1
     return count

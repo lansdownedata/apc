@@ -13,6 +13,8 @@ from apps.accounts.factories import UserFactory
 from apps.audit.models import AuditEntry
 from apps.billing.factories import AccountGroupFactory
 from apps.contacts.models import Contact
+from apps.customers.factories import CustomerAccountFactory
+from apps.customers.models import CustomerRequest
 from apps.dispatch.factories import FarmInRequestFactory
 from apps.leads import services
 from apps.leads.factories import LeadFactory
@@ -21,6 +23,7 @@ from apps.messaging.factories import TouchPointFactory
 from apps.messaging.models import TouchPoint
 from apps.payments.factories import ChargeFactory, PaymentPlanFactory
 from apps.payments.models import JournalEntry
+from apps.planners.models import PlannerAccount, PlannerRequest
 from apps.reservations.factories import TransferReservationFactory
 from apps.reservations.models import Reservation
 
@@ -200,3 +203,74 @@ def test_sweep_job_is_registered():
     from apps.core import cron
 
     assert cron.JOBS["discard-stale-drafts"] is services.discard_stale_drafts
+
+
+def test_cannot_discard_while_a_send_is_in_flight():
+    lead = _staff_order()
+    tp = TouchPointFactory(lead=lead, status=TouchPoint.Status.SCHEDULED)
+    # Test setup: the sender's lease is `updated_at` moved ahead of now.
+    TouchPoint.objects.filter(pk=tp.pk).update(updated_at=timezone.now() + timedelta(minutes=5))
+    assert not services.can_discard(lead)
+
+
+def test_can_discard_with_a_queued_unleased_touchpoint():
+    lead = _staff_order()
+    TouchPointFactory(
+        lead=lead,
+        status=TouchPoint.Status.SCHEDULED,
+        scheduled_for=timezone.now() + timedelta(days=1),
+    )
+    assert services.can_discard(lead)
+
+
+def test_can_discard_when_a_lease_has_expired():
+    lead = _staff_order()
+    tp = TouchPointFactory(lead=lead, status=TouchPoint.Status.SCHEDULED)
+    TouchPoint.objects.filter(pk=tp.pk).update(updated_at=timezone.now() - timedelta(minutes=1))
+    assert services.can_discard(lead)
+
+
+def test_cannot_discard_after_a_planner_request():
+    lead = _staff_order()
+    account = PlannerAccount.objects.create(
+        contact=lead.contact, email="planner@example.com", password="x"
+    )
+    PlannerRequest.objects.create(account=account, lead=lead)
+    assert not services.can_discard(lead)
+
+
+def test_cannot_discard_after_a_customer_request():
+    lead = _staff_order()
+    res = TransferReservationFactory(lead=lead)
+    CustomerRequest.objects.create(
+        account=CustomerAccountFactory(contact=lead.contact),
+        reservation=res,
+        kind=CustomerRequest.Kind.CHANGE,
+    )
+    assert not services.can_discard(lead)
+
+
+def test_sweep_survives_a_failing_draft(caplog):
+    now = timezone.now()
+    bad = _draft(now - timedelta(hours=30))
+    good = _draft(now - timedelta(hours=31))
+    real = services.discard
+
+    def flaky(lead):
+        if lead.pk == bad.pk:
+            raise RuntimeError("lock wait timeout")
+        return real(lead)
+
+    with mock.patch.object(services, "discard", side_effect=flaky):
+        assert services.discard_stale_drafts(now) == 1
+    assert Lead.objects.filter(pk=bad.pk).exists()
+    assert not Lead.objects.filter(pk=good.pk).exists()
+    assert "lock wait timeout" in caplog.text
+
+
+def test_sweep_skips_a_draft_the_guard_refuses():
+    now = timezone.now()
+    held = _draft(now - timedelta(hours=30))
+    PaymentPlanFactory(lead=held, pay_link_sent_at=now)
+    assert services.discard_stale_drafts(now) == 0
+    assert Lead.objects.filter(pk=held.pk).exists()
