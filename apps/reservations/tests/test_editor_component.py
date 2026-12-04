@@ -221,3 +221,54 @@ def test_stop_search_follows_the_trip_box():
         "geocodeSearch(this.acUrl, q, null, null, undefined, !!this.draft.international)" in APP_JS
     )
     assert 'if (intl) url += "&intl=1";' in APP_JS
+
+
+_INTL_HARNESS = """
+const vm = require("vm");
+const fs = require("fs");
+const calls = [];
+const ctx = {
+  calls,
+  geocodeSearch: (url, q, lat, lon, signal, intl) => {
+    calls.push({ q, intl });
+    return Promise.resolve([{ display_name: q + (intl ? " (world)" : " (us)") }]);
+  },
+  rankByProximity: (rs) => rs,
+};
+vm.createContext(ctx);
+const ed = vm.runInContext(fs.readFileSync(0, "utf8") + `
+  const ed = reservationEditor({ acUrl: "/ac/" });
+  ed.draft = { international: false, stops: [{ address: "Heathrow" }, { address: "The Ritz" }] };
+  ed;
+`, ctx);
+ed.searchStop(0);
+setTimeout(() => {
+  ed.draft.international = true;
+  ed.onInternationalChanged();
+  setTimeout(() => process.stdout.write(JSON.stringify({ calls, open: ed.stopRow(0) })), 20);
+}, 20);
+"""
+
+
+def test_ticking_international_reruns_the_open_stop_search_worldwide():
+    """Type "Heathrow", see only US matches, tick the box: the list refreshes worldwide
+    without retyping. A stop with no open list (an address already chosen) is left alone."""
+    import json
+    import shutil
+    import subprocess
+
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    start = APP_JS.index("function reservationEditor(")
+    source = APP_JS[start : APP_JS.index("window.reservationEditor = reservationEditor;", start)]
+    result = subprocess.run(
+        ["node", "-e", _INTL_HARNESS], input=source, capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    out = json.loads(result.stdout)
+    assert out["calls"] == [
+        {"q": "Heathrow", "intl": False},
+        {"q": "Heathrow", "intl": True},
+    ]
+    assert out["open"]["open"] is True
+    assert out["open"]["list"] == [{"display_name": "Heathrow (world)"}]

@@ -3335,8 +3335,13 @@ function reservationEditor(opts = {}) {
     /* ---- stop address autocomplete (airport-aware; mirrors bookingStops) ---- */
     _stopResults: {},
     stopRow(i) { return this._stopResults[i] || { open: false, list: [], active: -1 }; },
-    /* The International trip box changed: lists searched under the old scope are stale. */
-    resetStopResults() { this._stopResults = {}; },
+    /* The International trip box changed: a list open under the old scope searches again
+     * (type "Heathrow", tick the box, see London without retyping); the rest are dropped. */
+    onInternationalChanged() {
+      const open = Object.keys(this._stopResults).filter((i) => this._stopResults[i].open);
+      this._stopResults = {};
+      open.forEach((i) => this.searchStop(Number(i)));
+    },
     searchStop(i) {
       const s = this.draft.stops[i];
       const q = (s.address || "").trim();
