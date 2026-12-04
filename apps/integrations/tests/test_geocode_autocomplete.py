@@ -147,7 +147,7 @@ def test_autocomplete_adds_soft_viewbox_when_biased(settings):
     # box built around the center: "<lon-R>,<lat+R>,<lon+R>,<lat-R>"
     assert p["viewbox"] == "-78.2,39.7,-76.7,38.2"
     assert p["limit"] == 20 and p["dedupe"] == 1 and p["normalizecity"] == 1
-    for forbidden in ("countrycodes", "bounded", "importancesort"):
+    for forbidden in ("bounded", "importancesort"):
         assert forbidden not in p
 
 
@@ -237,3 +237,54 @@ def test_decompose_falls_back_to_full_state_without_code(settings):
     r = _one(settings, item)
     assert r["state"] == "Virginia"  # no code → full name unchanged
     assert r["country"] == "United States of America"
+
+
+def _search(**kwargs):
+    with mock.patch("apps.integrations.geocoding.requests.get") as g:
+        g.return_value.status_code = 200
+        g.return_value.json.return_value = [POI]
+        autocomplete("hilton paris", **kwargs)
+    return _params_of(g)
+
+
+def test_autocomplete_is_us_only_by_default(settings):
+    settings.LOCATIONIQ_API_KEY = "k"
+    p = _search(lat=38.95, lon=-77.45)
+    assert p["countrycodes"] == "us"
+    assert "viewbox" in p
+
+
+def test_international_search_is_worldwide_and_unbiased(settings):
+    settings.LOCATIONIQ_API_KEY = "k"
+    p = _search(lat=38.95, lon=-77.45, international=True)
+    assert "countrycodes" not in p
+    assert "viewbox" not in p
+
+
+def test_us_only_and_worldwide_results_cache_separately(settings):
+    settings.LOCATIONIQ_API_KEY = "k"
+    with mock.patch("apps.integrations.geocoding.requests.get") as g:
+        g.return_value.status_code = 200
+        g.return_value.json.return_value = [POI]
+        autocomplete("heathrow cache probe")
+        autocomplete("heathrow cache probe", international=True)
+    assert g.call_count == 2
+
+
+def _view_params(client, **query):
+    client.force_login(UserFactory())
+    with mock.patch("apps.integrations.geocoding.requests.get") as g:
+        g.return_value.status_code = 200
+        g.return_value.json.return_value = [POI]
+        client.get(reverse("integrations:geocode_autocomplete"), query)
+    return _params_of(g)
+
+
+def test_view_defaults_to_us_only(client, settings, no_airports):
+    settings.LOCATIONIQ_API_KEY = "k"
+    assert _view_params(client, q="paris view default")["countrycodes"] == "us"
+
+
+def test_view_passes_intl_through(client, settings, no_airports):
+    settings.LOCATIONIQ_API_KEY = "k"
+    assert "countrycodes" not in _view_params(client, q="paris view intl", intl="1")

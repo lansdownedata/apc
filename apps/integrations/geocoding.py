@@ -99,10 +99,15 @@ def _decompose(item: dict) -> dict:
     }
 
 
-def autocomplete(q: str, lat=None, lon=None) -> list[dict]:
+def autocomplete(q: str, lat=None, lon=None, *, international: bool = False) -> list[dict]:
     """Type-ahead address search via LocationIQ, decomposed to the Address field set.
-    A soft viewbox around (lat, lon) biases nearby results without restricting — never
-    `bounded`/`countrycodes`. Returns [] when key/query missing or the API errors — never raises."""
+
+    US-only by default (`countrycodes=us`): All Pro Charter runs no trips abroad, and
+    worldwide matches pushed the US ones down the list. Within the US a soft viewbox
+    around (lat, lon) biases nearby results without restricting — never `bounded`.
+    `international` searches the whole world and drops the viewbox too, so "Hilton Paris"
+    finds France rather than Paris, VA. Returns [] when key/query missing or the API
+    errors — never raises."""
     q = (q or "").strip()
     if not q or not settings.LOCATIONIQ_API_KEY:
         return []
@@ -113,11 +118,13 @@ def autocomplete(q: str, lat=None, lon=None) -> list[dict]:
         "dedupe": 1,
         "normalizecity": 1,
     }
+    if not international:
+        params["countrycodes"] = "us"
     try:
         clat, clon = float(lat), float(lon)
     except (TypeError, ValueError):
         clat = clon = None
-    if clat is not None and clon is not None:
+    if not international and clat is not None and clon is not None:
         r = settings.ADDRESS_BIAS_RADIUS_DEG
         # corners: (min_lon, max_lat, max_lon, min_lat) — a soft bias (no `bounded`)
         params["viewbox"] = (
@@ -187,7 +194,7 @@ def _duplicates_an_airport(result: dict, airports: list[dict]) -> bool:
     return False
 
 
-def merged_autocomplete(q: str, lat=None, lon=None) -> list[dict]:
+def merged_autocomplete(q: str, lat=None, lon=None, *, international: bool = False) -> list[dict]:
     """Airport matches first, then LocationIQ results with any airport twins removed.
 
     Airports are a local query, so this still returns results when LOCATIONIQ_API_KEY is
@@ -196,7 +203,7 @@ def merged_autocomplete(q: str, lat=None, lon=None) -> list[dict]:
     from apps.addresses.search import search_airports
 
     airports = search_airports(q)
-    results = autocomplete(q, lat=lat, lon=lon)
+    results = autocomplete(q, lat=lat, lon=lon, international=international)
     if airports:
         results = [r for r in results if not _duplicates_an_airport(r, airports)]
     return airports + results
