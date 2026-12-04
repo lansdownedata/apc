@@ -83,6 +83,14 @@
         <i class="ti ti-calendar-dollar text-[14px] text-muted"></i> {% if lead.on_account %}On account{% else %}Payment plan{% endif %}
       </div>
       {% if lead.on_account %}
+        {% comment %} The modal shows these where it renders (payments/_payment_modal.html has
+           the same gate); without it they read here, so a lost or trip-less order still
+           says where its invoices go. {% endcomment %}
+        {% if not reservations or lead.status == 'lost' %}
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-3 mb-3">
+          {% include "payments/_account_billing.html" %}
+        </div>
+        {% endif %}
         <p class="text-[12px] text-muted">No deposit and no card charge. Each trip goes on an invoice once it is processed.</p>
       {% elif payment %}
         {% if payment.balance_status == 'failed' %}
@@ -107,6 +115,9 @@
             <div class="text-[10.5px] text-muted uppercase tracking-wide font-medium mb-0.5">Balance due</div>
             <div class="num text-ink text-[13px]">{{ payment.balance_due_date|date:"M j, Y" }}</div>
           </div>
+          {% endif %}
+          {% if payment.card_last4 and not reservations or payment.card_last4 and lead.status == 'lost' %}
+          {% include "payments/_card_on_file.html" %}
           {% endif %}
         </div>
       {% else %}

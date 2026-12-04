@@ -903,6 +903,8 @@ async function postForm(url, data = {}) {
    customer's account groups. The rows come from the page (billing-picker, json_script)
    and are drawn here, through $store.modal like every other choice. */
 function billToAccount(opts) {
+  // Reloads on save, and so does not read the endpoints' {label, state}: the Payment modal's
+  // sections and the money card both change shape when the order switches.
   const groups = JSON.parse(document.getElementById("billing-picker")?.textContent || "[]");
   const radio = (name, value, checked, title, detail) =>
     `<label class="flex items-start gap-2.5 rounded-lg px-3 py-2.5 ring-1 ring-line hover:bg-surface2 cursor-pointer">

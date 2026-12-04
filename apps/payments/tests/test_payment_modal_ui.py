@@ -19,6 +19,7 @@ from apps.billing import services as billing
 from apps.contacts.factories import ContactFactory
 from apps.leads.factories import LeadFactory
 from apps.leads.models import Lead
+from apps.payments import reports
 from apps.payments.factories import PaymentPlanFactory
 from apps.payments.models import SavedCard
 from apps.reservations.factories import TransferReservationFactory
@@ -73,10 +74,17 @@ def _group(lead):
     ).groups.get()
 
 
-def _page(client, name, lead) -> str:
-    resp = client.get(reverse(name, args=[lead.pk]))
+def _page(client, name, lead, **kw) -> str:
+    resp = client.get(reverse(name, args=[lead.pk]), **kw)
     assert resp.status_code == 200
     return resp.content.decode()
+
+
+def _block(html: str, marker: str) -> str:
+    """The one element carrying `marker`, up to the next marker-free closing point: enough
+    to check what it says without parsing the page."""
+    assert html.count(marker) == 1, f"{marker} renders {html.count(marker)} times"
+    return html[html.index(marker) :][:2500]
 
 
 def _button(html: str) -> str:
@@ -108,9 +116,11 @@ def test_no_button_without_trips(staff_client):
     assert "data-payment-button" not in _page(staff_client, "lead_detail", lead)
 
 
-def test_no_button_on_a_lost_order(staff_client):
+@pytest.mark.parametrize("page", ["lead_detail", "order_detail"])
+def test_no_button_on_a_lost_order(staff_client, page):
+    """The order page serves booked orders only and sends a lost one to the workspace."""
     lead = _order(status=Lead.Status.LOST)
-    assert "data-payment-button" not in _page(staff_client, "lead_detail", lead)
+    assert "data-payment-button" not in _page(staff_client, page, lead, follow=True)
 
 
 # --- one copy of the setup controls ---------------------------------------------------
@@ -185,6 +195,27 @@ def test_a_profile_card_is_offered_for_this_order(staff_client):
     assert reverse("order_save_card", args=[lead.pk]) in html
 
 
+def test_an_expired_profile_card_is_not_offered():
+    lead = _order()
+    lead.contact.stripe_customer_id = "cus_contact"
+    lead.contact.save(update_fields=["stripe_customer_id", "updated_at"])
+    live = SavedCard.objects.create(
+        contact=lead.contact,
+        stripe_payment_method_id="pm_live",
+        last4="5454",
+        exp_month=8,
+        exp_year=2099,
+    )
+    SavedCard.objects.create(
+        contact=lead.contact,
+        stripe_payment_method_id="pm_old",
+        last4="0005",
+        exp_month=1,
+        exp_year=2020,
+    )
+    assert reports.profile_cards(lead) == [live]
+
+
 def test_a_profile_card_is_not_offered_to_an_order_on_another_stripe_customer(staff_client):
     """An order paid before the vault has its own Stripe customer, and Stripe can't move a
     card between customers."""
@@ -202,11 +233,12 @@ def test_a_profile_card_is_not_offered_to_an_order_on_another_stripe_customer(st
     assert "useCard(" not in _page(staff_client, "lead_detail", lead)
 
 
-def test_modal_is_read_only_without_payments_access(staff_client_no_payments):
+@pytest.mark.parametrize("page", ["lead_detail", "order_detail"])
+def test_modal_is_read_only_without_payments_access(staff_client_no_payments, page):
     lead = _order(status=Lead.Status.BOOKED)
     PaymentPlanFactory(lead=lead, card_brand="visa", card_last4="4242")
     _group(lead)
-    html = _page(staff_client_no_payments, "order_detail", lead)
+    html = _page(staff_client_no_payments, page, lead)
     assert "data-payment-button" in html
     assert "data-payment-setup" in html
     for name in ("order_send_pay_link", "order_awaiting_account", "order_save_card"):
@@ -249,3 +281,62 @@ def test_bill_to_card_response_carries_label_and_state(staff_client):
     billing.bill_to_account(lead, _group(lead), po_number="", user=None)
     resp = staff_client.post(reverse("order_bill_to_card", args=[lead.pk]))
     assert resp.json() == {"ok": True, "label": "Payment not set", "state": "unset"}
+
+
+# --- without the modal (lost or no trips), the money card still says what is on file ------
+
+# Where the modal is absent. The order page serves booked orders only, so a lost order is
+# checked on the workspace and a trip-less booked one on the order page.
+NO_MODAL = [
+    ("lead_detail", Lead.Status.LOST, True),
+    ("lead_detail", Lead.Status.NEW, False),
+    ("order_detail", Lead.Status.BOOKED, False),
+]
+
+
+@pytest.mark.parametrize(("page", "status", "trip"), NO_MODAL)
+def test_without_the_modal_the_money_card_shows_the_card_on_file(staff_client, page, status, trip):
+    lead = _order(status=status, trip=trip)
+    PaymentPlanFactory(lead=lead, card_brand="visa", card_last4="4242", quote_total=0)
+    html = _page(staff_client, page, lead)
+    assert "data-payment-button" not in html
+    assert "visa ···· 4242" in _block(html, "data-card-on-file")
+    card = html[html.index("<!-- Payments & Ledger -->") :]
+    assert "data-card-on-file" in card
+
+
+@pytest.mark.parametrize(("page", "status", "trip"), NO_MODAL)
+def test_without_the_modal_the_money_card_shows_the_account_billing(
+    staff_client, page, status, trip
+):
+    lead = _order(status=Lead.Status.BOOKED, trip=trip)
+    PaymentPlanFactory(lead=lead, quote_total=0)
+    billing.bill_to_account(lead, _group(lead), po_number="4471", user=None)
+    Lead.objects.filter(pk=lead.pk).update(status=status)
+    resp = staff_client.get(reverse(page, args=[lead.pk]))
+    html = resp.content.decode()
+    assert "data-payment-button" not in html
+    block = _block(html, "data-account-billing")
+    for shown in ("ap@ridgeline.example", resp.context["billed_terms"], "4471"):
+        assert shown in block, shown
+    assert "orderPo(" not in html  # read-only: no edit control without the modal
+    card = html[html.index("<!-- Payments & Ledger -->") :]
+    assert "data-account-billing" in card
+
+
+@pytest.mark.parametrize("page", ["lead_detail", "order_detail"])
+def test_with_the_modal_the_card_and_account_show_once_inside_it(staff_client, page):
+    card_order = _order(status=Lead.Status.BOOKED)
+    PaymentPlanFactory(lead=card_order, card_brand="visa", card_last4="4242")
+    html = _page(staff_client, page, card_order)
+    setup = html[html.index("data-payment-setup") :]
+    assert html.count("data-card-on-file") == 1 and "data-card-on-file" in setup
+
+    account_order = _order(
+        status=Lead.Status.BOOKED, phone="+15715551313", email="office@example.com"
+    )
+    PaymentPlanFactory(lead=account_order)
+    billing.bill_to_account(account_order, _group(account_order), po_number="4471", user=None)
+    html = _page(staff_client, page, account_order)
+    setup = html[html.index("data-payment-setup") :]
+    assert html.count("data-account-billing") == 1 and "data-account-billing" in setup
