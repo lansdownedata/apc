@@ -248,6 +248,9 @@ def lead_detail(request, pk):
         ),
         "charges": [c for p in [getattr(lead, "payment", None)] if p for c in p.charges.all()],
         **billing_selectors.paid_by_context(lead),
+        # The header's Payment button and the modal behind it (spec 2026-12-04 §5.5).
+        **payment_reports.payment_summary(lead),
+        "profile_cards": payment_reports.profile_cards(lead),
         "channels": Channel.choices,
         "agents": services.agent_options(),
         "reservation_lines": reservation_lines,

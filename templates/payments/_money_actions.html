@@ -69,21 +69,6 @@
       </button>
     </form>
     {% endif %}
-
-    <!-- The pay page link (the customer settles it themselves) -->
-    {% if lead.status != 'lost' and not lead.on_account %}
-    <div x-data="sendPayLink('{% url 'order_send_pay_link' lead.pk %}')">
-      <button
-        type="button"
-        class="btn-ghost inline-flex items-center gap-1.5 text-[12px] font-medium text-ink rounded-lg px-3 py-1.5 ring-1 ring-line bg-surface hover:bg-black/5 disabled:opacity-50"
-        :disabled="busy"
-        @click="send()"
-      >
-        <i class="ti ti-send text-[14px]"></i>
-        <span x-text="busy ? 'Sending…' : 'Send payment link'"></span>
-      </button>
-    </div>
-    {% endif %}
   </div>
 
   {% comment %} Nothing owed, nothing to take: the block used to render with 0.00 in the

@@ -18,7 +18,7 @@ from apps.reports.snapshots import balance_series
 from apps.reservations.models import Reservation
 
 from . import ledger, receipts
-from .models import Charge, PaymentPlan
+from .models import Charge, PaymentPlan, SavedCard
 
 # Urgency tiers for the hold countdown (APC-26). Display-only for now — step 3 moves them
 # onto the settings singleton alongside the auth-expiry alert thresholds, so the numbers
@@ -64,6 +64,18 @@ def payment_summary(lead: Lead) -> dict:
     if lead.awaiting_billing_account:
         return {"payment_label": "Waiting on billing account", "payment_state": "waiting"}
     return {"payment_label": "Payment not set", "payment_state": "unset"}
+
+
+def profile_cards(lead: Lead) -> list:
+    """Cards saved on the customer's profile that the Payment modal offers for this order
+    (spec 2026-12-04 §5.5): unexpired ones, and only while the order charges the contact's
+    own Stripe customer. An order from before the vault has a customer of its own, and
+    Stripe can't move a card between customers."""
+    customer = lead.contact.stripe_customer_id
+    plan = getattr(lead, "payment", None)
+    if not customer or (plan is not None and plan.stripe_customer_id not in ("", customer)):
+        return []
+    return [card for card in SavedCard.objects.filter(contact=lead.contact) if not card.expired]
 
 
 def hold_tier(hours_left: float | None) -> str:

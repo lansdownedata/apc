@@ -2184,20 +2184,23 @@ function adminCardPay(opts) {
 window.adminCardPay = adminCardPay;
 
 /* -------------------------------------------------- send the customer a pay-page link */
+/* send() resolves to the endpoint's answer, or undefined when nothing went out, so the
+   Payment modal can put the pay link's new label on its button. */
 function sendPayLink(url, title) {
   return {
     busy: false,
     send() {
-      if (this.busy) return;
+      if (this.busy) return Promise.resolve();
       this.busy = true;
-      postForm(url, {})
-        .then((r) =>
+      return postForm(url, {})
+        .then((r) => {
           Alpine.store("toast").push({
             type: "success",
             title: title || "Payment link sent",
             message: "Sent by " + (r.channel === "sms" ? "text message" : "email") + ".",
-          }),
-        )
+          });
+          return r;
+        })
         .catch((e) =>
           Alpine.store("toast").push({
             type: "error",
@@ -2212,6 +2215,57 @@ function sendPayLink(url, title) {
   };
 }
 window.sendPayLink = sendPayLink;
+
+/* -------------------------------------------------- the order's Payment button + modal */
+/* templates/payments/_payment_modal.html (spec 2026-12-04 §5.5). The header button reads
+   the order's payment choice; the panel holds payments/_payment_setup.html. Endpoints that
+   change the choice answer {label, state}, and refresh() puts them on the button.
+   Choosing a saved card reloads: the money card's Take payment reads the order's card. */
+function paymentModal(opts) {
+  const urls = opts.urls || {};
+  const failed = (title) => (e) =>
+    Alpine.store("toast").push({ type: "error", title, message: e.message || "Please try again." });
+  return {
+    open: false,
+    label: opts.label,
+    state: opts.state,
+    awaiting: !!opts.awaiting,
+    busy: false,
+    usingCard: "",
+    refresh(json) {
+      if (!json || !json.label) return;
+      this.label = json.label;
+      this.state = json.state;
+    },
+    setAwaiting(on) {
+      if (this.busy || !urls.awaiting) return;
+      this.busy = true;
+      this.awaiting = on;
+      postForm(urls.awaiting, { on: on ? "1" : "0" })
+        .then((r) => this.refresh(r))
+        .catch((e) => {
+          this.awaiting = !on;
+          failed("Could not change it")(e);
+        })
+        .finally(() => {
+          this.busy = false;
+        });
+    },
+    useCard(paymentMethodId) {
+      if (this.busy || !urls.saveCard) return;
+      this.busy = true;
+      this.usingCard = paymentMethodId;
+      postForm(urls.saveCard, { payment_method_id: paymentMethodId })
+        .then(() => window.location.reload())
+        .catch((e) => {
+          failed("Could not use that card")(e);
+          this.busy = false;
+          this.usingCard = "";
+        });
+    },
+  };
+}
+window.paymentModal = paymentModal;
 
 /* -------------------------------------------------- card vault (APC-47) */
 // Add card: a SetupIntent minted by the server, confirmed here with our own card fields

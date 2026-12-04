@@ -41,7 +41,12 @@ def test_sends_over_sms_when_a_phone_exists(client):
     with patch("apps.integrations.podium.send_message", return_value={"uid": "m1"}) as send:
         resp = client.post(reverse("order_send_pay_link", args=[lead.pk]))
     assert resp.status_code == 200
-    assert resp.json() == {"ok": True, "channel": "sms"}
+    assert resp.json() == {
+        "ok": True,
+        "channel": "sms",
+        "label": "Card · link sent",
+        "state": "set",
+    }
     assert send.call_args.kwargs["channel_type"] == "phone"
     assert "/quote/" in send.call_args.kwargs["body"]
 
@@ -51,7 +56,12 @@ def test_falls_back_to_email_when_there_is_no_phone(client):
     _owner_client(client)
     with patch("apps.integrations.podium.send_message", return_value={"uid": "m2"}) as send:
         resp = client.post(reverse("order_send_pay_link", args=[lead.pk]))
-    assert resp.json() == {"ok": True, "channel": "email"}
+    assert resp.json() == {
+        "ok": True,
+        "channel": "email",
+        "label": "Card · link sent",
+        "state": "set",
+    }
     send.assert_not_called()  # every email goes through our own mail
     assert mail.outbox[-1].to == ["rider@example.com"]
 

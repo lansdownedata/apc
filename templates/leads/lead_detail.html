@@ -170,6 +170,7 @@
           <div class="text-[11px] text-muted">Quote total</div>
           <div class="font-display text-[28px] font-semibold text-ink leading-none num mt-0.5">${{ lead.quote_total|floatformat:2|intcomma }}</div>
         </div>
+        {% include "payments/_payment_modal.html" %}
       </div>
     </div>
 
@@ -180,8 +181,8 @@
         <button class="btn-gold flex items-center gap-1.5 text-[12.5px] font-semibold rounded-lg px-3.5 py-2"
                 @click="openSendQuoteModal()" :class="sending && 'opacity-60 cursor-wait'" :disabled="sending">
           <i class="ti ti-send text-[15px]"></i>
-          {% comment %} This sends the QUOTE page. The pay page has its own button in the money
-             card — two controls labelled the same is how a customer gets the wrong link. {% endcomment %}
+          {% comment %} This sends the QUOTE page. The pay page has its own button in the Payment
+             modal — two controls labelled the same is how a customer gets the wrong link. {% endcomment %}
           {% if lead.quote_sent_at %}Resend quote{% else %}Send quote{% endif %}
         </button>
         {% if lead.quote_expires_at and lead.status != 'new' %}

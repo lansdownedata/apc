@@ -116,6 +116,9 @@ def order_detail(request, lead_id):
             ),
             "charges": list(plan.charges.all()) if plan else [],
             **billing_selectors.paid_by_context(lead),
+            # The header's Payment button and the modal behind it (spec 2026-12-04 §5.5).
+            **reports.payment_summary(lead),
+            "profile_cards": reports.profile_cards(lead),
             "message_history": message_history.for_lead(lead),
         },
     )
@@ -432,7 +435,7 @@ def order_send_pay_link(request, lead_id):
         # A timeout or refused connection never reaches PodiumAPIError (that wraps HTTP
         # errors only); report it as the gateway failure it is, not a 500.
         return _json_error("Could not reach Podium. Please try again.", status=502)
-    return JsonResponse({"ok": True, "channel": channel})
+    return JsonResponse({"ok": True, "channel": channel, **_payment_button(lead.pk)})
 
 
 @login_required
@@ -485,7 +488,15 @@ def order_bill_to_account(request, lead_id):
         )
     except billing.BillingError as exc:
         return _json_error(str(exc))
-    return JsonResponse({"ok": True})
+    return JsonResponse({"ok": True, **_payment_button(lead.pk)})
+
+
+def _payment_button(lead_id: int) -> dict:
+    """The Payment button's label and state after a change, read fresh: the service saved
+    its own locked copy of the order, not the one the view holds."""
+    lead = Lead.objects.select_related("payment", "billing_group__account").get(pk=lead_id)
+    summary = reports.payment_summary(lead)
+    return {"label": summary["payment_label"], "state": summary["payment_state"]}
 
 
 @login_required
@@ -499,10 +510,7 @@ def order_awaiting_account(request, lead_id):
         services.set_awaiting_account(lead, request.POST.get("on") == "1")
     except services.PaymentError as exc:
         return _json_error(str(exc))
-    summary = reports.payment_summary(lead)
-    return JsonResponse(
-        {"ok": True, "label": summary["payment_label"], "state": summary["payment_state"]}
-    )
+    return JsonResponse({"ok": True, **_payment_button(lead.pk)})
 
 
 @login_required
@@ -532,7 +540,7 @@ def order_bill_to_card(request, lead_id):
         billing.bill_to_card(lead, user=request.user)
     except billing.BillingError as exc:
         return _json_error(str(exc))
-    return JsonResponse({"ok": True})
+    return JsonResponse({"ok": True, **_payment_button(lead.pk)})
 
 
 def _payable(pk: int) -> AffiliatePayable:
