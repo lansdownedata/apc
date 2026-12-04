@@ -34,6 +34,8 @@ from apps.payments.models import PaymentPlan
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from apps.contacts.models import Contact
+
     from .models import CustomerFeedback, Lead, VehicleType
 
 _DEPOSIT_SALT = "quote-deposit"
@@ -431,6 +433,51 @@ def discard(lead: Lead) -> None:
             raise LeadStateError("This order can no longer be discarded.")
         events.cancel(locked, triggers=events.EVERY)
         locked.delete()
+
+
+def change_customer(lead: Lead, contact: Contact) -> Lead:
+    """Point an untouched order at another customer. Trips, prices and people stay.
+
+    Same rule as `discard` (`can_discard`, re-checked on the locked row). Queued sends were
+    scheduled for the old customer, so they are withdrawn; if one was a `lead_created` send
+    the new customer gets the lead program afresh. A People row that held the old customer
+    as the couple follows to the new one. The new customer's profile is not edited."""
+    from apps.messaging.models import MessageTemplate, TouchPoint
+
+    from .models import LeadContact
+
+    with transaction.atomic():
+        locked = type(lead).objects.select_for_update().get(pk=lead.pk)
+        if not can_discard(locked):
+            raise LeadStateError("The customer on this order can no longer be changed.")
+        if locked.contact_id == contact.pk:
+            return locked
+        old_id = locked.contact_id
+        welcome_keys = MessageTemplate.objects.filter(trigger="lead_created")
+        had_welcome = TouchPoint.objects.filter(
+            Q(message__in=welcome_keys)
+            | Q(message__isnull=True, kind__in=welcome_keys.values("key")),
+            lead=locked,
+            status=TouchPoint.Status.SCHEDULED,
+        ).exists()
+        events.cancel(locked, triggers=events.EVERY)
+        locked.contact = contact
+        locked.save(update_fields=["contact", "updated_at"])
+        follows = LeadContact.objects.filter(
+            lead=locked, contact_id=old_id, role=LeadContact.Role.COUPLE
+        ).first()
+        if (
+            follows
+            and not LeadContact.objects.filter(
+                lead=locked, contact=contact, role=follows.role
+            ).exists()
+        ):
+            follows.contact = contact
+            follows.save(update_fields=["contact", "updated_at"])
+        if had_welcome:
+            events.emit("lead_created", locked)
+    lead.contact = contact
+    return locked
 
 
 def discard_stale_drafts(now: datetime | None = None) -> int:

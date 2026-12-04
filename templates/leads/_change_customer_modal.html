@@ -1,0 +1,52 @@
+{% comment %}
+  Change customer: point an untouched order at another customer. Rendered by lead_detail
+  only when `can_discard`. Lives inside an element whose x-data provides `changeCustomerOpen`.
+  Posts to `lead_change_customer`; normal form submit. Unlike the New lead modal, picking a
+  customer never edits their profile. Fields stay in the DOM (x-show) for the phone widget.
+{% endcomment %}
+<div x-show="changeCustomerOpen" x-cloak
+     class="fixed inset-0 z-[60] flex items-center justify-center p-4"
+     x-transition.opacity
+     @keydown.escape.window="changeCustomerOpen && (changeCustomerOpen = false)">
+
+  <div class="modal-overlay absolute inset-0" @click.self="changeCustomerOpen = false"></div>
+
+  <div class="relative bg-surface rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl pop">
+    <div class="flex items-center gap-3 px-6 py-5 border-b border-line bg-surface2">
+      <span class="w-9 h-9 rounded-xl grid place-items-center bg-goldl text-goldd shrink-0">
+        <i class="ti ti-user-edit text-[18px]"></i>
+      </span>
+      <h2 class="font-display text-[19px] font-semibold text-ink tracking-tight">Change customer</h2>
+      <button type="button" class="ml-auto text-muted hover:text-ink transition-colors"
+              @click="changeCustomerOpen = false" aria-label="Close">
+        <i class="ti ti-x text-[18px]"></i>
+      </button>
+    </div>
+
+    <form method="post" action="{% url 'lead_change_customer' lead.pk %}" class="p-6 space-y-4"
+          x-data="contactPicker({ searchUrl: '{% url 'contact_search' %}', idPrefix: 'cc' })"
+          x-effect="changeCustomerOpen ? null : reset()">
+      {% csrf_token %}
+      <input type="hidden" name="contact_id" :value="selected ? selected.id : ''">
+
+      <p class="text-[12.5px] text-muted -mt-1">
+        Moves this order, its trips and prices to another customer. Messages queued for {{ lead.contact.name }} are withdrawn.
+      </p>
+
+      {% include "components/customer_picker.html" with id_prefix="cc" chip_note="Existing customer — their profile is not changed." %}
+
+      <div class="flex items-center justify-end gap-2.5 pt-2">
+        <button type="button"
+                class="text-[13px] font-medium text-muted hover:text-ink px-4 py-2 rounded-lg ring-1 ring-line bg-surface transition-colors"
+                @click="changeCustomerOpen = false">
+          Cancel
+        </button>
+        <button type="submit"
+                class="btn-gold flex items-center gap-1.5 text-[13px] font-semibold rounded-lg px-4 py-2">
+          <i class="ti ti-check text-[15px]"></i>
+          <span>Change customer</span>
+        </button>
+      </div>
+    </form>
+  </div>
+</div>

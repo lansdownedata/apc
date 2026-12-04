@@ -50,7 +50,7 @@ from apps.tasks import schedule as task_schedule
 from apps.tasks import selectors as task_selectors
 
 from . import contact_roles, services
-from .forms import NewLeadForm, PortalWeddingForm
+from .forms import ChangeCustomerForm, NewLeadForm, PortalWeddingForm
 from .models import QUOTE_NUMBER_BASE, QUOTE_PREFIX, Lead, LeadContact
 
 ZERO = Decimal("0.00")
@@ -220,6 +220,7 @@ def lead_detail(request, pk):
     wedding_state = _wedding_state(lead)
     farm_in_req = lead.farm_in
     context = {
+        "can_discard": services.can_discard(lead),
         **_farm_in_context(farm_in_req),
         "nav": "leads",
         "page_title": lead.quote_no,
@@ -819,20 +820,22 @@ def quote_pay_complete(request, token: str) -> JsonResponse:
     return JsonResponse({"ok": True})
 
 
+def _form_errors(form, fallback: str) -> str:
+    """The form's errors, each named by the field's label, not its key (LEAD-02)."""
+    return (
+        "; ".join(
+            f"{form[k].label}: {e[0]}" if k in form.fields else e[0] for k, e in form.errors.items()
+        )
+        or fallback
+    )
+
+
 @login_required
 @require_POST
 def lead_create(request) -> HttpResponse:
     form = NewLeadForm(request.POST)
     if not form.is_valid():
-        # Named by the field's label, not its key (LEAD-02: "phone: Enter…").
-        messages.error(
-            request,
-            "; ".join(
-                f"{form[k].label}: {e[0]}" if k in form.fields else e[0]
-                for k, e in form.errors.items()
-            )
-            or "Could not create lead.",
-        )
+        messages.error(request, _form_errors(form, "Could not create lead."))
         return redirect("lead_list")
     cd = form.cleaned_data
     picked = cd.get("contact_id")
@@ -874,6 +877,31 @@ def lead_create(request) -> HttpResponse:
         return redirect(f"{reverse('lead_detail', args=[lead.pk])}?wedding=1")
     events.emit("lead_created", lead)
     return redirect("lead_detail", pk=lead.pk)
+
+
+@login_required
+@require_POST
+def lead_change_customer(request, pk: int) -> HttpResponse:
+    """Point an untouched order at the picked (or newly entered) customer. A picked
+    customer's profile is left alone: unlike `lead_create`, picking is enough."""
+    lead = get_object_or_404(Lead, pk=pk)
+    form = ChangeCustomerForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, _form_errors(form, "Could not change the customer."))
+        return redirect("lead_detail", pk=pk)
+    cd = form.cleaned_data
+    contact = cd["contact_id"] or Contact.objects.match_or_create(
+        name=cd["name"],
+        company_name=cd["company"],
+        phone=cd["phone"],
+        email=cd["email"],
+        channel=lead.channel,
+    )
+    try:
+        services.change_customer(lead, contact)
+    except services.LeadStateError as exc:
+        messages.error(request, str(exc))
+    return redirect("lead_detail", pk=pk)
 
 
 @login_required

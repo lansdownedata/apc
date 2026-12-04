@@ -5337,6 +5337,7 @@ function contactPicker(opts = {}) {
   return {
     searchUrl: opts.searchUrl,
     preset: opts.preset || null, // a contact_search row to open already linked to
+    idPrefix: opts.idPrefix || "nl", // matches id_prefix on components/customer_picker.html
     query: "",
     results: [],
     open: false,
@@ -5346,7 +5347,7 @@ function contactPicker(opts = {}) {
     hint: null, // an existing customer matching the typed phone/email
 
     fieldEl(name) {
-      return document.getElementById(`nl-${name}`);
+      return document.getElementById(`${this.idPrefix}-${name}`);
     },
     setField(name, value) {
       const el = this.fieldEl(name);

@@ -106,6 +106,13 @@
           <input type="text" x-model="header.name" @blur="saveHeader()"
                  class="inline-edit font-display text-[22px] font-semibold text-ink tracking-tight px-2 py-0.5 w-full max-w-xs"
                  placeholder="Customer name">
+          {% if can_discard %}
+          <span x-data="{ changeCustomerOpen: false }" class="shrink-0">
+            <button type="button" data-change-customer @click="changeCustomerOpen = true"
+                    class="text-[12.5px] font-semibold text-goldd hover:underline focus-gold">Change</button>
+            {% include "leads/_change_customer_modal.html" %}
+          </span>
+          {% endif %}
           <span class="flex items-center gap-1 shrink-0 ml-auto text-[12.5px] text-muted">
             <i class="ti ti-eye text-[14px]"></i>
             {% if lead.quote_view_count %}
