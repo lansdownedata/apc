@@ -34,7 +34,10 @@ from apps.payments.models import PaymentPlan
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from apps.contacts.models import Contact
+    from apps.reservations.models import Reservation
 
     from .models import CustomerFeedback, Lead, VehicleType
 
@@ -421,6 +424,34 @@ def can_discard(lead: Lead) -> bool:
     return not (
         lead.touchpoints.filter(Q(status__in=touched) | in_flight).exists()
         or Delivery.objects.filter(touchpoint__lead=lead, status=Delivery.Status.SENT).exists()
+    )
+
+
+def completion(
+    lead: Lead, reservations: Iterable[Reservation], payment_state: str
+) -> dict[str, str]:
+    """The order page's three indicators, each "done", "open" or "warn". Reads only what the
+    page already loaded: the trips' prefetched stops (never `Reservation.pickup`/`dropoff`,
+    which re-query per trip) and the contact on the lead."""
+    contact = lead.contact
+    trips = list(reservations)
+    return {
+        "customer": "done" if contact.phone or contact.email else "open",
+        "trips": "done" if trips and all(_trip_complete(r) for r in trips) else "open",
+        "payment": "done" if payment_state == "set" else "warn",
+    }
+
+
+def _trip_complete(reservation: Reservation) -> bool:
+    """A trip has its date, time, vehicle, and an address at both ends (first and last stop)."""
+    stops = sorted(reservation.stops.all(), key=lambda stop: stop.sequence)
+    return bool(
+        reservation.pickup_date
+        and reservation.pickup_time
+        and reservation.vehicle_id
+        and len(stops) >= 2
+        and stops[0].address.strip()
+        and stops[-1].address.strip()
     )
 
 

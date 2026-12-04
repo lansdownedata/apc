@@ -191,19 +191,6 @@ def test_send_link_label_follows_whether_the_link_was_sent(logged_in_client):
     assert "Resend quote" in body
 
 
-def test_booking_banner_shows_only_with_the_flag_on_a_new_lead(logged_in_client):
-    lead = LeadFactory(status=Lead.Status.NEW)
-    url = reverse("lead_detail", args=[lead.pk])
-    assert "Booking in progress" in logged_in_client.get(url, {"booking": "1"}).content.decode()
-    assert "Booking in progress" not in logged_in_client.get(url).content.decode()
-    booked = _quoted_lead(status=Lead.Status.BOOKED)
-    booked_url = reverse("lead_detail", args=[booked.pk])
-    assert (
-        "Booking in progress"
-        not in logged_in_client.get(booked_url, {"booking": "1"}).content.decode()
-    )
-
-
 def test_lead_detail_take_payment_replaces_offline_for_admins(client):
     from apps.accounts.factories import UserFactory
     from apps.accounts.models import User

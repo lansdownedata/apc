@@ -218,6 +218,7 @@ def lead_detail(request, pk):
     reservation_lines = groups.as_lines(reservations)
 
     wedding_state = _wedding_state(lead)
+    payment_summary = payment_reports.payment_summary(lead)
     farm_in_req = lead.farm_in
     context = {
         "can_discard": services.can_discard(lead),
@@ -226,7 +227,6 @@ def lead_detail(request, pk):
         "page_title": lead.quote_no,
         "lead": lead,
         "farm_in_summary": task_schedule.farm_in_summary() if lead.is_farm_in else "",
-        "booking_intent": request.GET.get("booking") == "1",
         "wedding_state": wedding_state,
         "wedding_answers": wedding_answers(wedding_state),
         "wedding_venue_cap": venue_cap_line(wedding_state),
@@ -249,7 +249,13 @@ def lead_detail(request, pk):
         "charges": [c for p in [getattr(lead, "payment", None)] if p for c in p.charges.all()],
         **billing_selectors.paid_by_context(lead),
         # The header's Payment button and the modal behind it (spec 2026-12-04 §5.5).
-        **payment_reports.payment_summary(lead),
+        **payment_summary,
+        "progress_items": [
+            (key, key.capitalize(), state)
+            for key, state in services.completion(
+                lead, reservations, payment_summary["payment_state"]
+            ).items()
+        ],
         "profile_cards": payment_reports.profile_cards(lead),
         "channels": Channel.choices,
         "agents": services.agent_options(),
@@ -875,7 +881,8 @@ def lead_create(request) -> HttpResponse:
         intake_payload=blank_payload() if intent == "wedding" else {},
     )
     if intent == "booking":
-        return redirect(f"{reverse('lead_detail', args=[lead.pk])}?booking=1")
+        # A draft: no welcome touch-points until a trip is saved.
+        return redirect("lead_detail", pk=lead.pk)
     if intent == "wedding":
         return redirect(f"{reverse('lead_detail', args=[lead.pk])}?wedding=1")
     events.emit("lead_created", lead)
