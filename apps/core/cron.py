@@ -16,6 +16,7 @@ from django.views.decorators.http import require_POST
 from apps.dispatch import driver_link, farm_in_push, monitoring
 from apps.imports import services as import_services
 from apps.integrations import la_sync
+from apps.leads import services as lead_services
 from apps.messaging import sender
 from apps.payments import holds, qbo_bills, tasks
 from apps.reservations import tasks as reservation_tasks
@@ -48,6 +49,8 @@ JOBS: dict[str, Callable[[], int]] = {
     "purge-import-files": import_services.purge_files,
     # Driver trip link: delete location pings after 90 days (daily; needs a cron-job.org entry).
     "purge-driver-pings": driver_link.purge_driver_pings,
+    # Delete empty drafts left for over 24 hours (daily; needs a cron-job.org entry).
+    "discard-stale-drafts": lead_services.discard_stale_drafts,
 }
 
 

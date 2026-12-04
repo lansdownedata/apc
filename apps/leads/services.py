@@ -388,6 +388,63 @@ class LeadStateError(Exception):
     """A lead cannot make the status change asked of it; the message says why."""
 
 
+STALE_DRAFT_AFTER = timedelta(hours=24)
+
+
+def can_discard(lead: Lead) -> bool:
+    """True while nobody has acted on the order: a Draft, or a staff-started New order, with
+    no quote, pay link or touch-point sent, no charge or journal entry, no billing group and
+    no GNet request. (A terms link only goes to a Booked order, which is already excluded.)"""
+    from apps.messaging.models import TouchPoint
+
+    if lead.status == lead.Status.DRAFT:
+        pass
+    elif not (lead.status == lead.Status.NEW and lead.started_by_id):
+        return False
+    if lead.quote_sent_at or lead.billing_group_id:
+        return False
+    if lead.farm_in_requests.exists() or lead.journal_entries.exists():
+        return False
+    plan = PaymentPlan.objects.filter(lead=lead).first()
+    if plan and (plan.pay_link_sent_at or plan.charges.exists()):
+        return False
+    touched = [TouchPoint.Status.SENT, TouchPoint.Status.FAILED]
+    return not (
+        lead.touchpoints.filter(status__in=touched).exists()
+        or Delivery.objects.filter(touchpoint__lead=lead, status=Delivery.Status.SENT).exists()
+    )
+
+
+def discard(lead: Lead) -> None:
+    """Delete an untouched order and its trips, withdrawing its queued sends. The contact
+    stays. Re-checks `can_discard` on the locked row; refuses with `LeadStateError`."""
+    with transaction.atomic():
+        locked = type(lead).objects.select_for_update().get(pk=lead.pk)
+        if not can_discard(locked):
+            raise LeadStateError("This order can no longer be discarded.")
+        events.cancel(locked, triggers=events.EVERY)
+        locked.delete()
+
+
+def discard_stale_drafts(now: datetime | None = None) -> int:
+    """Delete empty drafts untouched for `STALE_DRAFT_AFTER`; returns how many. One delete per
+    row so the audit log records each."""
+    from .models import Lead
+
+    cutoff = (now or timezone.now()) - STALE_DRAFT_AFTER
+    stale = Lead.objects.filter(
+        status=Lead.Status.DRAFT, updated_at__lt=cutoff, reservations__isnull=True
+    )
+    count = 0
+    for pk in list(stale.values_list("pk", flat=True)):
+        try:
+            discard(Lead.objects.get(pk=pk))
+        except (LeadStateError, Lead.DoesNotExist):
+            continue
+        count += 1
+    return count
+
+
 def leave_draft(lead: Lead) -> bool:
     """Move a Draft to New once its first trip or wedding details are saved.
 

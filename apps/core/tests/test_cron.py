@@ -68,6 +68,7 @@ def test_registry_contains_all_jobs():
         "cleaning-holds",
         "purge-import-files",
         "purge-driver-pings",
+        "discard-stale-drafts",
     }
 
 

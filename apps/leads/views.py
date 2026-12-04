@@ -433,6 +433,22 @@ def lead_mark_lost(request, pk: int) -> HttpResponse:
 
 @login_required
 @require_POST
+def lead_discard(request, pk: int) -> HttpResponse:
+    lead = get_object_or_404(Lead, pk=pk)
+    was_draft = lead.status == Lead.Status.DRAFT
+    try:
+        services.discard(lead)
+    except services.LeadStateError as exc:
+        return _transition_refused(request, str(exc))
+    target = reverse("lead_list")
+    if _wants_json(request):
+        return JsonResponse({"ok": True, "redirect": target})
+    messages.success(request, "Draft discarded." if was_draft else "Order discarded.")
+    return redirect(target)
+
+
+@login_required
+@require_POST
 def lead_reopen(request, pk: int) -> HttpResponse:
     lead = get_object_or_404(Lead, pk=pk)
     if not lead.can_transition(Lead.Status.NEW):
