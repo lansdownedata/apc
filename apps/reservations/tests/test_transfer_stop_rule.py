@@ -110,3 +110,15 @@ def test_view_returns_400_with_the_message(client):
     assert resp.status_code == 400
     assert resp.content.decode() == TOO_MANY
     assert not lead.reservations.exists()
+
+
+def test_a_failure_after_the_trip_row_saves_rolls_everything_back():
+    from unittest import mock
+
+    res = _existing(TransferReservationFactory, 3)
+    with mock.patch("apps.reservations.pricing.replace_extras", side_effect=RuntimeError("boom")):
+        with pytest.raises(RuntimeError):
+            save_reservation_from_draft(res.lead, _payload(stops=2, rate=999), instance=res)
+    res.refresh_from_db()
+    assert res.rate != 999
+    assert res.stops.count() == 3

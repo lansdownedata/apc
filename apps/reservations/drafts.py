@@ -380,7 +380,6 @@ def _derive_transfer_dropoff(data: dict) -> None:
         data["dropoff_estimated"] = True
 
 
-@transaction.atomic
 def _check_transfer_stops(payload: dict, instance: Reservation | None) -> None:
     """A transfer is pickup, drop-off and at most one extra stop; more is an Hourly trip.
 
@@ -400,6 +399,7 @@ def _check_transfer_stops(payload: dict, instance: Reservation | None) -> None:
         raise DraftError(TRANSFER_STOP_LIMIT)
 
 
+@transaction.atomic
 def save_reservation_from_draft(
     lead, payload: dict, instance: Reservation | None = None, *, user=None
 ) -> Reservation:
@@ -407,11 +407,11 @@ def save_reservation_from_draft(
     `user` is stamped on the extras and on an overtime decision made here."""
     from . import pricing
 
-    _check_transfer_stops(payload, instance)
     if instance is not None:
         # Hold the trip row for the whole save: a GNet requester update rewrites the same
         # trip (farm_in_order.apply_update) and the two must not interleave.
         Reservation.objects.select_for_update(of=("self",)).filter(pk=instance.pk).exists()
+    _check_transfer_stops(payload, instance)
     kept = (
         frozenset(instance.stops.exclude(airline_id=None).values_list("airline_id", flat=True))
         if instance is not None
