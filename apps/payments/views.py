@@ -491,6 +491,23 @@ def order_bill_to_account(request, lead_id):
 @login_required
 @payment_access_required
 @require_POST
+def order_awaiting_account(request, lead_id):
+    """Turn "Waiting on billing account" on (`on=1`) or off; answers the Payment button's
+    new label and state."""
+    lead = get_object_or_404(Lead, pk=lead_id)
+    try:
+        services.set_awaiting_account(lead, request.POST.get("on") == "1")
+    except services.PaymentError as exc:
+        return _json_error(str(exc))
+    summary = reports.payment_summary(lead)
+    return JsonResponse(
+        {"ok": True, "label": summary["payment_label"], "state": summary["payment_state"]}
+    )
+
+
+@login_required
+@payment_access_required
+@require_POST
 def order_set_po(request, lead_id):
     """Enter or change the PO on an order billed to an account."""
     from apps.billing import services as billing

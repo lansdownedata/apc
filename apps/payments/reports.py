@@ -40,6 +40,32 @@ def order_balances_with_remaining(lead: Lead) -> dict:
     return balances
 
 
+def payment_summary(lead: Lead) -> dict:
+    """The order's Payment button label and its state (spec 2026-12-04 §5.5), first match
+    wins: billed to an account, then what the plan says was paid, then a card on this
+    order's plan (a card saved only on the customer's profile does not count), then a pay
+    link sent, then the waiting-on-account flag. `payment_state` is "set", "waiting" (the
+    flag) or "unset"."""
+    if lead.on_account:
+        return {"payment_label": f"On account · {lead.billing_group}", "payment_state": "set"}
+    plan = getattr(lead, "payment", None)
+    label = ""
+    if plan is not None:
+        if plan.balance_status == PaymentPlan.BalanceStatus.PAID:
+            label = "Card · paid"
+        elif plan.deposit_status == PaymentPlan.DepositStatus.PAID:
+            label = "Card · deposit paid"
+        elif plan.card_last4:
+            label = "Card on file"
+        elif plan.pay_link_sent_at:
+            label = "Card · link sent"
+    if label:
+        return {"payment_label": label, "payment_state": "set"}
+    if lead.awaiting_billing_account:
+        return {"payment_label": "Waiting on billing account", "payment_state": "waiting"}
+    return {"payment_label": "Payment not set", "payment_state": "unset"}
+
+
 def hold_tier(hours_left: float | None) -> str:
     """ "" / warning / critical — the same vocabulary as a DispatchException tier, so the
     board and the orders console mean the same thing by an amber row. A hold with no
@@ -343,6 +369,7 @@ def unpaid_deposit_rows(today: date | None = None) -> list[dict]:
                 "total": plan.quote_total if plan and plan.quote_total else lead.quote_total,
                 "collected": ledger.order_balances(lead)["collected"],
                 "url": f"{base}{reverse('lead_detail', args=[lead.pk])}",
+                "awaiting_account": lead.awaiting_billing_account,
             }
         )
     return rows

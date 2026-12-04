@@ -270,7 +270,11 @@ def bill_to_account(lead, group: AccountGroup, *, po_number: str, user) -> objec
         lead = _locked_lead(lead)
         _refuse_to_account(lead, group, locked=True)
         lead.billing_group, lead.po_number = group, po_number
-        lead.save(update_fields=["billing_group", "po_number", "updated_at"])
+        # The account it was waiting on is here (spec 2026-12-04 §5.5).
+        lead.awaiting_billing_account = False
+        lead.save(
+            update_fields=["billing_group", "po_number", "awaiting_billing_account", "updated_at"]
+        )
         transaction.on_commit(lambda: _resync_tasks(lead))
     return lead
 

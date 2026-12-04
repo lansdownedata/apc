@@ -4,7 +4,7 @@ we only ever hold a PaymentMethod id (hosted Checkout was retired 2026-08-30).""
 
 import logging
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 import stripe
@@ -589,7 +589,7 @@ def pay_state(lead) -> tuple[str | None, Decimal]:
     and so the answer of every page that links to it (the customer portal's "Pay now")."""
     from apps.leads.models import Lead
 
-    if lead.status == Lead.Status.LOST:
+    if lead.status in (Lead.Status.DRAFT, Lead.Status.LOST):
         return None, ZERO
     if lead.status == Lead.Status.QUOTED and lead.quote_expired:
         return None, ZERO
@@ -893,6 +893,7 @@ def record_payment(
         # already-recognised trip moves the new money out of deferred into revenue.
         ledger.true_up_recognition(charge.reservation)
     plan.lead.refresh_from_db()
+    _clear_awaiting_account(plan.lead)
     # ENGAGED is here because capture is exactly the moment a confirmed order becomes a
     # booking (APC-26) — `confirm_order` routes through this same tail.
     if plan.lead.status in (Lead.Status.NEW, Lead.Status.QUOTED, Lead.Status.ENGAGED):
@@ -969,6 +970,7 @@ def record_authorization(plan: PaymentPlan, payment_intent_id: str) -> Charge:
 
     lead = plan.lead
     lead.refresh_from_db()
+    _clear_awaiting_account(lead)
     if lead.status in (Lead.Status.NEW, Lead.Status.QUOTED):
         lead.status = Lead.Status.ENGAGED
         lead.save(update_fields=["status", "updated_at"])
@@ -979,6 +981,30 @@ def record_authorization(plan: PaymentPlan, payment_intent_id: str) -> Charge:
         # hold is taken now rather than left for the bank to drop.
         return _capture_held_deposit(plan, charge)
     return charge
+
+
+def _clear_awaiting_account(lead) -> None:
+    """A card payment or hold landed: the order is no longer waiting on a billing account
+    (spec 2026-12-04 §5.5)."""
+    if lead.awaiting_billing_account:
+        lead.awaiting_billing_account = False
+        lead.save(update_fields=["awaiting_billing_account", "updated_at"])
+
+
+def set_awaiting_account(lead, on: bool) -> None:
+    """Mark the order as waiting for the customer's billing account to be set up, or clear
+    it. Moves no money. Refused on an order already billed to an account; read under the
+    order's lock, which `bill_to_account` takes too."""
+    from apps.leads.models import Lead
+
+    with transaction.atomic():
+        locked = Lead.objects.select_for_update().get(pk=lead.pk)
+        if on and locked.on_account:
+            raise PaymentError("This order is already billed to an account.")
+        if locked.awaiting_billing_account != on:
+            locked.awaiting_billing_account = on
+            locked.save(update_fields=["awaiting_billing_account", "updated_at"])
+    lead.awaiting_billing_account = on
 
 
 def _authorized_deposit(plan: PaymentPlan) -> Charge | None:
@@ -1521,24 +1547,60 @@ def send_pay_link(lead, *, base_url: str, sender_name: str) -> str:
     what's owed (deposit, balance or the final bill); the wording is the "Payment link"
     message row's.
 
+    An order with no payment plan yet (a New order, spec 2026-12-04 §5.5) gets one first,
+    so the pay page has a deposit to collect. Refused on a draft, a lost order and an order
+    with no plan and nothing priced. The plan's `pay_link_sent_at` is committed before the
+    link goes out (`_claim_pay_link`), so an order mid-send can't be discarded; a send that
+    reaches nobody puts the stamp back as it was.
+
     A Podium failure raises `PodiumAPIError` for the caller to report; a contact with no way
     to reach them is a `PaymentError`.
     """
+    from apps.integrations.podium import PodiumAPIError
+
     _card_order_only(lead)
     from apps.leads import services as lead_services
 
     if not outbound.enabled():
         raise PaymentError(outbound.OFF_MESSAGE)
-    link = lead_services.make_pay_page_url(lead, base_url=base_url)
-    trip = _open_trip_for(lead)
-    what = f"trip {trip.reference}" if trip is not None else f"reservation {lead.quote_no}"
-    values = {"pay_link": link, "payment_for": what}
-    channel = _send_link(lead, "send_pay_link", values, sender_name=sender_name)
-    plan = getattr(lead, "payment", None)
-    if plan is not None:
+    plan, earlier = _claim_pay_link(lead)
+    try:
+        link = lead_services.make_pay_page_url(lead, base_url=base_url)
+        trip = _open_trip_for(lead)
+        what = f"trip {trip.reference}" if trip is not None else f"reservation {lead.quote_no}"
+        values = {"pay_link": link, "payment_for": what}
+        return _send_link(lead, "send_pay_link", values, sender_name=sender_name)
+    except (PaymentError, PodiumAPIError):
+        # Raised only when nobody got the link. Anything else may come after a send that
+        # went out, so the stamp stays and the order stays undiscardable.
+        plan.pay_link_sent_at = earlier
+        plan.save(update_fields=["pay_link_sent_at", "updated_at"])
+        raise
+
+
+def _claim_pay_link(lead) -> tuple[PaymentPlan, datetime | None]:
+    """Under the order's row lock (the one `leads.services.discard` takes), refuse a draft
+    or lost order, create the plan if there is none, and stamp `pay_link_sent_at`, all
+    committed before the link is sent. Returns the plan and its stamp from before."""
+    from apps.leads.models import Lead
+
+    with transaction.atomic():
+        locked = Lead.objects.select_for_update().filter(pk=lead.pk).first()
+        if locked is None:
+            raise PaymentError("This order no longer exists.")
+        if locked.status == Lead.Status.DRAFT:
+            raise PaymentError("Add a trip before sending a payment link.")
+        if locked.status == Lead.Status.LOST:
+            raise PaymentError("A lost order can't take a payment.")
+        plan = PaymentPlan.objects.filter(lead=locked).first()
+        if plan is None:
+            if lead.quote_total <= ZERO:
+                raise PaymentError("Add a priced trip before sending a payment link.")
+            plan = ensure_plan(lead)
+        earlier = plan.pay_link_sent_at
         plan.pay_link_sent_at = timezone.now()
         plan.save(update_fields=["pay_link_sent_at", "updated_at"])
-    return channel
+    return plan, earlier
 
 
 def _open_trip_for(lead):
