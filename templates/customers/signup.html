@@ -25,9 +25,9 @@
   </div>
   <div>
     <label for="f-phone" class="block text-[12.5px] font-semibold text-ink">Mobile</label>
-    <input id="f-phone" type="tel" name="phone" value="{{ form.phone.value|default:'' }}" autocomplete="tel" maxlength="{{ form.phone.field.max_length }}"
-           {% if form.phone.errors %}aria-invalid="true" aria-describedby="f-phone-error"{% endif %}
-           class="field mt-1.5{% if form.phone.errors %} field-error{% endif %}">
+    <phone-input field-id="f-phone" name="phone" value="{{ form.phone.value|default:'' }}" class="mt-1.5"
+                 {% if form.phone.errors %}aria-invalid="true" aria-describedby="f-phone-error"{% endif %}
+                 input-class="field{% if form.phone.errors %} field-error{% endif %}"></phone-input>
     {% if form.phone.errors %}<span id="f-phone-error" class="mt-1 block text-[12px] text-rose-700">{{ form.phone.errors|join:" " }}</span>{% endif %}
   </div>
   <button type="submit" class="btn-gold !mt-4 w-full rounded-lg px-4 py-2.5 text-[13.5px] font-semibold focus-gold">Continue</button>

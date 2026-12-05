@@ -73,11 +73,11 @@
         </div>
 
         {% comment %}
-          Phone / email drive the "already a customer?" hint. Delegated @input on the
-          wrapper because the phone widget is an include and takes no extra attributes.
+          Phone / email drive the "already a customer?" hint. The phone is bound to the
+          picker's `phone` (x-model), and its input event bubbles to this wrapper.
         {% endcomment %}
         <div @input.debounce.400ms="checkMatch()">
-          {% with phone_id=id_prefix|add:"-phone" %}{% include "components/phone_input.html" with name="phone" field_id=phone_id label="Phone" %}{% endwith %}
+          {% with phone_id=id_prefix|add:"-phone" %}{% include "components/phone_input.html" with name="phone" field_id=phone_id label="Phone" model="phone" %}{% endwith %}
         </div>
 
         <!-- email -->

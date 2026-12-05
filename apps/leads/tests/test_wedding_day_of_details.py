@@ -124,3 +124,36 @@ def test_lead_update_writes_nothing_when_day_of_contact_phone_is_invalid(client)
     lead.contact.refresh_from_db()
     assert lead.contact.phone == "+12025550100"
     assert lead.day_of_contact_phone == ""
+
+
+# --- the day-of cell is the shared phone field (feedback wave D) ---------------------
+
+
+def test_the_day_of_cell_is_the_shared_phone_input_and_saves_on_leaving_it(client):
+    import re
+
+    wedding = ServiceTypeFactory(name="Wedding Transportation")
+    lead = LeadFactory()
+    ReservationFactory(lead=lead, service_type=wedding)
+    client.force_login(UserFactory())
+
+    html = client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
+
+    tag = re.search(r'<phone-input\b[^>]*x-model="header.day_of_contact_phone"[^>]*>', html)
+    assert tag, "bound to the header like the other day-of fields"
+    # A custom element is never focused itself, so it has no blur of its own: leaving
+    # the field is its change event.
+    assert '@change="saveHeader()"' in tag.group(0)
+
+
+def test_lead_update_takes_the_e164_day_of_phone_the_widget_posts(client):
+    lead = LeadFactory()
+    client.force_login(UserFactory())
+
+    resp = client.post(
+        reverse("lead_update", args=[lead.pk]), {"day_of_contact_phone": "+17035550148"}
+    )
+
+    assert resp.status_code == 200
+    lead.refresh_from_db()
+    assert lead.day_of_contact_phone == "+17035550148"

@@ -515,6 +515,8 @@ body > .ts-dropdown { z-index: 65; min-width: 0; max-width: none; }
 /* ====================================== intl-tel-input — gold theming ===== */
 /* Stock CSS is light-only and blue-accented. Match the Tom Select treatment so
    the country picker reads as part of the design system in both themes. */
+/* <phone-input> (app.js) holds the widget in its light DOM; block so it fills its slot. */
+phone-input { display: block; }
 .iti { width: 100%; }
 .iti__country-container { padding: 2px; }
 
@@ -526,7 +528,7 @@ body > .ts-dropdown { z-index: 65; min-width: 0; max-width: none; }
 .iti__selected-country:focus { background: rgb(var(--surface-2)); }
 .iti__selected-dial-code { color: rgb(var(--muted)); font-size: 12.5px; }
 
-.iti__dropdown-content {
+.iti__country-selector {
   background: rgb(var(--surface));
   border: 1px solid rgb(var(--border));
   border-radius: 12px;
@@ -555,6 +557,11 @@ body > .ts-dropdown { z-index: 65; min-width: 0; max-width: none; }
 
 /* Header field: the injected .iti wrapper must not stretch the metadata row. */
 .iti:has(> .inline-edit) { width: auto; }
+/* The country list opens on <body> (dropdownParent), out of reach of a modal's overflow,
+   e.g. the trip editor's step body. Above the editor (z-58) and the confirm (z-60), below
+   the toasts (z-70), like the body-parented Tom Select dropdown and address list; and not
+   .iti's 100% wide: it is sized to its content (matchDropdownWidth: false). */
+body > .iti--detached-country-selector { z-index: 65; width: auto; }
 
 /* Invalid-input state: the portal's phone fields (.field-error) and the public forms,
    where Pristine marks the input itself with aria-invalid (publicForm() in app.js). */

@@ -121,8 +121,8 @@
         {% include "components/searchable_select.html" with name="vendor_driver" field_id="cov-driver-pick" rich_options=vendor_driver_options selected=selected_vendor_driver empty_label="Not on file yet" placeholder="Search or type a new name…" create_url=vendor_driver_create_url %}
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <input type="tel" name="driver_cell" placeholder="Driver cell" class="field text-[13px]"
-               value="{{ assignment.driver_cell }}">
+        <phone-input name="driver_cell" value="{{ assignment.driver_cell }}" placeholder="Driver cell"
+                     aria-label="Driver cell" input-class="field text-[13px]"></phone-input>
         <input type="text" name="vehicle_number" placeholder="Vehicle #" class="field text-[13px]"
                value="{{ assignment.vehicle_number }}">
       </div>

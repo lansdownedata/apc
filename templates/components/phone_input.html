@@ -1,12 +1,14 @@
 {% comment %}
-Reusable phone input — intl-tel-input with a US default, via the `data-phone`
-convention (auto-initialized in static/js/app.js and rewritten to E.164 on submit;
-invalid numbers block the submit). Use everywhere a phone is entered.
+Reusable phone input: a label and the `<phone-input>` element (static/js/app.js), which
+wraps intl-tel-input with a US default, posts the E.164 number through a hidden field
+named `name`, and blocks an edited number that can't be dialled on submit. Use everywhere
+a phone is entered; an Alpine component binds it with `model` rather than reading the DOM.
 Params:
   name       — form field name (required; what posts)
   field_id   — id for the <label for>/input (required)
   label      — visible label (default "Phone"); pass label="" to omit
   value      — current value (edit forms)
+  model      — an Alpine x-model expression, e.g. "form.number"
   required   — truthy to mark required
   placeholder — optional; omitted → intl-tel-input auto-fills a real example number
   fv         — truthy on a public form: the number is checked inline by publicForm()
@@ -15,11 +17,10 @@ Params:
 {% endcomment %}
 <div>
   {% if label != "" %}<label for="{{ field_id }}" class="block text-[12px] font-medium text-muted mb-1">{{ label|default:"Phone" }}</label>{% endif %}
-  <input id="{{ field_id }}" name="{{ name }}" type="tel" autocomplete="tel" data-phone
-         {% if required %}required{% endif %}
-         {% if fv %}data-fv data-pristine-phone{% endif %}
-         {% if invalid %}aria-invalid="true" aria-describedby="error-{{ field_id }}"{% endif %}
-         value="{{ value|default:'' }}"
-         {% if placeholder %}placeholder="{{ placeholder }}"{% endif %}
-         class="field w-full">
+  <phone-input name="{{ name }}" field-id="{{ field_id }}" value="{{ value|default:'' }}"
+               {% if model %}x-model="{{ model }}"{% endif %}
+               {% if required %}required{% endif %}
+               {% if fv %}data-fv data-pristine-phone{% endif %}
+               {% if invalid %}aria-invalid="true" aria-describedby="error-{{ field_id }}"{% endif %}
+               {% if placeholder %}placeholder="{{ placeholder }}"{% endif %}></phone-input>
 </div>

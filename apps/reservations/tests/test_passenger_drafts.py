@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -149,3 +150,24 @@ def test_passenger_inputs_are_sized_by_wrappers_not_by_w_classes():
         tag = html[html.index(f'aria-label="{label}"') :].split(">", 1)[0]
         assert "sm:w-" not in tag and "flex-none" not in tag and "sm:flex-1" not in tag
     assert 'class="min-w-0 flex-1 sm:w-36 sm:flex-none" data-passenger-mobile' in html
+
+
+# --- the mobile is the shared phone field (feedback wave D) ----------------------------
+
+
+def test_passenger_mobile_is_the_shared_phone_input(staff):
+    res = TransferReservationFactory()
+    html = staff.get(reverse("lead_detail", args=[res.lead_id])).content.decode()
+    tag = re.search(r'<phone-input\b[^>]*aria-label="Passenger mobile"[^>]*>', html).group(0)
+    assert 'x-model="p.mobile"' in tag
+    assert '@input="onPassengerMobile(p)"' in tag, "the lead toggle still hears the number"
+
+
+def test_an_e164_mobile_from_the_phone_input_saves_and_loads_back(staff):
+    res = TransferReservationFactory()
+    dana = {**DANA, "mobile": "+12025550147"}
+    assert _post(staff, _payload(res, passengerList=[dana])).status_code == 302
+    assert res.named_passengers.get().mobile == "+12025550147"
+    res.refresh_from_db()
+    # Shown national; the widget reads it back as the same +1 number.
+    assert reservation_draft(res)["passengerList"][0]["mobile"] == "(202) 555-0147"

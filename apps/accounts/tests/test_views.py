@@ -317,3 +317,29 @@ def test_user_detail_phone_form_is_admin_only(client):
     assert resp.status_code == 403
     target.refresh_from_db()
     assert target.phone == "+15715550142"
+
+
+# --- the mobile is the shared phone field (feedback wave D) --------------------------
+
+
+def test_user_detail_mobile_is_the_shared_phone_input(client):
+    import re
+
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+    target = UserFactory(role=User.Role.AGENT, phone="+15715550142")
+    html = client.get(reverse("user_detail", args=[target.pk])).content.decode()
+    tag = re.search(r'<phone-input\b[^>]*name="phone"[^>]*>', html).group(0)
+    assert 'value="+15715550142"' in tag, "the saved number loads back into the widget"
+    assert 'aria-label="Mobile number"' in tag
+    assert '<input type="tel" name="phone"' not in html
+
+
+def test_user_detail_phone_form_takes_the_e164_the_widget_posts(client):
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+    target = UserFactory(role=User.Role.AGENT)
+    resp = client.post(
+        reverse("user_detail", args=[target.pk]), {"phone_form": "1", "phone": "+15715550199"}
+    )
+    assert resp.status_code == 302
+    target.refresh_from_db()
+    assert target.phone == "+15715550199"

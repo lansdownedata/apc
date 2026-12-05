@@ -342,7 +342,10 @@ vm.runInContext(fs.readFileSync(0, "utf8") + `
   const p = contactPicker({});
   p.$nextTick = (fn) => fn();
   p.selected = { name: "Tess" };
+  // The phone is the picker's own state now (x-model on <phone-input>), not a DOM box.
+  p.phone = fields.phone;
   p.unlink();
+  fields.phone = p.phone;
 `, ctx);
 process.stdout.write(JSON.stringify(fields));
 """

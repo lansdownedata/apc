@@ -84,13 +84,12 @@
               <div class="fv">
                 <label for="sched-phone" class="mb-1 block text-[12.5px] font-medium text-ink">Phone</label>
                 {% comment %}
-                  intlTelInput is auto-initialised by data-phone; app.js reads it back
-                  through phoneValue() so what we post is E.164.
+                  The shared <phone-input> (app.js). scheduleBooking.phone() reads its value,
+                  so what we post is E.164; its rules are copied onto the box inside.
                 {% endcomment %}
-                <div><input id="sched-phone" type="tel" data-phone x-ref="phone" autocomplete="tel"
-                            data-fv required data-pristine-phone
-                            data-pristine-required-message="We call you at this number, so we need one."
-                            class="field"></div>
+                <div><phone-input field-id="sched-phone" x-ref="phone" input-class="field"
+                                  data-fv required data-pristine-phone
+                                  data-pristine-required-message="We call you at this number, so we need one."></phone-input></div>
               </div>
 
               {% comment %}

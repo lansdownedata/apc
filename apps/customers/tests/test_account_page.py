@@ -116,7 +116,7 @@ def test_one_primary_button_and_one_plain(client_as):
 
 def test_a_field_error_is_tied_to_its_input(client_as):
     html = client_as(_account()).post(URL, _details(mobile="12")).content.decode()
-    field = re.search(r'<input id="acc-mobile"[^>]*>', html)[0]
+    field = re.search(r'<phone-input field-id="acc-mobile"[^>]*>', html)[0]
     assert 'aria-invalid="true"' in field and 'aria-describedby="acc-mobile-error"' in field
     assert '<p id="acc-mobile-error"' in html
     clean = client_as(_account()).get(URL).content.decode()
@@ -136,7 +136,7 @@ def test_a_stored_number_that_cannot_be_dialled_does_not_block_a_name_edit(clien
     account = _account(name="Before", phone="555-0100 ext 4")
     client = client_as(account)
     shown = re.search(
-        r'<input id="acc-mobile"[^>]*value="([^"]*)"', client.get(URL).content.decode()
+        r'<phone-input field-id="acc-mobile"[^>]*value="([^"]*)"', client.get(URL).content.decode()
     )[1]
     assert shown == "555-0100 ext 4"
     response = client.post(URL, _details(name="Dana Whitfield", mobile=shown))
@@ -151,6 +151,23 @@ def test_a_good_number_posted_back_untouched_changes_nothing(client_as):
     client_as(account).post(URL, _details(mobile="(571) 555-0100"))
     contact = Contact.objects.get(pk=account.contact_id)
     assert contact.phone == "+15715550100" and contact.phones.count() == before
+
+
+def test_the_widgets_e164_for_the_number_on_file_changes_nothing(client_as):
+    """The <phone-input> posts the number on file back as E.164, not as it was drawn."""
+    account = _account(phone="+15715550100")
+    before = account.contact.phones.count()
+    response = client_as(account).post(URL, _details(mobile="+15715550100"))
+    assert response.status_code == 302
+    contact = Contact.objects.get(pk=account.contact_id)
+    assert contact.phone == "+15715550100" and contact.phones.count() == before
+
+
+def test_the_mobile_is_the_shared_phone_input(client_as):
+    html = client_as(_account(phone="+15715550100")).get(URL).content.decode()
+    tag = re.search(r'<phone-input\b[^>]*name="mobile"[^>]*>', html)[0]
+    assert 'field-id="acc-mobile"' in tag and 'value="(571) 555-0100"' in tag
+    assert '<label for="acc-mobile"' in html
 
 
 def test_replacing_a_number_that_cannot_be_dialled_still_validates_the_new_one(client_as):

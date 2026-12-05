@@ -126,10 +126,10 @@
             </div>
             <div class="fv">
               <label for="wp-phone" class="mb-1.5 block text-[12px] font-medium text-muted">Phone <span class="text-muted/70">(optional)</span></label>
-              <input type="tel" id="wp-phone" name="phone" x-model="contact.phone"
-                     autocomplete="tel" placeholder="(202) 555-0134"
-                     {% if form.phone.errors %}aria-invalid="true" aria-describedby="error-wp-phone"{% endif %}
-                     class="field">
+              <phone-input field-id="wp-phone" name="phone" x-model="contact.phone"
+                           placeholder="(202) 555-0134" data-fv data-pristine-phone
+                           {% if form.phone.errors %}aria-invalid="true" aria-describedby="error-wp-phone"{% endif %}
+                           input-class="field"></phone-input>
               {% include "components/field_error.html" with field_id="wp-phone" errors=form.phone.errors %}
             </div>
           </div>

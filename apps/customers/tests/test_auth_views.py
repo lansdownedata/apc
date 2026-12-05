@@ -304,6 +304,31 @@ def test_the_sign_up_page_matches_the_mockup(client):
         assert label in html
 
 
+def test_the_sign_up_mobile_is_the_shared_phone_input(client):
+    html = client.get(reverse("customers:signup")).content.decode()
+    tag = re.search(r'<phone-input\b[^>]*name="phone"[^>]*>', html).group(0)
+    assert 'field-id="f-phone"' in tag, "the Mobile label still points at the box"
+    assert '<label for="f-phone"' in html
+
+
+def test_a_refused_sign_up_mobile_comes_back_flagged_in_the_widget(client, outbound_on):
+    response = client.post(reverse("customers:signup"), {**SIGNUP, "phone": "12"})
+    html = response.content.decode()
+    tag = re.search(r'<phone-input\b[^>]*name="phone"[^>]*>', html).group(0)
+    assert 'value="12"' in tag
+    assert 'aria-invalid="true"' in tag and 'aria-describedby="f-phone-error"' in tag
+    assert 'input-class="field field-error"' in tag
+    assert '<span id="f-phone-error"' in html
+
+
+def test_sign_up_takes_the_e164_the_widget_posts():
+    from apps.customers.forms import SignupForm
+
+    form = SignupForm({**SIGNUP, "phone": "+17035550188"})
+    assert form.is_valid(), form.errors
+    assert form.cleaned_data["phone"] == "+17035550188"
+
+
 def test_signup_response_is_identical_for_known_and_unknown_email(client, db, outbound_on):
     existing = CustomerAccountFactory()
     url = reverse("customers:signup")

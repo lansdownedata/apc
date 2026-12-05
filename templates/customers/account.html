@@ -33,9 +33,9 @@
       {% endif %}
       <div>
         <label for="acc-mobile" class="mb-1 block text-[12px] font-medium text-muted">Mobile</label>
-        <input id="acc-mobile" type="tel" name="mobile" value="{{ details.mobile.value|default:'' }}" autocomplete="tel" maxlength="{{ details.mobile.field.max_length }}"
-               {% if details.mobile.errors %}aria-invalid="true" aria-describedby="acc-mobile-error"{% endif %}
-               class="field num{% if details.mobile.errors %} field-error{% endif %}">
+        <phone-input field-id="acc-mobile" name="mobile" value="{{ details.mobile.value|default:'' }}"
+                     {% if details.mobile.errors %}aria-invalid="true" aria-describedby="acc-mobile-error"{% endif %}
+                     input-class="field num{% if details.mobile.errors %} field-error{% endif %}"></phone-input>
         {% if details.mobile.errors %}<p id="acc-mobile-error" class="mt-1 text-[12px] text-rose-700">{{ details.mobile.errors|join:" " }}</p>{% endif %}
       </div>
       <div>
