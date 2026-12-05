@@ -11,6 +11,7 @@ from django.utils import dateformat
 from django.utils import timezone as dj_timezone
 from django.utils.timesince import timesince
 
+from apps.core.clock import staff_clock, staff_datetime
 from apps.core.fields import MoneyField
 from apps.core.models import TimeStampedModel
 
@@ -621,6 +622,7 @@ class Reservation(TimeStampedModel):
         a prefetched board/card row costs nothing — never `ordered_stops` here, whose
         `.order_by()` builds a fresh queryset that ignores any prefetch."""
         states: list[str] = []
+        mismatched = 0
         for stop in self.stops.all():
             if not stop.airport_id or not (stop.airline_id or stop.flight_number):
                 continue
@@ -633,7 +635,12 @@ class Reservation(TimeStampedModel):
                 states.append("unverified")
                 continue
             state = stop.flight.pill_state
-            states.append("unverified" if state == "unavailable" else state)
+            # A flight found only the other way round was still not found for this stop: it
+            # rolls up with not-found (same chip, same row tint), but worded as to check.
+            if state == "wrong_direction":
+                mismatched += 1
+            state = {"unavailable": "unverified", "wrong_direction": "not_found"}.get(state, state)
+            states.append(state)
         if not states:
             return None
         n = len(states)
@@ -645,6 +652,10 @@ class Reservation(TimeStampedModel):
         ):
             count = states.count(bad)
             if count:
+                if bad == "not_found" and mismatched:
+                    # Found, just moving the wrong way here (fix wave C, M-4).
+                    label = f"{count} flight{'s' if count > 1 else ''} to check"
+                    return {"state": bad, "label": label, "icon": icon, "chip": chip}
                 many = (
                     f"{count} flights"
                     if count > 1
@@ -804,9 +815,21 @@ class Stop(TimeStampedModel):
         return self.flight_label
 
     @property
+    def route_position(self) -> str:
+        """Where this stop sits on its trip's route: "pickup", "dropoff", or "" for a stop
+        between. It words a mismatched flight's warning (fix wave C, I-2). Read from
+        `reservation.stops.all()`, which every surface drawing a pill prefetches (the trip
+        card, the board selector, the drawer), so there it costs no query."""
+        stops = list(self.reservation.stops.all())
+        for index, stop in enumerate(stops):
+            if stop.pk == self.pk:
+                return stop_position(index, len(stops))
+        return ""
+
+    @property
     def flight_pill(self) -> dict | None:
         """The linked cache row's pill (spec §7.1), or None when unverified."""
-        return self.flight.pill() if self.flight_id else None
+        return self.flight.pill(position=self.route_position) if self.flight_id else None
 
     @property
     def verify_available(self) -> bool:
@@ -841,6 +864,8 @@ class Stop(TimeStampedModel):
             "date": res.pickup_date.isoformat() if res.pickup_date else "",
             "direction": self.flight_direction,
             "time": when.strftime("%H:%M") if when else "",
+            # So a Refresh words a mismatch by this stop's place, as the first draw did.
+            "position": self.route_position,
         }
 
     def __str__(self) -> str:
@@ -853,6 +878,7 @@ _PILL_CHIP = {
     "landed": "chip-ok",
     "delayed": "chip-warn",
     "not_found": "chip-warn",
+    "wrong_direction": "chip-warn",
     "cancelled": "chip-danger",
     "unavailable": "chip-ring",
 }
@@ -860,8 +886,22 @@ _PILL_ICON = {
     "delayed": "ti-clock-exclamation",
     "cancelled": "ti-plane-off",
     "not_found": "ti-help-circle",
+    "wrong_direction": "ti-alert-triangle",
     "unavailable": "ti-plane",
 }
+# Where a stop sits on the route, for the pill's warning (feedback A7). Anything else is a
+# middle stop, which says the direction staff set on it.
+PILL_POSITIONS = ("pickup", "dropoff")
+
+
+def stop_position(index: int, count: int) -> str:
+    """The pill position of the stop at `index` of `count`: the route's ends by place (as
+    `drafts._apply_flight_directions` fixes their direction), "" for a stop between."""
+    if index == 0:
+        return "pickup"
+    return "dropoff" if index == count - 1 else ""
+
+
 DELAY_THRESHOLD_MINUTES = 10  # at or under this a live flight still reads "On time"
 
 
@@ -929,6 +969,14 @@ class Flight(TimeStampedModel):
     All datetimes are UTC and describe the flight's movement *at `airport`* — the arrival
     for `direction=arrival`, the departure otherwise. They are rendered in
     `airport.timezone`, never the viewer's.
+
+    A NOT_FOUND row may carry `raw["opposite_direction"]` = `{"flight_id", "at"}`: the
+    same flight found moving the OTHER way at this airport on this date (feedback A6),
+    written by `record_opposite` after `flights.verify` asked. The row itself stays
+    NOT_FOUND with no times, so links, roll-ups and customer lines still read "not found";
+    only `pill()` turns it into `wrong_direction`. The opposite answer lives in its own row
+    under its own direction, so a stop set the right way round reads it from the cache.
+    A refetch of this row writes `raw` afresh, which drops a stale note.
     """
 
     class Status(models.TextChoices):
@@ -1023,6 +1071,13 @@ class Flight(TimeStampedModel):
     def _fmt(self, dt) -> str:
         return dateformat.format(self.local(dt), "g:i A") if dt else ""
 
+    def _staff_time(self, dt) -> str:
+        """`17:35 EDT`: the staff pill's clock, in the airport's zone."""
+        if not dt:
+            return ""
+        local = self.local(dt)
+        return f"{staff_clock(local)} {local.strftime('%Z')}"
+
     @property
     def time_local(self) -> str:
         return self._fmt(self.best_at)
@@ -1041,6 +1096,41 @@ class Flight(TimeStampedModel):
             return f"{self.other_airport_name} ({self.other_airport_iata})"
         return self.other_airport_iata
 
+    # --- the other direction (feedback A6) ---
+    OPPOSITE_KEY = "opposite_direction"
+
+    @property
+    def opposite_note(self) -> dict | None:
+        """`{"flight_id", "at"}` when this not-found row has been told the flight moves the
+        other way here (`record_opposite`); None otherwise. Read from `raw`, never a query."""
+        note = self.raw.get(self.OPPOSITE_KEY) if isinstance(self.raw, dict) else None
+        if not isinstance(note, dict) or self.status != self.Status.NOT_FOUND:
+            return None
+        return note
+
+    @property
+    def opposite_at(self) -> datetime | None:
+        try:
+            return datetime.fromisoformat((self.opposite_note or {}).get("at") or "")
+        except (TypeError, ValueError):
+            return None
+
+    def record_opposite(self, other: "Flight | None") -> None:
+        """Note on this not-found row whether `other` (the same flight, other direction)
+        was found. Saves only when the note changes; never touches status or times."""
+        raw = dict(self.raw) if isinstance(self.raw, dict) else {}
+        if other is not None and other.status not in (
+            self.Status.NOT_FOUND,
+            self.Status.UNAVAILABLE,
+        ):
+            at = other.best_at.isoformat() if other.best_at else ""
+            raw[self.OPPOSITE_KEY] = {"flight_id": other.pk, "at": at}
+        else:
+            raw.pop(self.OPPOSITE_KEY, None)
+        if raw != self.raw:
+            self.raw = raw
+            self.save(update_fields=["raw", "updated_at"])
+
     # --- the pill ---
     @property
     def pill_state(self) -> str:
@@ -1048,7 +1138,7 @@ class Flight(TimeStampedModel):
         if s in (self.Status.CANCELLED, self.Status.DIVERTED, self.Status.INCIDENT):
             return "cancelled"
         if s == self.Status.NOT_FOUND:
-            return "not_found"
+            return "wrong_direction" if self.opposite_note else "not_found"
         if s == self.Status.UNAVAILABLE:
             return "unavailable"
         if s == self.Status.LANDED or self.actual_at:
@@ -1057,18 +1147,46 @@ class Flight(TimeStampedModel):
             return "verified"  # a schedule snapshot carries no live status
         return "delayed" if self.effective_delay > DELAY_THRESHOLD_MINUTES else "on_time"
 
-    def pill(self) -> dict:
+    def _wrong_direction_copy(self, position: str) -> tuple[str, str]:
+        """Label and warning for a flight found only moving the other way at this airport:
+        `UA 918 · Departs IAD 17:35 EDT`, and why that doesn't fit the stop."""
+        code, iata = self.code, self.airport.iata
+        when = self._staff_time(self.opposite_at)
+        lands = self.direction != FlightDirection.ARRIVAL  # the flight does the opposite
+        label = f"{code} · {'Lands' if lands else 'Departs'} {iata} {when}".strip()
+        movement = f"{code} lands at {iata}" if lands else f"{code} departs from {iata}"
+        if position == "pickup":
+            stop = "This stop is a pickup, which expects an arriving flight."
+        elif position == "dropoff":
+            stop = "This stop is a drop-off, which expects a departing flight."
+        else:
+            stop = f"This stop is set to {FlightDirection(self.direction).label}."
+        return label, f"{movement}{f' at {when}' if when else ''}. {stop}"
+
+    def pill(self, position: str = "", recheck_after: int | None = None) -> dict:
         """Everything a surface needs to draw this flight (spec §7.1) — the template include
-        and the verify endpoint both emit exactly this, so the copy lives here once."""
+        and the verify endpoint both emit exactly this, so the copy lives here once.
+
+        Staff-only, so every time in it reads the 24-hour staff clock (`17:35 EDT`), its
+        `time_local` / `scheduled_local` keys included; the model properties of those names
+        stay the 12-hour values affiliate sheets read. `position` is the
+        stop's place on the route ("pickup", "dropoff", else a middle stop) and only words
+        the `warning`, the line the editor shows under a flight that doesn't fit its stop.
+        `recheck_after` (seconds, from `flights.verify`) means the look the other way is
+        still to come: a not-found pill then says so and carries it for the editor."""
         arriving = self.direction == FlightDirection.ARRIVAL
         state = self.pill_state
         code = self.code
-        t, abbr, sched = self.time_local, self.tz_abbr, self.scheduled_local
+        abbr = self.tz_abbr
         # "" when a found flight has no parseable time (scheduled/estimated/actual all
         # blank — a malformed provider time). Every branch below must drop the trailing
         # " · "/" " it would otherwise leave rather than fall through to a bare double
         # space, e.g. "UA 123 ·  " instead of just "UA 123".
-        time_word = f"{t} {abbr}".strip()
+        time_word = self._staff_time(self.best_at)
+        clock = staff_clock(self.local(self.best_at)) if self.best_at else ""
+        sched_clock = staff_clock(self.local(self.scheduled_at)) if self.scheduled_at else ""
+        compact_abbr = abbr
+        warning = warning_final = ""
         other = self.other_airport_label
         verb = "Arrives" if arriving else "Departs"
         prep = "from" if arriving else "to"
@@ -1084,7 +1202,8 @@ class Flight(TimeStampedModel):
         updated = f"updated {ago} ago"
         parts: list[str]
         if state == "verified":
-            label = f"{code} · {time_word}" if time_word else code
+            move = "Lands" if arriving else "Departs"
+            label = f"{code} · {move} {time_word}" if time_word else code
             checked = dateformat.format(self.local(self.checked_at), "M j")
             parts = [f"{verb} {time_word}".strip(), terminal, side, f"checked {checked}"]
         elif state == "on_time":
@@ -1094,7 +1213,7 @@ class Flight(TimeStampedModel):
             label = f"{code} · +{self.effective_delay}m" + (f" · {time_word}" if time_word else "")
             parts = [
                 f"{verb} {time_word}".strip(),
-                f"scheduled {sched}",
+                f"scheduled {sched_clock}",
                 terminal,
                 gate,
                 side,
@@ -1107,7 +1226,8 @@ class Flight(TimeStampedModel):
         elif state == "cancelled":
             word = "Diverted" if self.status == self.Status.DIVERTED else "Cancelled"
             label = f"{code} · {word}"
-            was = f"was {'arriving' if arriving else 'departing'} {sched} {abbr}" if sched else ""
+            moving = "arriving" if arriving else "departing"
+            was = f"was {moving} {self._staff_time(self.scheduled_at)}" if sched_clock else ""
             parts = [was, side, updated]
         elif state == "not_found":
             label = f"{code} · Not found"
@@ -1117,6 +1237,22 @@ class Flight(TimeStampedModel):
                 f"No {code} {'arriving' if arriving else 'departing'} at {self.airport.iata} "
                 f"on {when}{clause}. Check the number, or the flight may use another airport."
             ]
+            moving = "arriving at" if arriving else "departing from"
+            missing = f"No {code} {moving} {self.airport.iata} on {when}."
+            warning_final = (
+                f"{missing} Check the flight number and the airport: the flight may use "
+                "a different airport."
+            )
+            if recheck_after:
+                other = "a departing" if arriving else "an arriving"
+                warning = f"{missing} Still checking whether it is {other} flight…"
+            else:
+                warning = warning_final
+        elif state == "wrong_direction":
+            label, warning = self._wrong_direction_copy(position)
+            at = self.opposite_at
+            compact_abbr = self.local(at).strftime("%Z") if at else ""
+            parts = [warning]
         else:
             label = f"{code} · Live on the day"
             parts = ["Live data available on the day of travel"]
@@ -1128,14 +1264,22 @@ class Flight(TimeStampedModel):
             "chip": _PILL_CHIP[state],
             "icon": _PILL_ICON.get(state, direction_icon),
             "label": label,
-            "label_compact": label.replace(f" {abbr}", "") if abbr else label,
+            "label_compact": label.replace(f" {compact_abbr}", "") if compact_abbr else label,
             "detail": " · ".join(p for p in parts if p),
+            "warning": warning,
+            # A pending look the other way: when to ask again, and what to say if that
+            # second ask gets no answer at all (the editor swaps to it, fix round 2).
+            **(
+                {"recheck_after": recheck_after, "warning_final": warning_final}
+                if recheck_after and state == "not_found"
+                else {}
+            ),
             "code": code,
             "direction": self.direction,
             "status": self.status,
             "source": self.source,
-            "time_local": t,
-            "scheduled_local": sched,
+            "time_local": clock,
+            "scheduled_local": sched_clock,
             "tz_abbr": abbr,
             "terminal": self.terminal,
             "gate": self.gate,
@@ -1384,10 +1528,10 @@ class TripReviewPhoto(TimeStampedModel):
 
 
 def _local_display(moment: datetime | None) -> str:
-    """`Sep 26, 1:30 AM PDT` — the trip's zone with its abbreviation, always."""
+    """`Sep 26, 01:30 PDT` — the trip's zone with its abbreviation, always (staff)."""
     if moment is None:
         return ""
-    return f"{dateformat.format(moment, 'M j, g:i A')} {moment.tzname()}"
+    return f"{staff_datetime(moment)} {moment.tzname()}"
 
 
 class TripIssueQuerySet(models.QuerySet):

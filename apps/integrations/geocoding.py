@@ -9,6 +9,8 @@ import requests
 from django.conf import settings
 from django.core.cache import cache
 
+from apps.core.us_states import US_STATES
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -66,6 +68,11 @@ AUTOCOMPLETE_URL = "https://api.locationiq.com/v1/autocomplete"
 # newly curated place shows up the same afternoon.
 AUTOCOMPLETE_CACHE_SECONDS = 15 * 60
 
+# A US result's state name → its two-letter code, for results LocationIQ sends without a
+# `state_code` (the District of Columbia among them): "Washington, DC 20009", not the state
+# spelled out (fix wave C, M-5).
+_US_STATE_CODES = {name.casefold(): code for code, name in US_STATES}
+
 # LocationIQ `class` values that are NOT a point of interest — a road, a locality/neighbourhood,
 # or an administrative area. For these, `address.name` is just the street/place name, not a venue.
 _NON_POI_CLASSES = {"highway", "place", "boundary"}
@@ -82,6 +89,8 @@ def _decompose(item: dict) -> dict:
     is_poi = item.get("class") not in _NON_POI_CLASSES
     state_code = (addr.get("state_code") or "").strip()
     country_code = (addr.get("country_code") or "").strip()
+    if not state_code and country_code.lower() == "us":
+        state_code = _US_STATE_CODES.get((addr.get("state") or "").strip().casefold(), "")
     return {
         "landmark_name": name if (name and is_poi) else "",
         "line1": street,

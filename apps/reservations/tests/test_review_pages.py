@@ -418,3 +418,15 @@ def test_the_popup_hands_alpine_real_json_not_a_python_repr(accountant):
     assert "&quot;billed_minutes&quot;: 180" in body
     assert "&quot;difference&quot;: &quot;168.00&quot;" in body
     assert "&#x27;billed_minutes&#x27;" not in body
+
+
+def test_the_review_route_names_a_place_before_its_address(staff):
+    """Fix round 1: the editor stores a picked place's name apart from its street."""
+    _lead, trip = _order()
+    first = trip.stops.order_by("sequence").first()
+    first.name, first.address = "The Hay-Adams", "800 16th Street Northwest, Washington, DC"
+    first.save()
+    body = staff.get(_trip_url("trip_review_trip", trip)).content.decode()
+    route = body[body.index(">Route</dt>") :]
+    route = route[: route.index("</dd>")]
+    assert "The Hay-Adams" in route and "800 16th Street" not in route

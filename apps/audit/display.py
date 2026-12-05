@@ -30,6 +30,7 @@ from django.utils import dateformat, timezone
 from django.utils.text import capfirst
 
 from apps.audit import registry
+from apps.core.clock import staff_clock, staff_datetime
 
 if TYPE_CHECKING:
     from .models import AuditEntry
@@ -128,9 +129,9 @@ class Group:
 
     @property
     def clock(self) -> str:
-        """`3:12 PM EST`: the group's time in its zone, abbreviation always shown."""
+        """`15:12 EST`: the group's time in its zone, abbreviation always shown."""
         local = self.when.astimezone(_zone(self.zone))
-        return f"{dateformat.format(local, 'g:i A')} {local.tzname()}"
+        return f"{staff_clock(local)} {local.tzname()}"
 
 
 def money(value: Any) -> str:
@@ -214,7 +215,7 @@ def _time(raw: str, zone: str, at: datetime | date | None, show_abbr: bool) -> s
     trip's pickup date when the caller knows it, else the entry's time)."""
     tz = _zone(zone)
     local = datetime.combine(_moment(at, tz).date(), time.fromisoformat(raw), tzinfo=tz)
-    return _abbr(dateformat.format(local, "g:i A"), local, show_abbr)
+    return _abbr(staff_clock(local), local, show_abbr)
 
 
 def _datetime(raw: str, zone: str, show_abbr: bool) -> str:
@@ -223,7 +224,7 @@ def _datetime(raw: str, zone: str, show_abbr: bool) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
     local = value.astimezone(_zone(zone))
-    return _abbr(dateformat.format(local, "M j, g:i A"), local, show_abbr)
+    return _abbr(staff_datetime(local), local, show_abbr)
 
 
 def _zone_abbr(raw: str, at: datetime | date | None) -> str:

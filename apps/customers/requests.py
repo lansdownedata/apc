@@ -11,8 +11,8 @@ stays as it is.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from datetime import datetime, timedelta
+from collections.abc import Callable, Iterable
+from datetime import datetime, time, timedelta
 
 from django.db import transaction
 from django.db.models import F, QuerySet
@@ -21,6 +21,7 @@ from django.utils import timezone
 from apps.audit.children import track_children
 from apps.contacts import services as contacts
 from apps.core.choices import Channel
+from apps.core.clock import staff_clock
 from apps.core.phone import to_e164
 from apps.leads.models import Lead
 from apps.notifications.models import Notification
@@ -304,14 +305,15 @@ def can_ask(trip: Reservation, key: str | None = None) -> bool:
     return key in ASKABLE and (at is None or at > timezone.now())
 
 
-def when(trip: Reservation) -> str:
-    """ "Thu, Dec 3 at 9:10 AM EST": the pickup in the trip's own zone, as far as known."""
+def when(trip: Reservation, *, clock: Callable[[time], str] = format_clock) -> str:
+    """ "Thu, Dec 3 at 9:10 AM EST": the pickup in the trip's own zone, as far as known.
+    The customer's page and request text keep AM/PM; the staff tray passes `staff_clock`."""
     day = trip.pickup_date
     if day is None:
         return "Date to be confirmed"
     text = f"{day:%a, %b} {day.day}"
     if trip.pickup_time:
-        text = f"{text} at {format_clock(trip.pickup_time)} {trip.pickup_tz_label}"
+        text = f"{text} at {clock(trip.pickup_time)} {trip.pickup_tz_label}"
     return text
 
 
@@ -400,7 +402,7 @@ def ask(
             trip.lead,
             Notification.Kind.CUSTOMER_REQUEST,
             title=f"{asked} request: {account.contact.name}"[:NOTIFICATION_TITLE_MAX],
-            detail=f"{trip.reference} · {when(trip)}",
+            detail=f"{trip.reference} · {when(trip, clock=staff_clock)}",
         )
         return CustomerRequest.objects.create(
             account=account,

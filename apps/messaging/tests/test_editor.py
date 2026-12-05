@@ -184,23 +184,23 @@ def test_max_timing():
 def test_timing_example_formats():
     assert (
         editor.timing_example("lead_created", 2, "hours", "after", now=NOW)
-        == "Lead came in Mon Nov 9, 9:00 AM EST → sends Mon Nov 9, 11:00 AM EST"
+        == "Lead came in Mon Nov 9, 09:00 EST → sends Mon Nov 9, 11:00 EST"
     )
     assert (
         editor.timing_example("quote_sent", 30, "minutes", "after", now=NOW)
-        == "Quote sent Mon Nov 9, 9:00 AM EST → sends Mon Nov 9, 9:30 AM EST"
+        == "Quote sent Mon Nov 9, 09:00 EST → sends Mon Nov 9, 09:30 EST"
     )
     assert (
         editor.timing_example("pickup_dispatched", 12, "hours", "before", now=NOW)
-        == "Sat Nov 14, 7:30 PM EST pickup → sends Sat Nov 14, 7:30 AM EST"
+        == "Sat Nov 14, 19:30 EST pickup → sends Sat Nov 14, 07:30 EST"
     )
     assert (
         editor.timing_example("pickup", 72, "hours", "before", now=NOW)
-        == "Sat Nov 14, 7:30 PM EST pickup → sends Wed Nov 11, 7:30 PM EST"
+        == "Sat Nov 14, 19:30 EST pickup → sends Wed Nov 11, 19:30 EST"
     )
     assert (
         editor.timing_example("quote_expiry", 24, "hours", "before", now=NOW)
-        == "Quote expires Sat Nov 14, 7:30 PM EST → sends Fri Nov 13, 7:30 PM EST"
+        == "Quote expires Sat Nov 14, 19:30 EST → sends Fri Nov 13, 19:30 EST"
     )
 
 
@@ -214,7 +214,7 @@ def test_timing_example_rejects_bad_input():
 
 
 def test_schedule_helpers_are_public():
-    assert schedule.stamp(schedule.sample_pickup(NOW)) == "Sat Nov 14, 7:30 PM EST"
+    assert schedule.stamp(schedule.sample_pickup(NOW)) == "Sat Nov 14, 19:30 EST"
 
 
 def test_nested_format_spec_field_is_unknown():

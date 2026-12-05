@@ -1,4 +1,5 @@
 {% extends "settings/base.html" %}
+{% load time_filters %}
 {% comment %}
   APC-41 · the QuickBooks Online connection. Owner-admin only. Tokens are never rendered —
   only the company id, who connected it and when, and the last successful call.
@@ -22,8 +23,8 @@
     {% if cred %}
       <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-[13px] mb-5">
         <dt class="text-muted">Status</dt><dd class="font-medium {% if connected %}text-ink{% else %}text-rose-600{% endif %}">{% if connected %}Connected{% else %}Needs reconnecting{% endif %}</dd>
-        <dt class="text-muted">Connected</dt><dd class="text-ink">{{ cred.connected_at|date:"M j, Y g:i A" }}{% if cred.connected_by %} by {{ cred.connected_by.get_full_name|default:cred.connected_by.username }}{% endif %}</dd>
-        <dt class="text-muted">Last successful call</dt><dd class="text-ink">{% if cred.last_success_at %}{{ cred.last_success_at|date:"M j, Y g:i A" }}{% else %}None yet{% endif %}</dd>
+        <dt class="text-muted">Connected</dt><dd class="text-ink">{{ cred.connected_at|staff_datetime:"M j, Y" }}{% if cred.connected_by %} by {{ cred.connected_by.get_full_name|default:cred.connected_by.username }}{% endif %}</dd>
+        <dt class="text-muted">Last successful call</dt><dd class="text-ink">{% if cred.last_success_at %}{{ cred.last_success_at|staff_datetime:"M j, Y" }}{% else %}None yet{% endif %}</dd>
       </dl>
       <div class="flex items-center gap-2.5">
         <form method="post" action="{% url 'quickbooks_connect' %}">{% csrf_token %}

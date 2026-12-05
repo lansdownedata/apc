@@ -122,8 +122,9 @@ def test_editor_template_has_the_passenger_section_strings():
     for text in (
         "Passenger list",
         "Add passenger",
-        "Make lead",
-        "Needs mobile",
+        "Make lead passenger",
+        "Lead passenger: click to unmark",
+        "Add a mobile to make this passenger the lead",
         "The lead passenger gets every passenger message for this trip.",
         "Mark a lead to send to one person only.",
         "(booking contact) gets them.",

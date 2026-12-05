@@ -103,8 +103,8 @@ def test_airline_options_offer_active_carriers_only(client):
     resp = client.get(reverse("lead_detail", args=[LeadFactory().pk]))
     options = list(resp.context["airline_options"])
     united = Airline.objects.get(iata="UA")
-    assert (united.pk, "UA — United Airlines") in options
-    assert all(label != "ZZ — Retired Air" for _, label in options)
+    assert (united.pk, "UA - United Airlines") in options
+    assert all(label != "ZZ - Retired Air" for _, label in options)
 
 
 def test_private_airline_id_context_feeds_the_editors_verify_gate(page):
@@ -126,7 +126,7 @@ def test_editor_renders_the_flight_row_for_airport_stops(page, settings):
     assert "initTomSelects($el)" in html
     assert 'x-text="s.airportCode"' in html
     assert "flightVerifyComingSoon" not in html
-    assert "UA — United Airlines</option>" in html
+    assert "UA - United Airlines</option>" in html
     # the middle-stop direction toggle and the Verify → pill pair
     assert "s.direction = 'arrival'" in html and "s.direction = 'departing'" not in html
     assert "s.direction = 'departure'" in html
@@ -207,9 +207,62 @@ def test_workspace_card_shows_the_verified_pill_with_the_airport_local_time(page
     res = ReservationFactory(lead=lead, pickup_date=date(2026, 10, 15))
     _verified(_with_flight(res))
     html = page(lead)
-    assert "UA 123 · 5:35 PM EDT" in html
+    assert "UA 123 · Lands 17:35 EDT" in html
     assert "chip-ok" in html
-    assert 'title="Arrives 5:35 PM EDT · Terminal C' in html
+    assert 'title="Arrives 17:35 EDT · Terminal C' in html
+
+
+def _wrong_way(stop):
+    """Link `stop` to a not-found arrival whose departure from the same airport exists."""
+    from datetime import datetime
+
+    from apps.reservations.factories import FlightFactory
+    from apps.reservations.models import Flight
+
+    mine = _verified(stop, status=Flight.Status.NOT_FOUND, scheduled_at=None, terminal="")
+    mine.record_opposite(
+        FlightFactory(
+            airline=stop.airline,
+            airport=stop.airport,
+            flight_number=stop.flight_number,
+            flight_date=stop.reservation.pickup_date,
+            direction="departure",
+            scheduled_at=datetime(2026, 10, 15, 21, 35, tzinfo=UTC),
+        )
+    )
+    return mine
+
+
+def test_workspace_card_shows_a_wrong_direction_flight_as_an_amber_pill(page):
+    """Feedback A7: the card draws the new state as an amber chip with its label; the
+    warning sentence stays in the tooltip, with no warning line of its own."""
+    from datetime import date
+
+    lead = LeadFactory()
+    res = ReservationFactory(lead=lead, pickup_date=date(2026, 10, 15))
+    _wrong_way(_with_flight(res))
+    html = page(lead)
+    at = html.index("UA 123 · Departs IAD 17:35 EDT")
+    chip = html[html.rindex("<span", 0, at) : at]
+    assert "chip-warn" in chip and "ti-alert-triangle" in chip
+    warning = "UA 123 departs from IAD at 17:35 EDT."
+    assert f'title="{warning}' in chip
+    assert f">{warning}" not in html, "no warning line on the card"
+
+
+def test_board_pill_shows_a_wrong_direction_flight_compact():
+    from datetime import date
+
+    from django.template.loader import render_to_string
+
+    res = ReservationFactory(pickup_date=date(2026, 10, 15))
+    stop = _with_flight(res)
+    _wrong_way(stop)
+    html = render_to_string(
+        "components/flight_pill.html", {"stop": stop, "compact": 1, "dispatch": 1}
+    )
+    assert "UA 123 · Departs IAD 17:35<" in html
+    assert "chip-warn" in html
 
 
 def test_workspace_card_rollup_chip(page):

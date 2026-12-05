@@ -482,6 +482,11 @@ header, aside, main, .wash-gold {
      the grid. Clear every in-page sticky/card layer; still below the modal (z-50+). */
   z-index: 45;
 }
+/* A list opened on <body> (searchable_select's `dropdown_body`, the trip editor's Service
+   select): above the editor (z-58), below the toasts (z-70). Tom Select sets its width to
+   the control's, so the in-flow `min-width: 100%` (of the page, here) and the 17rem cap
+   both go: the list is exactly as wide as its control. */
+body > .ts-dropdown { z-index: 65; min-width: 0; max-width: none; }
 .ts-dropdown .option {
   padding: .5rem .85rem;
   color: rgb(var(--text));
@@ -572,6 +577,10 @@ header, aside, main, .wash-gold {
 .sa-drop { position: absolute; z-index: 40; left: 0; right: 0; margin-top: 6px;
   background: rgb(var(--surface)); border: 1px solid rgb(var(--border)); border-radius: 12px;
   box-shadow: var(--shadow-lift); overflow: hidden; max-height: 300px; overflow-y: auto; }
+/* The trip editor's stop suggestions open on <body> (x-teleport), out of reach of the step
+   body's overflow: fixed to their input by placeStopList() in app.js, which sets left, width,
+   top or bottom and max-height. Above the editor (z-58), below the toasts (z-70). */
+body > .sa-drop { position: fixed; z-index: 65; right: auto; margin-top: 0; }
 .sa-msg { padding: .7rem .9rem; font-size: 12.5px; color: rgb(var(--muted)); }
 .sa-item { display: block; width: 100%; text-align: left; padding: .55rem .9rem; background: transparent;
   border: 0; cursor: pointer; }

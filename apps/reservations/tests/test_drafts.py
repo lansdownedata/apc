@@ -745,6 +745,40 @@ def test_saving_links_a_stop_to_the_cached_flight(iad, united):
     assert draft_stop["pill"]["state"] == "verified"
 
 
+def test_a_reopened_trip_shows_each_stops_flight_warning_for_its_position(iad, united):
+    """The editor's saved pill carries the same warning the Verify click returned: the
+    stop's place on the route decides the wording (feedback A7)."""
+    from datetime import UTC, datetime
+
+    from apps.reservations.models import Flight
+
+    when = datetime(2026, 7, 4, 21, 35, tzinfo=UTC)  # 17:35 EDT
+    for number, direction in (("123", "arrival"), ("2071", "arrival"), ("449", "departure")):
+        mine = _cached(
+            iad,
+            united,
+            flight_number=number,
+            direction=direction,
+            status=Flight.Status.NOT_FOUND,
+            scheduled_at=None,
+        )
+        other = "departure" if direction == "arrival" else "arrival"
+        mine.record_opposite(
+            _cached(iad, united, flight_number=number, direction=other, scheduled_at=when)
+        )
+    res = save_reservation_from_draft(
+        LeadFactory(), _three_stop_payload(iad, united, middle_direction="arrival")
+    )
+    warnings = [s["pill"]["warning"] for s in reservation_draft(res)["stops"]]
+    assert warnings == [
+        "UA 123 departs from IAD at 17:35 EDT. "
+        "This stop is a pickup, which expects an arriving flight.",
+        "UA 2071 departs from IAD at 17:35 EDT. This stop is set to Arriving.",
+        "UA 449 lands at IAD at 17:35 EDT. "
+        "This stop is a drop-off, which expects a departing flight.",
+    ]
+
+
 def test_the_link_survives_an_unrelated_edit_and_drops_on_a_changed_flight(iad, united):
     cached = _cached(iad, united)
     lead = LeadFactory()

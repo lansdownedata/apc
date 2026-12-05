@@ -14,6 +14,7 @@ from django.utils import timezone
 from apps.accounts import two_factor
 from apps.contacts.models import Contact
 from apps.core.choices import Channel
+from apps.core.clock import staff_clock
 from apps.core.phone import to_e164
 from apps.leads.models import Lead
 from apps.messaging import services as messaging_services
@@ -332,7 +333,8 @@ def _calendly_note(data: dict, *, moved: bool = False) -> str:
     scheduled = data.get("scheduled_event") or {}
     name = (scheduled.get("name") or "Call").strip()
     start = parse_start_time(scheduled.get("start_time") or "")
-    when = f" — {timezone.localtime(start):%a %b %-d, %Y at %-I:%M %p %Z}" if start else ""
+    local = timezone.localtime(start) if start else None
+    when = f" — {local:%a %b %-d, %Y} at {staff_clock(local)} {local:%Z}" if local else ""
     headline = f"Calendly call moved{when}." if moved else f"{name} booked via Calendly{when}."
     lines = [
         headline,

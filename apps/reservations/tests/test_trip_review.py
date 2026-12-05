@@ -195,7 +195,7 @@ def test_times_round_trip_in_the_trip_zone_across_midnight():
     assert review.actual_dropoff_at == datetime(2026, 9, 26, 8, 30, tzinfo=ZoneInfo("UTC"))
     assert review.actual_pickup_local.date() == date(2026, 9, 25)
     assert review.actual_dropoff_local.date() == date(2026, 9, 26)
-    assert review.actual_dropoff_display == "Sep 26, 1:30 AM PDT"
+    assert review.actual_dropoff_display == "Sep 26, 01:30 PDT"
     assert review.actual_minutes == 210
 
 

@@ -16,6 +16,8 @@
     silently lose the insurance standing and the GNet badge the radio list showed.
   * `create_url` — where a typed-in value is POSTed to become a real row. Without it,
     `create` stays Tom Select's client-side-only behaviour, where the value IS the text.
+  * `dropdown_body` — open the list on <body>, for a picker inside a scrolling panel
+    whose overflow would otherwise clip it (the trip editor's Service select).
 {% endcomment %}
 <select name="{{ name }}" id="{{ field_id|default:name }}" data-tom
         {% if aria_label %}aria-label="{{ aria_label }}"{% endif %}
@@ -25,6 +27,7 @@
         {% if create or create_url %}data-create{% endif %}
         {% if create_url %}data-create-url="{{ create_url }}"{% endif %}
         {% if rich_options %}data-rich{% endif %}
+        {% if dropdown_body %}data-dropdown-body{% endif %}
         {% if multiple %}multiple{% endif %}
         class="field">
   {% if empty_label %}<option value="">{{ empty_label }}</option>{% endif %}

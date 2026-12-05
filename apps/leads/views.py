@@ -27,6 +27,7 @@ from apps.billing import selectors as billing_selectors
 from apps.contacts import services as contact_services
 from apps.contacts.models import Contact
 from apps.core.choices import Channel
+from apps.core.clock import staff_clock
 from apps.core.phone import to_e164
 from apps.dispatch import farm_in_drawer
 from apps.dispatch import selectors as dispatch_selectors
@@ -251,7 +252,7 @@ def lead_detail(request, pk):
         "lead": lead,
         "farm_in_summary": task_schedule.farm_in_summary() if lead.is_farm_in else "",
         "wedding_state": wedding_state,
-        "wedding_answers": wedding_answers(wedding_state),
+        "wedding_answers": wedding_answers(wedding_state, clock=staff_clock),
         "wedding_venue_cap": venue_cap_line(wedding_state),
         "is_wedding": wedding_state is not None
         or any(reservation_services.is_wedding_trip(r) for r in reservations),

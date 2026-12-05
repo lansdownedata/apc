@@ -66,3 +66,75 @@ def test_hold_time_setting_uses_the_flatpickr_time_picker():
     html = str(TaskConfigForm()["hold_place_time"])
     assert "data-flatpickr-time" in html
     assert 'type="time"' not in html
+
+
+# --- the 24-hour staff clock (owner feedback, 2026-12-04) -----------------------------
+
+_FP_HARNESS = """
+const vm = require("vm");
+const fs = require("fs");
+const made = [];
+const input = () => ({ _flatpickr: null, hasAttribute: () => false });
+const ctx = {
+  Date,
+  window: { flatpickr: (el, opts) => made.push(opts) },
+  document: {
+    documentElement: { dataset: SHELL },
+    addEventListener: () => {},
+    querySelectorAll: (sel) => (sel.includes("time") ? [input()] : []),
+  },
+};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(0, "utf8"), ctx);
+ctx.initFlatpickr();
+const o = made[0];
+process.stdout.write(JSON.stringify({ time_24hr: o.time_24hr, altFormat: o.altFormat,
+  dateFormat: o.dateFormat }));
+"""
+
+
+def _time_picker(shell: str) -> dict:
+    """The options a `data-flatpickr-time` input is built with, under a page whose <html>
+    carries `shell` as its dataset."""
+    import json
+    import shutil
+    import subprocess
+
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    start = APP_JS.index("let fpClosedAt = 0;")
+    body = APP_JS[start : APP_JS.index("window.initFlatpickr = initFlatpickr;", start)]
+    result = subprocess.run(
+        ["node", "-e", _FP_HARNESS.replace("SHELL", shell)],
+        input=body + "\nthis.initFlatpickr = initFlatpickr;",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_a_staff_time_picker_is_24_hour():
+    assert _time_picker('{ clock: "24" }') == {
+        "time_24hr": True,
+        "altFormat": "H:i",
+        "dateFormat": "H:i",
+    }
+
+
+def test_a_public_time_picker_stays_12_hour():
+    assert _time_picker("{}") == {"time_24hr": False, "altFormat": "h:i K", "dateFormat": "H:i"}
+
+
+@pytest.mark.django_db
+def test_only_the_staff_shell_sets_the_24_hour_clock(client, two_factor_off):
+    from apps.accounts.factories import UserFactory
+
+    def html_tag(url: str) -> str:
+        body = client.get(url).content.decode()
+        return re.search(r"<html[^>]*>", body).group(0)
+
+    assert 'data-clock="24"' not in html_tag("/")
+    client.force_login(UserFactory())
+    assert 'data-clock="24"' in html_tag("/portal/")

@@ -177,3 +177,12 @@ def test_held_rows_do_not_scale_queries_either(django_assert_num_queries):
 
     assert [r["customer"] for r in rows] == ["Avery AP"]
     assert len(rows[0]["trips"]) == 4
+
+
+def test_the_report_route_names_a_place_before_its_address():
+    res = _trip()
+    first = res.stops.order_by("sequence").first()
+    first.name, first.address = "The Hay-Adams", "800 16th Street Northwest, Washington, DC"
+    first.save()
+    route = reports.unconfirmed_trip_rows()[0]["trips"][0]["route"]
+    assert route.startswith("The Hay-Adams → ")

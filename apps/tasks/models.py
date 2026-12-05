@@ -8,11 +8,13 @@ from django.db.models import OuterRef, Subquery
 from django.utils import dateformat, timezone
 
 from apps.accounts.models import Department
+from apps.core.clock import STAFF_CLOCK
 from apps.core.models import TimeStampedModel
 
 
-def format_local(moment: datetime | None, fmt: str = "M j, g:i A") -> str:
-    """An already-localised aware datetime as `Sep 4, 7:30 AM EDT`."""
+def format_local(moment: datetime | None, fmt: str = f"M j, {STAFF_CLOCK}") -> str:
+    """An already-localised aware datetime as `Sep 4, 07:30 EDT` (staff screens and staff
+    mail, so the 24-hour clock)."""
     if moment is None:
         return ""
     return f"{dateformat.format(moment, fmt)} {moment.tzname()}"
@@ -284,7 +286,7 @@ class Task(TimeStampedModel):
 
     @property
     def due_display(self) -> str:
-        """`Sep 4, 7:30 AM EDT` in the task's trip zone, abbreviation always shown. Use
+        """`Sep 4, 07:30 EDT` in the task's trip zone, abbreviation always shown. Use
         this, never `due_at|date` — the date filter renders in TIME_ZONE, not the trip's."""
         return format_local(self.due_local)
 

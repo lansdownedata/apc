@@ -286,14 +286,14 @@ def test_row_cells_detail_tags_and_link():
     [row] = reports.balance_rows(N60, NOW)
     assert row.cells == {
         "order": f"{lead.quote_no} · Hartwell Group",
-        "pickup": "Dec 9, 7:30 AM EST",
+        "pickup": "Dec 9, 07:30 EST",
         "owed": "$1,200.00 of $2,400.00",
         "status": "Declined",
         "contact": "Erin Hartwell",
         "email": "erin@hartwellgroup.example",
         "phone": "(703) 555-0131",
         "card": "Visa ••4417",
-        "tried_at": "Nov 9, 6:00 AM EST",
+        "tried_at": "Nov 9, 06:00 EST",
         "reason": "Your card was declined.",
         "due_date": "Nov 9, 2026",
         "order_total": "$2,400.00",
@@ -312,7 +312,7 @@ def test_pickup_reads_in_the_trips_own_zone():
     lead = _order(date(2026, 12, 9), clock=time(21, 0))
     lead.reservations.update(pickup_timezone="America/Los_Angeles")
     [row] = reports.balance_rows(N60, NOW)
-    assert row.cells["pickup"] == "Dec 9, 9:00 PM PST"
+    assert row.cells["pickup"] == "Dec 9, 21:00 PST"
 
 
 def test_a_scheduled_row_is_ok_and_has_no_failure_detail():

@@ -9,7 +9,7 @@
     opt_id_prefix — when set, gives each row a stable id so the input's
                     aria-activedescendant can point at it (optional)
 
-  Airports get a plane icon and show "DCA — Name" over "City, ST"; everything else
+  Airports get a plane icon and show "DCA - Name" over "City, ST"; everything else
   keeps the original LocationIQ two-line format.
 {% endcomment %}
 {% firstof idx "i" as idx_var %}
@@ -23,7 +23,7 @@
   <span class="sa-item-main">
     <i class="ti ti-plane sa-item-air" x-show="r.is_airport"></i>
     <span x-text="r.is_airport
-                    ? ((r.airport_code ? r.airport_code + ' — ' : '') + r.landmark_name)
+                    ? ((r.airport_code ? r.airport_code + ' - ' : '') + r.landmark_name)
                     : (r.landmark_name || r.line1 || r.display_name)"></span>
   </span>
   <span class="sa-item-sub"

@@ -21,8 +21,8 @@ def test_migration_seeds_the_major_carriers():
 
 def test_label_is_code_dash_name():
     airline = Airline(iata="UA", name="United Airlines")
-    assert airline.label == "UA — United Airlines"
-    assert str(airline) == "UA — United Airlines"
+    assert airline.label == "UA - United Airlines"
+    assert str(airline) == "UA - United Airlines"
 
 
 def test_airlines_list_alphabetically_by_name():

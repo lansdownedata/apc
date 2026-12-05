@@ -371,7 +371,7 @@ def test_cells_split_into_primary_and_muted_lines(client, admin, fake):
 def test_as_of_is_in_the_business_zone(client, admin):
     resp = client.get(_url("unpaid-balances"))
     as_of = resp.context["as_of"]
-    assert re.fullmatch(r"\d{1,2}:\d{2} (AM|PM) [A-Z]{3,4}", as_of)
+    assert re.fullmatch(r"\d{2}:\d{2} [A-Z]{3,4}", as_of)
     assert as_of.endswith(timezone.localtime().tzname())
     assert f"As of {as_of}" in resp.content.decode()
 
