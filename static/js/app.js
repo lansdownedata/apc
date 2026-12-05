@@ -2117,6 +2117,7 @@ function adminCardPay(opts) {
         this.card = apcPay.cardFields({
           stripe: this.stripe,
           root: this.$refs.cardFields,
+          staff: true,
           appearanceMode: Alpine.store("theme").mode,
           onError: (message) => {
             this.error = message;
@@ -2305,6 +2306,7 @@ function cardVault(opts) {
           this.card = apcPay.cardFields({
             stripe: this.stripe,
             root: this.$refs.fields,
+            staff: true,
             appearanceMode: Alpine.store("theme").mode,
             onError: (message) => {
               this.error = message;

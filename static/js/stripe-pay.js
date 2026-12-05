@@ -86,7 +86,8 @@
      Payment Element's own address block makes it mandatory for US cards.
 
      `root` is any element containing [data-card-number], [data-card-expiry],
-     [data-card-cvc], [data-card-name] and optionally [data-card-zip].
+     [data-card-cvc], [data-card-name] and optionally [data-card-zip]. `staff: true` (the
+     portal's Take payment and Add card) hides Link's Autofill button.
   */
   function cardFields(opts) {
     var stripe = opts.stripe;
@@ -96,7 +97,8 @@
     var style = cardStyle(opts.appearanceMode || "light");
     var elements = stripe.elements();
     var parts = {
-      cardNumber: elements.create("cardNumber", { style: style, showIcon: true }),
+      // Staff key in the customer's card: Link's "Autofill" would offer the agent's own wallet.
+      cardNumber: elements.create("cardNumber", { style: style, showIcon: true, disableLink: !!opts.staff }),
       cardExpiry: elements.create("cardExpiry", { style: style }),
       cardCvc: elements.create("cardCvc", { style: style }),
     };

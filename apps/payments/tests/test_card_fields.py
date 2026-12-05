@@ -131,3 +131,12 @@ def test_a_missing_cardholder_name_is_refused_before_stripe_is_called():
 def test_a_blank_zip_is_simply_left_off_the_billing_details():
     """Passing an empty postal_code makes Stripe's own check fail; omit it instead."""
     assert "postal_code" in STRIPE_JS
+
+
+def test_staff_card_forms_hide_the_link_autofill_button():
+    """Staff key in the customer's card, so Stripe Link's "Autofill" (the agent's own Link
+    wallet) has no place there (owner feedback 2026-12-05). The customer pay page keeps it."""
+    assert "disableLink: !!opts.staff" in STRIPE_JS
+    assert APP_JS.count("apcPay.cardFields({") == APP_JS.count("staff: true,") == 2
+    pay_call = STRIPE_JS[STRIPE_JS.index("var card = cardFields({") :][:300]
+    assert "staff" not in pay_call
