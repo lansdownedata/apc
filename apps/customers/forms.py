@@ -19,6 +19,7 @@ from django.utils import timezone
 from apps.accounts.forms import FIELD_CLASS
 from apps.addresses.models import Airport
 from apps.contacts.models import Contact
+from apps.core.phone import to_e164
 from apps.leads.models import ServiceType, VehicleType
 from apps.public.forms import ADDRESS_MAXLEN, MAX_STOPS, BookingRequestForm
 from apps.public.services import WEDDING_SERVICE_NAME
@@ -71,10 +72,12 @@ def _digits(value: str) -> str:
 
 class DetailsForm(forms.Form):
     """The Account page's name and mobile. `on_file` is the mobile the page was drawn
-    with. A mobile posted back as it was drawn (the same digits) is not an edit: it cleans
-    to blank, which leaves the number on file (`services.update_details`), so a stored
-    number that can't be dialled never blocks a change of name. A blank mobile does the
-    same; only a number the customer changed is validated."""
+    with. A mobile posted back as it was drawn (the same digits, or the same number once
+    both are read as E.164, which is how the phone widget posts it) is not an edit: it
+    cleans to blank, which leaves the number on file (`services.update_details`), so a
+    stored number that can't be dialled, or one stored before E.164, is never rewritten
+    by a change of name. A blank mobile does the same; only a number the customer changed
+    is validated."""
 
     name = NameField()
     mobile = forms.CharField(max_length=MOBILE_MAX, required=False)
@@ -86,6 +89,9 @@ class DetailsForm(forms.Form):
     def clean_mobile(self) -> str:
         mobile = self.cleaned_data.get("mobile", "").strip()
         if _digits(mobile) == _digits(self.on_file):
+            return ""
+        posted = to_e164(mobile)
+        if posted and posted == to_e164(self.on_file):
             return ""
         try:
             return clean_mobile(mobile)

@@ -157,10 +157,9 @@
         <div class="flex items-center gap-x-3 gap-y-2 flex-wrap text-[12.5px] text-muted mt-2">
           <span class="flex items-center gap-1 shrink-0">
             <i class="ti ti-phone text-[14px]"></i>
-            <input type="tel" data-phone value="{{ lead.contact.phone }}"
-                   @blur="onPhoneBlur($event)"
-                   class="inline-edit px-2 py-1 w-64 text-[12.5px] text-ink"
-                   placeholder="Phone">
+            <phone-input x-model="header.phone" @change="onPhoneChange($event)"
+                         value="{{ lead.contact.phone }}" placeholder="Phone" aria-label="Phone"
+                         input-class="inline-edit px-2 py-1 w-64 text-[12.5px] text-ink"></phone-input>
           </span>
           <span class="flex items-center gap-1.5 shrink-0 ts-compact ts-inline"
                 @change="header.channel = $event.target.value; saveHeader()">

@@ -385,3 +385,28 @@ def test_the_people_card_lists_roles_on_the_workspace_and_order_page(staff):
         body = staff.get(url).content.decode()
         assert "People" in body, url
         assert "Avery Planner" in body and "Lead planner" in body, url
+
+
+def test_the_wedding_details_cell_is_the_shared_phone_input(client):
+    import re
+
+    lead, trip = _wedding()
+    contact_roles.set_day_of_contact(lead, name="", phone="+12025550143")
+    html = client.get(
+        reverse("wedding_details", args=[ack.make_wedding_details_token(trip)])
+    ).content.decode()
+    tag = re.search(r'<phone-input\b[^>]*name="contact_phone"[^>]*>', html).group(0)
+    assert 'value="+12025550143"' in tag and "required" in tag
+    assert "server-validates" in tag, "the page has no toasts: the server decides"
+    assert "intlTelInputWithUtils.min.js" in html and "js/app.js" in html
+    assert '<input type="text" name="contact_phone"' not in html
+
+
+def test_the_wedding_details_page_takes_the_e164_the_widget_posts(client):
+    lead, trip = _wedding()
+    url = reverse("wedding_details", args=[ack.make_wedding_details_token(trip)])
+    client.post(
+        url,
+        {"wedding_name": "Kim & Lee", "contact_name": "Jordan", "contact_phone": "+12025550143"},
+    )
+    assert contact_roles.day_of_contact(lead) == ("Jordan", "+12025550143")

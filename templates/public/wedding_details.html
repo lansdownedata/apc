@@ -1,6 +1,17 @@
 {% extends "public/_trip_shell.html" %}
+{% load static %}
 {# APC-18 · wedding day-of details form. CLIENT COPY PENDING (APC-27). #}
 {% block title %}Wedding day-of details · All Pro Charter{% endblock %}
+{% block head_extra %}
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/intl-tel-input@29.1.2/dist/css/intlTelInput.css">
+<style>
+  phone-input{display:block;margin-top:4px}
+  phone-input .iti{width:100%}
+  phone-input input[type=tel]{margin-top:0}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/intl-tel-input@29.1.2/dist/js/intlTelInputWithUtils.min.js"></script>
+<script src="{% static 'js/app.js' %}?v={{ asset_version }}"></script>
+{% endblock %}
 {% block body %}
   {% if cancelled %}
     <h1>Wedding transportation</h1>
@@ -26,10 +37,10 @@
         <span>Day-of point of contact — name</span>
         <input type="text" name="contact_name" value="{{ contact_name }}" required>
       </label>
-      <label class="fld">
-        <span>Day-of point of contact — cell</span>
-        <input type="text" name="contact_phone" value="{{ contact_phone }}" required>
-      </label>
+      <div class="fld">
+        <label for="wd-contact-phone"><span>Day-of point of contact — cell</span></label>
+        <phone-input name="contact_phone" field-id="wd-contact-phone" value="{{ contact_phone }}" required server-validates></phone-input>
+      </div>
       <button type="submit">Send details</button>
     </form>
   {% endif %}

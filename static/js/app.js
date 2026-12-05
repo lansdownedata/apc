@@ -1326,7 +1326,7 @@ function leadPeople(addUrl) {
             <label class="block"><span class="block text-[11px] font-medium text-muted mb-1">Person</span>
               <select id="people-contact" data-tom data-create data-placeholder="Search or type a name" class="field"><option value=""></option>${people}</select></label>
             <label class="block"><span class="block text-[11px] font-medium text-muted mb-1">Phone (new people only)</span>
-              <input id="people-phone" type="tel" class="field w-full" placeholder="(202) 555-0143"></label>
+              <phone-input id="people-phone" placeholder="(202) 555-0143"></phone-input></label>
           </div>`,
         confirmText: "Add",
         variant: "gold",
@@ -2799,11 +2799,15 @@ function quoteWorkspace(opts = {}) {
     // the save payload.
     _saved: null,
 
-    // The header phone is an intl-tel-input, not x-model: post its E.164 value, or flag it.
-    onPhoneBlur(e) {
+    // The header phone is a <phone-input> on x-model="header.phone": leaving it with a new
+    // number saves it, unless it can't be dialled. Then it is flagged and kept out of every
+    // save until fixed, so it never takes another field's edit down with it.
+    phoneInvalid: false,
+    onPhoneChange(e) {
       const el = e.target;
-      if (!phoneIsValid(el)) {
-        el.classList.add("field-error");
+      this.phoneInvalid = !el.isValid();
+      el.input.classList.toggle("field-error", this.phoneInvalid);
+      if (this.phoneInvalid) {
         Alpine.store("toast").push({
           type: "danger",
           title: "Invalid phone number",
@@ -2811,20 +2815,21 @@ function quoteWorkspace(opts = {}) {
         });
         return;
       }
-      el.classList.remove("field-error");
-      this.header.phone = phoneValue(el);
-      this.saveHeader();
+      this.saveHeader().then((ok) => ok || el.uncommit());
     },
 
     saveHeader() {
       const changed = {};
       for (const [key, value] of Object.entries(this.header)) {
+        if (key === "phone" && this.phoneInvalid) continue;
         if (!this._saved || this._saved[key] !== value) changed[key] = value;
       }
-      if (Object.keys(changed).length === 0) return;
+      // Resolves to whether the save was taken (true when there was nothing to save), so
+      // a <phone-input> whose change ran it can be uncommitted and retried on leaving.
+      if (Object.keys(changed).length === 0) return Promise.resolve(true);
 
       const body = new URLSearchParams(changed);
-      fetch(this.updateUrl, {
+      return fetch(this.updateUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -2833,9 +2838,10 @@ function quoteWorkspace(opts = {}) {
         body,
       }).then((r) => {
         if (r.ok) {
-          this._saved = { ...this.header };
+          // What was posted, not the whole header: a flagged phone was left out.
+          this._saved = { ...this._saved, ...changed };
           Alpine.store("toast").push({ type: "success", title: "Saved" });
-          return;
+          return true;
         }
         r.json()
           .then((d) =>
@@ -2848,9 +2854,11 @@ function quoteWorkspace(opts = {}) {
           .catch(() =>
             Alpine.store("toast").push({ type: "danger", title: "Could not save" }),
           );
-      }).catch(() =>
-        Alpine.store("toast").push({ type: "danger", title: "Network error — could not save" }),
-      );
+        return false;
+      }).catch(() => {
+        Alpine.store("toast").push({ type: "danger", title: "Network error — could not save" });
+        return false;
+      });
     },
 
     // Channel picker — never window.confirm. Options reflect whichever contact fields are
@@ -4101,23 +4109,6 @@ function contactProfile(opts = {}) {
       this._saved = { ...this.header };
     },
 
-    onPhoneBlur(e) {
-      const el = e.target;
-      if (!phoneIsValid(el)) {
-        el.classList.add("field-error");
-        Alpine.store("toast").push({
-          type: "danger",
-          title: "Invalid phone number",
-          message: "Check the number for the country you selected.",
-        });
-        return;
-      }
-      el.classList.remove("field-error");
-      this.header.phone = phoneValue(el);
-      this.display.phone = el.value;
-      this.saveHeader();
-    },
-
     saveHeader() {
       const changed = {};
       for (const [key, value] of Object.entries(this.header)) {
@@ -4179,13 +4170,9 @@ function contactPhones(opts = {}) {
     urlFor(id, action) {
       return this.rowUrl.replace(/\/0\/update\/$/, `/${id}/${action}/`);
     },
-    numberEl() { return document.getElementById("cp-number"); },
-    setNumber(value) {
-      const el = this.numberEl();
-      if (el.iti) el.iti.setNumber(value || "");
-      else el.value = value || "";
-      this.form.number = el.value;
-    },
+    // The number box is a <phone-input> on x-model="form.number": it holds the E.164
+    // number, and its flag and formatting follow whatever openForm() puts there.
+    phoneEl() { return this.$refs.numberBox.querySelector("phone-input"); },
     setLabel(value) {
       const el = document.getElementById("cp-label");
       if (el && el.tomselect) el.tomselect.setValue(value, true);
@@ -4195,9 +4182,8 @@ function contactPhones(opts = {}) {
       this.form = { texting: false, ...values };
       this.editingId = id;
       this.setLabel(values.label);
-      this.setNumber(values.number);
       this.formOpen = true;
-      this.$nextTick(() => this.numberEl().focus());
+      this.$nextTick(() => this.phoneEl().input.focus());
     },
     startAdd() { this.openForm({ number: "", label: "mobile" }, null); },
     startEdit(p) { this.openForm({ number: p.number, label: p.label }, p.id); },
@@ -4228,14 +4214,13 @@ function contactPhones(opts = {}) {
     },
     submit() {
       if (this.busy || !this.form.number.trim()) return;
-      const el = this.numberEl();
-      if (!phoneIsValid(el)) {
+      if (!this.phoneEl().isValid()) {
         Alpine.store("toast").push({ type: "danger", title: "Invalid phone number",
           message: "Check the number — US numbers are 10 digits." });
         return;
       }
       // E.164 from the widget; the server normalizes it again either way.
-      const data = { number: phoneValue(el), label: this.form.label };
+      const data = { number: this.form.number, label: this.form.label };
       const url = this.editingId ? this.urlFor(this.editingId, "update") : this.addUrl;
       if (!this.editingId) data.texting = this.form.texting ? "true" : "false";
       this.post(url, data).then((ok) => ok && this.closeForm());
@@ -4245,7 +4230,7 @@ function contactPhones(opts = {}) {
       const id = this.editingId;
       Alpine.store("modal").confirm({
         title: "Remove this number?",
-        message: `${this.form.number} comes off this contact.`,
+        message: `${this.phoneEl().input.value} comes off this contact.`,
         variant: "danger",
         confirmText: "Remove",
         onConfirm: () => this.post(this.urlFor(id, "delete")).then((ok) => ok && this.closeForm()),
@@ -4850,66 +4835,275 @@ function initAutogrow(root = document) {
 window.initAutogrow = initAutogrow;
 window.initTomSelects = initTomSelects;
 
-/* ------------------------------------------------ intl-tel-input auto-init */
-/* The WithUtils CDN bundle includes libphonenumber, so getNumber()/isValidNumber()
-   work synchronously — no loadUtils, no dynamic import. */
-function initPhoneInputs(root = document) {
-  if (typeof window.intlTelInput === "undefined") return;
-  root.querySelectorAll("input[data-phone]").forEach((el) => {
-    if (el.iti) return; // already enhanced
-    el.iti = window.intlTelInput(el, {
-      initialCountry: "us", // always US — never geo-locate
-      strictMode: true,
-      fixDropdownWidth: false, // size the country list to its content, not the narrow input
-      // Auto-fill a real, country-appropriate example number as the placeholder
-      // (e.g. "(201) 555-0123") instead of a bare "###" mask, when the input has none.
-      autoPlaceholder: "polite",
-    });
-  });
-}
+/* -------------------------------------------- <phone-input> (feedback wave D, 2026-12-04)
+ * Every phone field in the app: `<phone-input name="phone" value="…">` in a plain form,
+ * `<phone-input x-model="p.mobile">` in an Alpine component, the same widget either way.
+ * Light DOM, so the `.iti` theme in app.css and Tailwind apply as usual. Inside it renders:
+ *   - the `<input type="tel">` intl-tel-input enhances. `field-id` becomes its id (a
+ *     `<label for>` keeps working), `input-class` its classes (default `field w-full`);
+ *     placeholder, required, disabled, aria-label / -invalid / -describedby and the public
+ *     forms' `data-fv` / `data-pristine-*` rules are copied onto it;
+ *   - with a `name`, a hidden input holding what posts: the E.164 number, or the text as
+ *     typed when it cannot be read, so the server's own check still sees it.
+ * `value` reads that same E.164-or-text; set, it loads a number through setNumber() so the
+ * flag and formatting follow, and like a native input a program setting it fires nothing.
+ * The user changing the number or the country fires ONE bubbling `input` from the element;
+ * focus leaving the field (its flag and country list included) with a new number fires one
+ * `change`. Both are CustomEvents whose `detail` is the value, which is what Alpine 3.14's
+ * x-model reads (it writes back through `value`). The inner input's own input/change carry
+ * the formatted national text, so they are stopped here.
+ *
+ * intl-tel-input 29 renamed `fixDropdownWidth` to `matchDropdownWidth` and
+ * `autoPlaceholder: "polite"` to `placeholderNumberPolicy: "POLITE"`; the old names were
+ * dropped with an "Unknown option" warning. The country list opens on <body>
+ * (`dropdownParent`), out of reach of a modal's scroll container, at z-65 (app.css); while
+ * it is open it is the top Escape layer (markEscapeLayer, above), so Escape shuts only it.
+ * The WithUtils bundle carries libphonenumber, so getNumber()/isValidNumber() are
+ * synchronous. Without the library (CDN down) the box is a plain tel input that still
+ * mirrors its text into the hidden field and the events.
+ */
+const PHONE_ITI_OPTIONS = {
+  initialCountry: "us", // always US: no initialCountryLookup, never geo-locate
+  strictMode: true,
+  matchDropdownWidth: false, // size the country list to its content, not the narrow input
+  // A real, country-appropriate example number as the placeholder when the field has none.
+  placeholderNumberPolicy: "POLITE",
+};
+const PHONE_FORWARDED = ["placeholder", "required", "disabled", "aria-label", "aria-invalid", "aria-describedby"];
+const PHONE_LIST_LAYER = 65; // the body-parented Tom Select dropdown and address list's z
 
-/** E.164 for a phone input, or the raw value if the widget never initialized. */
-function phoneValue(el) {
-  const raw = el.value.trim();
-  if (!raw) return "";
-  return el.iti ? el.iti.getNumber() || raw : raw;
-}
+class PhoneInput extends HTMLElement {
+  static get observedAttributes() { return ["disabled"]; }
 
-/** False only when the widget is present AND says the non-empty number is invalid. */
-function phoneIsValid(el) {
-  if (!el.value.trim() || !el.iti) return true;
-  return el.iti.isValidNumber() !== false;
-}
+  connectedCallback() {
+    // A `value` set before this class was defined is an own property hiding the accessor.
+    if (Object.prototype.hasOwnProperty.call(this, "value")) {
+      const early = this.value;
+      delete this.value;
+      this._pending = early == null ? "" : String(early);
+    }
+    if (!this._input) this._render();
+    if (!this._live) this._enhance();
+  }
 
-// Plain (non-Alpine) forms — the New-lead modal posts normally. Rewrite the field
-// to E.164 on submit, or block if it cannot be dialled.
+  // Moving the element is a disconnect then a connect in one task: only a removal tears down.
+  disconnectedCallback() {
+    queueMicrotask(() => { if (!this.isConnected) this._teardown(); });
+  }
+
+  attributeChangedCallback(name, _old, value) {
+    if (name !== "disabled" || !this._input) return;
+    this._input.toggleAttribute("disabled", value !== null);
+    if (this._iti) this._iti.setDisabled(value !== null);
+  }
+
+  /** The box the user types in, for a caller marking it (`field-error`) or focusing it. */
+  get input() { return this._input || null; }
+
+  get value() {
+    if (!this._live) return this._pending ?? (this._input ? this._read() : this.getAttribute("value") || "");
+    return this._read();
+  }
+
+  set value(v) {
+    const next = v == null ? "" : String(v);
+    if (!this._live) { this._pending = next; return; }
+    if (next === this._read()) return;
+    this._load(next);
+  }
+
+  /** True when empty, or when libphonenumber reads a valid number (or isn't there to ask). */
+  isValid() {
+    if (!this._input || !this._input.value.trim() || !this._iti) return true;
+    return this._iti.isValidNumber() !== false;
+  }
+
+  /** The E.164 number when it is a valid one, else "". */
+  e164() {
+    return this._iti && this._input.value.trim() && this.isValid() ? this._iti.getNumber() : "";
+  }
+
+  /** Has the user changed the number since it was drawn, or last set by a program? */
+  get edited() { return !!this._live && this._read() !== this._drawn; }
+
+  /* E.164 when libphonenumber reads a valid number. Otherwise the text itself: getNumber()
+     still answers for a number it can't read ("555-0100 ext 4" → "+15550100"), and posting
+     that guess would change a stored number nobody touched. Until the user edits the box,
+     that text is the value as it was given, not the library's reformatting of it. */
+  _read() {
+    const raw = this._input.value.trim();
+    if (!raw) return "";
+    if (!this._iti) return raw;
+    const valid = this._iti.isValidNumber();
+    if (valid === null) return this._iti.getNumber() || raw;
+    if (valid) return this._iti.getNumber();
+    return raw === this._drawnText && this._given ? this._given : raw;
+  }
+
+  _render() {
+    const input = document.createElement("input");
+    input.setAttribute("type", "tel");
+    input.setAttribute("autocomplete", "tel");
+    input.setAttribute("class", this.getAttribute("input-class") || "field w-full");
+    if (this.hasAttribute("field-id")) input.setAttribute("id", this.getAttribute("field-id"));
+    for (const { name, value } of Array.from(this.attributes)) {
+      if (PHONE_FORWARDED.includes(name) || name === "data-fv" || name.startsWith("data-pristine-")) {
+        input.setAttribute(name, value);
+      }
+    }
+    input.value = this.getAttribute("value") || "";
+    this._given = input.value.trim();
+    this.appendChild(input);
+    this._input = input;
+    if (this.hasAttribute("name")) {
+      this._hidden = document.createElement("input");
+      this._hidden.setAttribute("type", "hidden");
+      this._hidden.setAttribute("name", this.getAttribute("name"));
+      this.appendChild(this._hidden);
+    }
+  }
+
+  _enhance() {
+    const input = this._input;
+    this._live = new AbortController();
+    const signal = this._live.signal;
+    if (typeof window.intlTelInput === "function") {
+      this._iti = window.intlTelInput(input, { ...PHONE_ITI_OPTIONS, dropdownParent: document.body });
+    }
+    // Bound after the library's own listeners, so its formatting and country switch have run.
+    input.addEventListener("input", (e) => {
+      e.stopPropagation();
+      if (!this._quiet) this._changed();
+    }, { signal });
+    input.addEventListener("change", (e) => e.stopPropagation(), { signal });
+    this.addEventListener("focusout", (e) => this._leave(e), { signal });
+    input.addEventListener("open:countryselector", () => this._listOpen(true), { signal });
+    input.addEventListener("close:countryselector", () => this._listClosed(), { signal });
+    const pending = this._pending;
+    this._pending = undefined;
+    if (pending !== undefined && pending !== this._read()) this._load(pending);
+    else this._settle();
+  }
+
+  _teardown() {
+    this._listOpen(false);
+    if (this._live) this._live.abort();
+    if (this._iti) this._iti.destroy();
+    this._iti = null;
+    this._live = null;
+  }
+
+  _load(value) {
+    this._given = value.trim();
+    this._quiet = true;
+    try {
+      if (this._iti) this._iti.setNumber(value);
+      else this._input.value = value;
+    } finally {
+      this._quiet = false;
+    }
+    this._settle();
+  }
+
+  /* A number now on the box that the user did not type: nothing to report or commit. */
+  _settle() {
+    this._drawnText = this._input.value.trim();
+    this._mirror();
+    this._drawn = this._committed = this._read();
+  }
+
+  _mirror() {
+    if (this._hidden) this._hidden.value = this._read();
+    this._last = this._state();
+  }
+
+  _state() {
+    const country = this._iti && this._iti.getSelectedCountry();
+    return `${this._read()}|${(country && country.iso2) || ""}`;
+  }
+
+  _changed() {
+    if (this._state() === this._last) return;
+    this._mirror();
+    this._emit("input");
+  }
+
+  /** For a host whose save behind `change` failed: the next leave reports the value again. */
+  uncommit() { this._committed = null; }
+
+  _leave(e) {
+    const to = e.relatedTarget;
+    if (to && (this.contains(to) || (to.closest && to.closest(".iti--detached-country-selector")))) return;
+    this._commit();
+  }
+
+  _commit() {
+    const value = this._read();
+    if (value === this._committed) return;
+    this._committed = value;
+    this._emit("change");
+  }
+
+  /* The list sits on <body>, so focus leaving from its search box never reaches _leave.
+     After a pick the library focuses the box again (29.1.2 #selectListItem), and leaving
+     that commits as usual; when the list shut with focus somewhere else (a click outside),
+     the field has been left now. Checked a tick later, once focus has landed. */
+  _listClosed() {
+    this._listOpen(false);
+    setTimeout(() => {
+      if (this._live && !this.contains(document.activeElement)) this._commit();
+    }, 0);
+  }
+
+  _emit(type) {
+    this.dispatchEvent(new CustomEvent(type, { bubbles: true, detail: this._read() }));
+  }
+
+  _listOpen(open) {
+    if (open && !this._onEscape) {
+      this._onEscape = (e) => {
+        if (e.key !== "Escape") return;
+        markEscapeLayer(e, PHONE_LIST_LAYER);
+        // In the list or on the flag the library shuts it and stops the key itself.
+        const own = e.target && e.target.closest && e.target.closest(".iti__country-selector, .iti__selected-country");
+        if (own) return;
+        e.stopPropagation();
+        if (this._iti) this._iti.closeCountrySelector();
+      };
+      window.addEventListener("keydown", this._onEscape, true);
+    } else if (!open && this._onEscape) {
+      window.removeEventListener("keydown", this._onEscape, true);
+      this._onEscape = null;
+    }
+  }
+}
+customElements.define("phone-input", PhoneInput);
+
+// Plain (non-Alpine) forms, e.g. the New-lead modal, post normally. The hidden field
+// already holds the E.164 number; what is left is blocking one that cannot be dialled.
+// Only one the user edited: a number drawn from the server and left alone is the server's
+// call (the Account page must still save a name with an old, undialable number on file).
 document.addEventListener("submit", (e) => {
   const form = e.target;
   if (!form.querySelectorAll) return;
   // The public forms show a bad number inline (publicForm, below) and have already
-  // stopped the post; they only need the rewrite, and only when the post goes ahead.
-  // Without Pristine (CDN down) nothing checked it, so they fall back to the toast.
-  const inline = form.hasAttribute("data-fv-form") && !!window.Pristine;
-  if (inline && e.defaultPrevented) return;
-  form.querySelectorAll("input[data-phone]").forEach((el) => {
-    if (!phoneIsValid(el)) {
-      if (inline) return;
-      e.preventDefault();
-      el.classList.add("field-error");
-      Alpine.store("toast").push({
-        type: "danger",
-        title: "Invalid phone number",
-        message: "Check the number for the country you selected.",
-      });
-      return;
-    }
-    el.classList.remove("field-error");
-    el.value = phoneValue(el);
+  // stopped the post. Without Pristine (CDN down) nothing checked it, so they fall back
+  // to the toast.
+  if (form.hasAttribute("data-fv-form") && window.Pristine) return;
+  form.querySelectorAll("phone-input").forEach((el) => {
+    // Customer-facing forms post and show the server's error inline under the field.
+    if (el.hasAttribute("server-validates")) return;
+    const bad = el.edited && !el.isValid();
+    if (el.input) el.input.classList.toggle("field-error", bad);
+    if (!bad) return;
+    e.preventDefault();
+    Alpine.store("toast").push({
+      type: "danger",
+      title: "Invalid phone number",
+      message: "Check the number for the country you selected.",
+    });
   });
 });
-
-document.addEventListener("DOMContentLoaded", () => initPhoneInputs());
-window.initPhoneInputs = initPhoneInputs;
 
 /* ---------------------------------------------- public form validation (2026-11-22)
  * The three public lead forms (booking request, schedule a call, wedding planner) share
@@ -4934,18 +5128,24 @@ const FV_CONFIG = {
 };
 
 if (window.Pristine) {
-  // `data-pristine-phone` — the intl-tel-input check every phone field already uses.
+  // `data-pristine-phone`: the <phone-input> check every phone field uses. `this` is the
+  // box inside the element, where the rule was copied.
   window.Pristine.addValidator(
     "phone",
-    function () { return phoneIsValid(this); },
+    function () {
+      const el = this.closest("phone-input");
+      return !el || el.isValid();
+    },
     "That number doesn't look right.",
     2,
     false,
   );
 }
 
-/** flatpickr hides the real input and shows a copy; the copy is what the visitor sees. */
+/** flatpickr hides the real input and shows a copy; the copy is what the visitor sees.
+ *  A <phone-input> is the box inside it, where its rules were copied. */
 function fvVisible(el) {
+  if (el && el.localName === "phone-input") return el.input || el;
   return (el && el._flatpickr && el._flatpickr.altInput) || el;
 }
 
@@ -4996,23 +5196,25 @@ function publicForm(root) {
     }
   }
 
-  // Leaving a field checks it, once the visitor has typed in it. intl-tel-input's flag
-  // button and country search sit inside the phone's `.iti` wrapper: moving between
-  // them is still the phone field (choosing the country is how a wrong number gets
-  // fixed), so it is checked only when focus leaves the wrapper altogether.
+  // Leaving a field checks it, once the visitor has typed in it. A phone's flag button
+  // sits in its <phone-input> and its country list opens on <body>: moving between them
+  // is still the phone field (choosing the country is how a wrong number gets fixed),
+  // so it is checked only when focus leaves both.
   function onLeave(e) {
     build();
-    const wrap = e.target.closest && e.target.closest(".iti");
-    const field = fieldFor(e.target) || (wrap && fieldFor(wrap.querySelector("input[data-fv-field]")));
+    const wrap = e.target.closest && e.target.closest("phone-input");
+    const field = fieldFor(wrap || e.target);
     if (!field || !field.dataset.fvTyped) return;
-    if (wrap && e.relatedTarget && wrap.contains(e.relatedTarget)) return;
+    const to = e.relatedTarget;
+    if (wrap && to && (wrap.contains(to) || (to.closest && to.closest(".iti--detached-country-selector")))) return;
     pristine.validate(field);
   }
 
+  // A <phone-input> fires its own input when the country changes, too. Its change is it
+  // being left, including from its country list on <body>, where no focusout reaches here.
   root.addEventListener("input", onEdit);
   root.addEventListener("change", onEdit);
-  // A new country can make the typed number valid without a keystroke.
-  root.addEventListener("countrychange", onEdit);
+  root.addEventListener("change", (e) => { if (e.target.localName === "phone-input") onLeave(e); });
   root.addEventListener("focusout", onLeave);
 
   return {
@@ -5746,8 +5948,8 @@ window.smartAddress = smartAddress;
  * form; the server then treats any edit as a deliberate profile update.
  *
  * The fields are plain inputs shared with the create-a-new-customer path, so this
- * writes to them by id rather than owning them with x-model. The phone box is an
- * intl-tel-input, which only repaints its flag/formatting via setNumber().
+ * writes to them by id rather than owning them with x-model. The phone is the exception:
+ * a <phone-input> on x-model="phone", whose flag and formatting follow the number set.
  */
 function contactPicker(opts = {}) {
   return {
@@ -5761,19 +5963,18 @@ function contactPicker(opts = {}) {
     active: -1,
     selected: null,
     hint: null, // an existing customer matching the typed phone/email
+    phone: "",
 
     fieldEl(name) {
       return document.getElementById(`${this.idPrefix}-${name}`);
     },
     setField(name, value) {
+      if (name === "phone") { this.phone = value || ""; return; }
       const el = this.fieldEl(name);
-      if (!el) return;
-      // setNumber() so the country flag and formatting follow the number; a bare
-      // .value assignment leaves the widget showing the previous country.
-      if (el.iti) el.iti.setNumber(value || "");
-      else el.value = value || "";
+      if (el) el.value = value || "";
     },
     readField(name) {
+      if (name === "phone") return this.phone.trim();
       const el = this.fieldEl(name);
       return el ? el.value.trim() : "";
     },
@@ -6267,7 +6468,7 @@ function weddingPlanner(opts = {}) {
       // Only the contact step posts. Enter in an earlier step's input must not check
       // (and paint) contact fields the visitor has not reached yet.
       if (this.stepName !== "contact") { e.preventDefault(); return; }
-      const contact = this.$root.querySelectorAll("#wp-name, #wp-email");
+      const contact = this.$root.querySelectorAll("#wp-name, #wp-email, #wp-phone");
       if (!this.fv.check([...contact])) { e.preventDefault(); return; }
       this.track("contact", "completed");
       this.submitting = true;
@@ -6381,10 +6582,7 @@ function scheduleBooking(opts = {}) {
       window.__schedulerPending = false;
       this.isOpen = true;
       document.body.style.overflow = "hidden";
-      this.$nextTick(() => {
-        this.syncTimezonePicker();
-        if (window.initPhoneInputs) window.initPhoneInputs(this.$el);
-      });
+      this.$nextTick(() => this.syncTimezonePicker());
       // "error" retries too: a visitor who hit a blip and came back deserves a fresh
       // attempt rather than the state that failed them.
       if (this.phase === "idle" || this.phase === "error") this.loadInitial();
@@ -6689,10 +6887,9 @@ function scheduleBooking(opts = {}) {
 
     /* ---- submit ------------------------------------------------------------ */
 
+    // The <phone-input>'s value: E.164, or the text as typed when it can't be read.
     phone() {
-      const el = this.$refs.phone;
-      if (!el) return "";
-      return window.phoneValue ? window.phoneValue(el) : el.value.trim();
+      return this.$refs.phone ? this.$refs.phone.value : "";
     },
 
     contactFields() {

@@ -46,7 +46,7 @@ def test_widget_has_flatpickr_phone_and_stops(db):
     html = Client().get("/bookings/").content.decode()
     assert "data-flatpickr" in html  # pickup date
     assert "data-flatpickr-time" in html  # pickup time
-    assert "data-phone" in html  # phone_input component
+    assert "<phone-input" in html  # phone_input component
     assert "bookingStops(" in html  # stops repeater
     assert "Special Event" not in html  # removed service
 

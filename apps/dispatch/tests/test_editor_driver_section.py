@@ -473,3 +473,23 @@ def test_the_picker_still_costs_two_queries_whatever_the_count(client, agent):
     with CaptureQueriesContext(connection) as many:
         selectors.vendor_options(trip, limit=None)
     assert len(many) == len(few) == 2
+
+
+# --- the driver's cell is the shared phone field (feedback wave D) --------------------
+
+
+def test_the_driver_cell_is_the_shared_phone_input(client, agent):
+    a = _confirmed()
+    a.driver_cell = "+15715550199"
+    a.save(update_fields=["driver_cell"])
+    body = _body(client, a.reservation)
+    tag = re.search(r'<phone-input\b[^>]*name="driver_cell"[^>]*>', body).group(0)
+    assert 'value="+15715550199"' in tag, "the saved number loads back into the widget"
+    assert '<input type="tel" name="driver_cell"' not in body
+
+
+def test_the_driver_cell_takes_the_e164_the_widget_posts(client, agent):
+    a = _confirmed()
+    client.post(reverse("dispatch_driver_info", args=[a.pk]), {"driver_cell": "+15715550199"})
+    a.refresh_from_db()
+    assert a.driver_cell == "+15715550199"

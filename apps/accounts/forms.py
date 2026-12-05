@@ -24,9 +24,6 @@ class UserInviteForm(forms.ModelForm):
             "first_name": forms.TextInput(attrs={"class": FIELD_CLASS, "autocomplete": "off"}),
             "last_name": forms.TextInput(attrs={"class": FIELD_CLASS, "autocomplete": "off"}),
             "email": forms.EmailInput(attrs={"class": FIELD_CLASS, "autocomplete": "off"}),
-            "phone": forms.TextInput(
-                attrs={"class": FIELD_CLASS, "type": "tel", "autocomplete": "tel"}
-            ),
         }
 
     def __init__(self, *args, **kwargs):

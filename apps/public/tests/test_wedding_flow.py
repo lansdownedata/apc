@@ -279,3 +279,23 @@ def test_a_server_email_error_renders_in_the_shared_slot(client):
     html = client.post(PLAN_URL, _post(email="jane@gmail")).content.decode()
     assert '<p class="pristine-error fv-msg" id="error-wp-email" role="alert">' in html
     assert 'aria-describedby="error-wp-email"' in html
+
+
+# --- the phone is the shared phone field (feedback wave D) ---------------------------
+
+
+def test_the_phone_is_the_shared_phone_input_checked_inline(client):
+    import re
+
+    html = client.get(PLAN_URL).content.decode()
+    tag = re.search(r'<phone-input\b[^>]*field-id="wp-phone"[^>]*>', html).group(0)
+    for attr in ('name="phone"', 'x-model="contact.phone"', "data-fv", "data-pristine-phone"):
+        assert attr in tag, attr
+    assert '<label for="wp-phone"' in html
+    # The contact step's submit checks the phone with the name and email, inline.
+    assert "#wp-phone" in _fn_source("weddingPlanner").split("onSubmit(e)", 1)[1]
+
+
+def test_the_wedding_post_takes_the_e164_the_widget_posts(client):
+    client.post(PLAN_URL, _post(phone="+12024242600"))
+    assert Lead.objects.get().contact.phone == "+12024242600"
