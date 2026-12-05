@@ -498,7 +498,7 @@ def test_replace_extras_keeps_who_first_added_a_row(staff):
     trip.refresh_from_db()
     rows = list(trip.extras.all())
     assert [(e.pk == first.pk, e.label, e.amount, e.created_by) for e in rows] == [
-        (True, "Tolls, both ways", Decimal("20.00"), other),
+        (True, "Tolls", Decimal("20.00"), other),  # a preset keeps its name (2026-12-05)
         (False, "Parking", Decimal("15.00"), staff),
     ]
     assert trip.extras_total == Decimal("35.00")

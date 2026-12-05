@@ -98,15 +98,19 @@ def replace_extras(trip: Reservation, rows: list[dict], *, user=None) -> list[Tr
     """Make `rows` the trip's extras. Each row: optional `id`, `kind`, `label`, `amount`
     (positive Decimal). The editor posts the full list: a row with the id of an existing
     extra updates it (so `created_by` / `created_at` keep saying who first added it), a row
-    without one is new, and an existing extra left out is removed. Refreshes the stored
-    `extras_total` once."""
+    without one is new, and an existing extra left out is removed. A saved preset extra
+    keeps its stored label (a refund credit is named "Refund: <reason>"); only a Custom one
+    is renamed. Refreshes the stored `extras_total` once."""
     existing = {e.pk: e for e in TripExtra.objects.filter(reservation=trip)}
     kept: list[TripExtra] = []
     for row in rows:
         extra = existing.pop(row.get("id"), None) if row.get("id") is not None else None
         if extra is None:
             extra = TripExtra(reservation=trip, created_by=user)
-        extra.kind, extra.label, extra.amount = row["kind"], row["label"], row["amount"]
+        keep_label = extra.pk and extra.kind == row["kind"] != TripExtra.Kind.OTHER
+        if not keep_label:
+            extra.label = row["label"]
+        extra.kind, extra.amount = row["kind"], row["amount"]
         extra.save(skip_refresh=True)
         kept.append(extra)
     if existing:
