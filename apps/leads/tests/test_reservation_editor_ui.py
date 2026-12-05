@@ -785,6 +785,7 @@ def test_picking_a_place_fills_the_name_without_clobbering_what_staff_typed():
         has_scheduled_service: true, landmark_name: "Washington Dulles International Airport",
         line1: "", city: "Dulles", state: "VA", postal: "" };
       out.airport = pick(1, dulles);
+      out.airportStreet = pick(1, { ...dulles, line1: "1 Saarinen Circle", postal: "20152" });
       ed.draft.stops[1].name = "Meet at door 4";
       out.airportTyped = pick(1, dulles);
       ed.draft.stops[1].name = "Home";
@@ -811,7 +812,14 @@ def test_picking_a_place_fills_the_name_without_clobbering_what_staff_typed():
         "1401 Pennsylvania Avenue Northwest, Washington, DC 20004",
     ]
     assert out["cleared"][0] == "The Hay-Adams"
-    assert out["airport"] == ["IAD - Washington Dulles International Airport", "Dulles, VA"]
+    assert out["airport"] == [
+        "IAD - Washington Dulles International Airport",
+        "Washington Dulles International Airport, Dulles, VA",
+    ], "no street on file: the address keeps the airport's name, never a bare city"
+    assert out["airportStreet"] == [
+        "IAD - Washington Dulles International Airport",
+        "1 Saarinen Circle, Dulles, VA 20152",
+    ]
     assert out["airportTyped"] == [
         "Meet at door 4",
         "Washington Dulles International Airport, Dulles, VA",

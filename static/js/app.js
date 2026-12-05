@@ -3663,10 +3663,10 @@ function reservationEditor(opts = {}) {
       });
     },
     /* A point of interest names the stop (feedback A4): its name goes in the place-name
-     * field and its street, when the result has one, in the address. An airport is named
-     * "IAD - Washington Dulles International Airport" and its address is "Dulles, VA" (no
-     * airport has a street on file), unless a typed name is kept: then the address keeps
-     * the airport's name so the stop never loses it. Never over a name staff typed: only
+     * field ("IAD - Washington Dulles International Airport" for an airport) and its
+     * street, when the result has one, in the address. With no street on file the address
+     * keeps the place's name ("Washington Dulles International Airport, Dulles, VA"), never
+     * a bare "Dulles, VA" staff can't check. Never over a name staff typed: only
      * an empty name, or the one this editor filled in last time for this stop (`autoName`,
      * client-only). A plain street clears that auto-filled name and leaves a typed one.
      * The shared formatAddressLine is untouched: the public widget and portals use it. */
@@ -3686,8 +3686,7 @@ function reservationEditor(opts = {}) {
         if (ownName) s.name = "";
         s.autoName = "";
       }
-      const bare = place && (r.is_airport ? naming : r.line1);
-      s.address = formatAddressLine(bare ? { ...r, landmark_name: "" } : r);
+      s.address = formatAddressLine(place && r.line1 ? { ...r, landmark_name: "" } : r);
       s.lat = r.latitude || ""; s.lng = r.longitude || "";
       // Picked from the airport directory → the flight row appears for this stop.
       s.airport = r.is_airport ? String(r.airport_id || "") : "";
