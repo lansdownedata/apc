@@ -10,6 +10,7 @@ from django.db.models import Count, Min, Prefetch, Q
 from django.urls import reverse
 from django.utils import dateformat, timezone
 
+from apps.core.clock import staff_clock, staff_datetime
 from apps.leads.models import Lead
 from apps.reports.format import money
 from apps.reports.ranges import DateRange
@@ -299,17 +300,15 @@ def _first_trip(lead):
 
 
 def _in_trip_zone(moment, trip) -> tuple[str, str]:
-    """`("Nov 8, 3:02 AM", "PST")`: `moment` on the trip's wall clock, and that zone's
+    """`("Nov 8, 03:02", "PST")`: `moment` on the trip's staff clock, and that zone's
     abbreviation at that moment. No trip, or a blank or unknown zone, is TIME_ZONE."""
     from zoneinfo import ZoneInfo
-
-    from django.utils import dateformat
 
     from . import holds
 
     zone = holds._zone(trip) if trip is not None else ZoneInfo(settings.TIME_ZONE)
     local = moment.astimezone(zone)
-    return dateformat.format(local, "M j, g:i A"), local.tzname() or ""
+    return staff_datetime(local), local.tzname() or ""
 
 
 def _card_label(hold: Charge) -> str:
@@ -505,10 +504,12 @@ def earliest_live_trip(lead: Lead):
 
 
 def pickup_cell(trip) -> str:
-    """ "Dec 2, 7:30 AM EST": the pickup on the trip's own clock, with its zone."""
-    from apps.core.templatetags.time_filters import pickup_clock_tz
-
-    clock = pickup_clock_tz(trip)
+    """ "Dec 2, 07:30 EST": the pickup on the trip's own staff clock, with its zone."""
+    clock = (
+        f"{staff_clock(trip.pickup_time)} {trip.pickup_tz_label}".strip()
+        if trip.pickup_time
+        else ""
+    )
     return f"{day_label(trip.pickup_date)}, {clock}" if clock else day_label(trip.pickup_date)
 
 

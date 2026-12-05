@@ -3574,8 +3574,8 @@ function reservationEditor(opts = {}) {
     /* The first and last stop happen at the trip's own times — shown against the row
        instead of asking for them twice. The server mirrors them onto the stops. */
     stopTime(i, len) {
-      if (i === 0) return time12(this.draft.time);
-      if (i === len - 1) return time12(this.draft.dropoffTime);
+      if (i === 0) return staffClock(this.draft.time);
+      if (i === len - 1) return staffClock(this.draft.dropoffTime);
       return "";
     },
     /** Hourly drop-off is derived from hours — read out rather than edited. */
@@ -3585,7 +3585,7 @@ function reservationEditor(opts = {}) {
       const dt = new Date(d + "T" + t);
       if (isNaN(dt)) return "";
       const day = dt.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
-      return day + " · " + time12(t);
+      return day + " · " + staffClock(t);
     },
 
     /* ---- stop address autocomplete (airport-aware; mirrors bookingStops) ---- */
@@ -4984,6 +4984,10 @@ function fpAddDone(fp) {
 const FP_DATE = { ...FP_BASE, altInput: true, altFormat: "F j, Y", dateFormat: "Y-m-d", minDate: "today" };
 const FP_TIME = { ...FP_BASE, enableTime: true, noCalendar: true, dateFormat: "H:i", altInput: true, altFormat: "h:i K", time_24hr: false,
                   onReady: (dates, str, fp) => fpAddDone(fp) };
+/* Staff read and pick the 24-hour clock; customers keep AM/PM. The staff shell
+ * (base.html) marks <html data-clock="24">, so every picker on a staff page is
+ * 24-hour without asking and a public page never is. */
+const FP_TIME_24 = { ...FP_TIME, altFormat: "H:i", time_24hr: true };
 
 /** Matches inside `root` plus `root` itself, so x-for rows can pass their own input. */
 function fpTargets(root, selector) {
@@ -5000,9 +5004,10 @@ function initFlatpickr(root = document) {
     if (el.hasAttribute("data-fp-past")) delete opts.minDate;
     window.flatpickr(el, opts);
   });
+  const opts = document.documentElement.dataset.clock === "24" ? FP_TIME_24 : FP_TIME;
   fpTargets(root, "input[data-flatpickr-time]").forEach((el) => {
     if (el._flatpickr) return;
-    window.flatpickr(el, FP_TIME);
+    window.flatpickr(el, opts);
   });
 }
 document.addEventListener("DOMContentLoaded", () => initFlatpickr());
@@ -5039,13 +5044,14 @@ function fpDisabled(el, disabled) {
 }
 window.fpDisabled = fpDisabled;
 
-/** "15:30" → "3:30 PM". Empty for anything unparseable. */
-function time12(hhmm) {
+/** The staff clock (`apps/core/clock.py`'s twin): "9:05" → "09:05", "17:35" stays.
+ * Empty for anything unparseable. */
+function staffClock(hhmm) {
   const [h, m] = String(hhmm || "").split(":").map(Number);
   if (!Number.isInteger(h) || !Number.isInteger(m)) return "";
-  return (h % 12 || 12) + ":" + String(m).padStart(2, "0") + " " + (h >= 12 ? "PM" : "AM");
+  return String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0");
 }
-window.time12 = time12;
+window.staffClock = staffClock;
 
 /* ---------------------------------------------- flight verification (spec 2026-08-29) */
 /* Tailwind only emits classes it finds as literals: keep every chip/icon class string

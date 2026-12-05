@@ -3,7 +3,9 @@
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from django.utils import dateformat, timezone
+from django.utils import timezone
+
+from apps.core.clock import staff_clock
 
 # Joins the parts of one cell; the first part is its main line.
 SEPARATOR = " · "
@@ -16,9 +18,9 @@ def split(text: str) -> tuple[str, str]:
 
 
 def as_of(now: datetime) -> str:
-    """ "2:14 PM EST": when the figures were read, in the business zone."""
+    """ "14:14 EST": when the figures were read, in the business zone."""
     local = timezone.localtime(now)
-    return f"{dateformat.format(local, 'g:i A')} {local.tzname()}"
+    return f"{staff_clock(local)} {local.tzname()}"
 
 
 def money(amount, *, cents: bool = False) -> str:

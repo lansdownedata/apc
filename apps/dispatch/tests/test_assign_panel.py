@@ -293,7 +293,7 @@ def test_panel_shows_a_stops_venue_time_and_note(logged_in_client):
     body = _panel(logged_in_client, trip)
 
     assert "Lincoln Memorial" in body
-    assert "7:45 AM" in body
+    assert "07:45" in body
     assert "20-min photo stop" in body
 
 
@@ -316,8 +316,8 @@ def test_panel_shows_the_schedule_for_a_transfer(logged_in_client):
     )
     body = _panel(logged_in_client, trip)
     assert "Aug 26, 2026" in body
-    assert "6:15 AM" in body
-    assert "7:30 AM" in body
+    assert "06:15" in body
+    assert "07:30" in body
 
 
 def test_panel_shows_the_billed_hours_for_an_hourly_trip(logged_in_client):

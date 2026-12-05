@@ -110,7 +110,7 @@ def test_preview_uses_resolver_and_abbreviation(client, monkeypatch):
     assert resp.status_code == 200
     body = resp.json()
     assert body["ok"] is True
-    assert body["text"] == "Sat Nov 14, 7:30 PM EST pickup → due Sat Nov 7, 12:00 AM EST"
+    assert body["text"] == "Sat Nov 14, 19:30 EST pickup → due Sat Nov 7, 00:00 EST"
 
 
 def test_preview_rejects_junk(client):
@@ -132,22 +132,22 @@ def test_preview_rejects_junk(client):
 def test_preview_formats_by_anchor():
     cases = {
         ("affiliate_assigned", "standard", 72, "hours"): (
-            "Sat Nov 14, 7:30 PM EST pickup → due Wed Nov 11, 7:30 PM EST"
+            "Sat Nov 14, 19:30 EST pickup → due Wed Nov 11, 19:30 EST"
         ),
         ("ops_review", "standard", 24, "hours"): (
-            "Opened Mon Nov 9, 9:00 AM EST → due Tue Nov 10, 9:00 AM EST"
+            "Opened Mon Nov 9, 09:00 EST → due Tue Nov 10, 09:00 EST"
         ),
         ("planner_change_request", "standard", 3, "business_days"): (
-            "Opened Mon Nov 9, 9:00 AM EST → due Thu Nov 12, 9:00 AM EST"
+            "Opened Mon Nov 9, 09:00 EST → due Thu Nov 12, 09:00 EST"
         ),
         ("final_balance_paid", "farm_in", 24, "hours"): (
-            "Trip ends Sat Nov 14, 7:30 PM EST → due Sun Nov 15, 7:30 PM EST"
+            "Trip ends Sat Nov 14, 19:30 EST → due Sun Nov 15, 19:30 EST"
         ),
         ("future_booking_followup", "standard", 10, "days"): (
-            "Last trip Sat Nov 14, 7:30 PM EST → due Tue Nov 24, 9:00 AM EST"
+            "Last trip Sat Nov 14, 19:30 EST → due Tue Nov 24, 09:00 EST"
         ),
         ("insurance_renewal", "standard", 2, "days"): (
-            "Policy expires Sat Nov 14 → due Thu Nov 12, 9:00 AM EST"
+            "Policy expires Sat Nov 14 → due Thu Nov 12, 09:00 EST"
         ),
     }
     for (key, variant, amount, unit), text in cases.items():

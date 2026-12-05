@@ -95,7 +95,7 @@ def test_schedule_page_row_readonly(client):
     client.force_login(UserFactory(role="owner_admin"))
     body = client.get(reverse("checklist_schedule")).content.decode()
     assert "Set on the Driver details message (due an hour after it sends)" in body
-    assert "due Sat" in body and "8:30 AM" in body
+    assert "due Sat" in body and "08:30" in body
     assert reverse("message_edit", args=["driver_released"]) in body
     assert "amount__driver_released__standard" not in body
     assert "unit__driver_released__standard" not in body

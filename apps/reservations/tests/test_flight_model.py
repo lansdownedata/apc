@@ -223,7 +223,7 @@ def test_pill_delayed_live(iad, united):
     assert p["state"] == "delayed" and p["chip"] == "chip-warn"
     assert p["icon"] == "ti-clock-exclamation"
     assert p["label"] == "UA 123 · +40m · 18:15 EDT"
-    assert p["scheduled_local"] == "5:35 PM"  # the shared 12-hour field is unchanged
+    assert p["scheduled_local"] == "17:35"  # the pill is staff-only: the staff clock too
     assert p["detail"].startswith("Arrives 18:15 EDT · scheduled 17:35 · Terminal C · Gate C7")
     assert p["detail"].endswith("from Denver International (DEN) · updated 3 minutes ago")
     assert p["checked_ago"] == "3 minutes"

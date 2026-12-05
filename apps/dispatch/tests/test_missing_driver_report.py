@@ -128,7 +128,7 @@ def test_range_is_strict_for_custom_and_future_dates():
 def test_central_trip_shows_cst():
     _covered(_trip(day=3, at=time(6, 0), tz="America/Chicago"))
     (row,) = _rows()
-    assert row.cells["pickup"] == "Dec 5, 6:00 AM CST"
+    assert row.cells["pickup"] == "Dec 5, 06:00 CST"
 
 
 def test_sorted_by_pickup_instant():
@@ -173,7 +173,7 @@ def test_cells_and_detail():
     assert row.cells["affiliate"] == "Capital Coach Partners · (202) 555-0148"
     assert row.cells["order"] == f"{lead.quote_no} · {trip.vehicle.name} · 1 passenger"
     assert row.cells["affiliate_email"] == "d@cc.test"
-    assert row.cells["accepted_at"] == "Dec 1, 10:05 AM EST"
+    assert row.cells["accepted_at"] == "Dec 1, 10:05 EST"
     assert row.cells["payout"] == "$140.00"
     assert (
         row.url == f"{reverse('dispatch_board')}?day={trip.pickup_date.isoformat()}&trip={trip.pk}"
@@ -215,7 +215,7 @@ def test_card_counts_buckets_and_next():
     assert card.big == "1" and card.big_label == "trip within 24 hours has no driver"
     assert card.stat_value == "5" and card.stat_text == "without a driver in these dates"
     assert card.tone == "danger"
-    assert card.next == "Capital Coach Partners · Dec 3, 8:00 AM EST · (202) 555-0148"
+    assert card.next == "Capital Coach Partners · Dec 3, 08:00 EST · (202) 555-0148"
     assert card.visual == {
         "kind": "buckets",
         "buckets": [
@@ -270,7 +270,7 @@ def test_last_alert_is_when_the_monitor_raised_the_exception():
         notified_tier="warning",
     )
     (row,) = _rows()
-    assert row.cells["last_alert"] == "Dec 2, 10:00 AM EST"
+    assert row.cells["last_alert"] == "Dec 2, 10:00 EST"
 
 
 def test_last_alert_none_when_never_alerted_or_other_kind():
@@ -303,7 +303,7 @@ def _with_exceptions(*excs):
 
 def test_last_alert_prefers_the_open_exception_whatever_the_order():
     trip = _with_exceptions(_exc(17, resolved=True), _exc(14), _exc(18, resolved=True))
-    assert reports._last_alert(trip) == "Dec 2, 9:00 AM EST"
+    assert reports._last_alert(trip) == "Dec 2, 09:00 EST"
 
 
 def test_last_alert_falls_back_to_the_latest_opened_whatever_the_order():
@@ -313,7 +313,7 @@ def test_last_alert_falls_back_to_the_latest_opened_whatever_the_order():
         _exc(17, resolved=True),
         _exc(19, resolved=True, tier=""),
     )
-    assert reports._last_alert(trip) == "Dec 2, 12:00 PM EST"
+    assert reports._last_alert(trip) == "Dec 2, 12:00 EST"
 
 
 def test_time_to_pickup_column_sorts_by_time_left_not_its_text():

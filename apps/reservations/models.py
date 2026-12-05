@@ -11,9 +11,9 @@ from django.utils import dateformat
 from django.utils import timezone as dj_timezone
 from django.utils.timesince import timesince
 
+from apps.core.clock import staff_clock, staff_datetime
 from apps.core.fields import MoneyField
 from apps.core.models import TimeStampedModel
-from apps.core.templatetags.time_filters import staff_clock
 
 # Trip status -> dispatch phase, grouped for display. `is_cancelled`, the dispatch
 # selectors' CANCELLED_STATUSES and the payables all derive from the "Cancelled" phase.
@@ -1145,8 +1145,9 @@ class Flight(TimeStampedModel):
         """Everything a surface needs to draw this flight (spec §7.1) — the template include
         and the verify endpoint both emit exactly this, so the copy lives here once.
 
-        Staff-only, so its label and detail read the 24-hour staff clock (`17:35 EDT`);
-        `time_local` / `scheduled_local` stay the shared 12-hour values. `position` is the
+        Staff-only, so every time in it reads the 24-hour staff clock (`17:35 EDT`), its
+        `time_local` / `scheduled_local` keys included; the model properties of those names
+        stay the 12-hour values affiliate sheets read. `position` is the
         stop's place on the route ("pickup", "dropoff", else a middle stop) and only words
         the `warning`, the line the editor shows under a flight that doesn't fit its stop.
         `recheck_after` (seconds, from `flights.verify`) means the look the other way is
@@ -1154,12 +1155,13 @@ class Flight(TimeStampedModel):
         arriving = self.direction == FlightDirection.ARRIVAL
         state = self.pill_state
         code = self.code
-        t, abbr, sched = self.time_local, self.tz_abbr, self.scheduled_local
+        abbr = self.tz_abbr
         # "" when a found flight has no parseable time (scheduled/estimated/actual all
         # blank — a malformed provider time). Every branch below must drop the trailing
         # " · "/" " it would otherwise leave rather than fall through to a bare double
         # space, e.g. "UA 123 ·  " instead of just "UA 123".
         time_word = self._staff_time(self.best_at)
+        clock = staff_clock(self.local(self.best_at)) if self.best_at else ""
         sched_clock = staff_clock(self.local(self.scheduled_at)) if self.scheduled_at else ""
         compact_abbr = abbr
         warning = ""
@@ -1203,7 +1205,7 @@ class Flight(TimeStampedModel):
             word = "Diverted" if self.status == self.Status.DIVERTED else "Cancelled"
             label = f"{code} · {word}"
             moving = "arriving" if arriving else "departing"
-            was = f"was {moving} {self._staff_time(self.scheduled_at)}" if sched else ""
+            was = f"was {moving} {self._staff_time(self.scheduled_at)}" if sched_clock else ""
             parts = [was, side, updated]
         elif state == "not_found":
             label = f"{code} · Not found"
@@ -1247,8 +1249,8 @@ class Flight(TimeStampedModel):
             "direction": self.direction,
             "status": self.status,
             "source": self.source,
-            "time_local": t,
-            "scheduled_local": sched,
+            "time_local": clock,
+            "scheduled_local": sched_clock,
             "tz_abbr": abbr,
             "terminal": self.terminal,
             "gate": self.gate,
@@ -1497,10 +1499,10 @@ class TripReviewPhoto(TimeStampedModel):
 
 
 def _local_display(moment: datetime | None) -> str:
-    """`Sep 26, 1:30 AM PDT` — the trip's zone with its abbreviation, always."""
+    """`Sep 26, 01:30 PDT` — the trip's zone with its abbreviation, always (staff)."""
     if moment is None:
         return ""
-    return f"{dateformat.format(moment, 'M j, g:i A')} {moment.tzname()}"
+    return f"{staff_datetime(moment)} {moment.tzname()}"
 
 
 class TripIssueQuerySet(models.QuerySet):

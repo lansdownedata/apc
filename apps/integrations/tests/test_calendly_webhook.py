@@ -87,7 +87,7 @@ def test_note_carries_the_call_time_in_the_company_timezone():
     process_calendly_webhook(_created())
     notes = Lead.objects.get().notes
     assert "Quick Chat" in notes
-    assert "2:30 PM EDT" in notes
+    assert "14:30 EDT" in notes
 
 
 def test_note_carries_utm_attribution_when_present():
@@ -309,7 +309,7 @@ def test_a_reschedule_updates_the_original_lead_rather_than_making_a_second():
     assert Lead.objects.count() == 1
     assert moved.lead == lead
     lead.refresh_from_db()
-    assert "3:00 PM EDT" in lead.notes
+    assert "15:00 EDT" in lead.notes
 
 
 def test_a_reschedule_whose_original_is_unknown_still_creates_a_lead():

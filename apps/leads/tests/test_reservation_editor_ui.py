@@ -179,7 +179,7 @@ const ctx = {
   document: { getElementById: () => null },
   getCookie: () => "token",
   localDate: (d) => d.toISOString().slice(0, 10),
-  time12: (t) => t,
+  staffClock: (t) => t,
   fetch: () => Promise.resolve({
     ok: nextResponse.ok, status: nextResponse.status, redirected: false,
     text: () => Promise.resolve(nextResponse.text),
@@ -259,6 +259,32 @@ def _trip(**over) -> str:
     }
     trip.update(over)
     return json.dumps(trip)
+
+
+def test_stop_times_and_the_drop_off_read_the_24_hour_staff_clock():
+    """The editor is a staff screen: the times beside Pickup / Drop-off and the derived
+    drop-off read `00:15` / `17:35`, never AM/PM (owner feedback, 2026-12-04)."""
+    out = _run(
+        """
+      const ed = make({ vehicles: [] });
+      ed.newReservation();
+      ed.draft.time = "0:15"; ed.draft.dropoffTime = "17:35"; ed.draft.dropoffDate = "2027-01-10";
+      out.pickup = ed.stopTime(0, 3); out.middle = ed.stopTime(1, 3);
+      out.dropoff = ed.stopTime(2, 3);
+      out.label = ed.dropoffLabel();
+      ed.draft.time = "12:00"; out.noon = ed.stopTime(0, 2);
+      ed.draft.time = "00:00"; out.midnight = ed.stopTime(0, 2);
+      ed.draft.time = "nope"; out.bad = ed.stopTime(0, 2);
+    """,
+        helpers=("staffClock",),
+    )
+    assert out["pickup"] == "00:15"
+    assert out["middle"] == ""
+    assert out["dropoff"] == "17:35"
+    assert out["label"].endswith(" · 17:35")
+    assert out["noon"] == "12:00"
+    assert out["midnight"] == "00:00"
+    assert out["bad"] == ""
 
 
 def test_a_new_trip_walks_from_the_first_step_and_next_checks_each_step():

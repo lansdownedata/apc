@@ -143,7 +143,7 @@ def test_la_pickup_held_to_8am_pacific(clock):
     assert (tp.status, tp.scheduled_for) == (TouchPoint.Status.SCHEDULED, morning)
     assert _deliveries(tp) == [
         ("email", "bea.booker@example.com", "sent", ""),
-        ("sms", "+12025550100", "queued", "Quiet hours until 8:00 AM PST"),
+        ("sms", "+12025550100", "queued", "Quiet hours until 08:00 PST"),
     ]
 
 
@@ -318,7 +318,7 @@ def test_the_window_end_follows_daylight_saving():
 
         assert held == datetime.combine(change, time(8, 0), tzinfo=ET)
         assert held.tzname() == abbreviation
-        assert quiet.reason(held) == f"Quiet hours until 8:00 AM {abbreviation}"
+        assert quiet.reason(held) == f"Quiet hours until 08:00 {abbreviation}"
 
 
 # --- the sender ------------------------------------------------------------------------
@@ -338,7 +338,7 @@ def test_email_part_sends_during_quiet_hours(clock):
     send.assert_not_called()
     assert mail.call_args.kwargs["to"] == "bea.booker@example.com"
     queued = Delivery.objects.get(touchpoint=tp, channel="sms")
-    assert (queued.status, queued.reason) == ("queued", "Quiet hours until 8:00 AM EST")
+    assert (queued.status, queued.reason) == ("queued", "Quiet hours until 08:00 EST")
 
     with patch(SEND, side_effect=_ok) as send:
         assert sender.run_touchpoints() == 0  # still night: nothing is due
@@ -371,8 +371,8 @@ def test_held_text_shows_in_the_order_history(clock):
 
     (row,) = history.for_lead(lead)
 
-    assert (row.status, row.reason) == ("Waiting", "Quiet hours until 8:00 AM PST")
-    assert row.when_display == "Jan 11, 8:00 AM PST"
+    assert (row.status, row.reason) == ("Waiting", "Quiet hours until 08:00 PST")
+    assert row.when_display == "Jan 11, 08:00 PST"
 
 
 def test_held_again_keeps_one_line_per_address(clock):
@@ -393,7 +393,7 @@ def test_held_again_keeps_one_line_per_address(clock):
         assert sender.run_touchpoints() == 0
 
     send.assert_not_called()
-    assert _deliveries(tp) == [("sms", "+12025550100", "queued", "Quiet hours until 8:00 AM EST")]
+    assert _deliveries(tp) == [("sms", "+12025550100", "queued", "Quiet hours until 08:00 EST")]
     tp.refresh_from_db()
     assert tp.scheduled_for == datetime(YEAR, 1, 11, 8, 0, tzinfo=ET)
 
@@ -532,7 +532,7 @@ def test_a_text_sent_after_a_hold_keeps_the_emails_own_time_in_history(clock):
 
     rows = {r.to.rsplit(" · ", 1)[1]: r.when_display for r in history.for_lead(lead)}
 
-    assert rows == {"Email": "Jan 10, 10:00 PM EST", "SMS": "Jan 11, 8:00 AM EST"}
+    assert rows == {"Email": "Jan 10, 22:00 EST", "SMS": "Jan 11, 08:00 EST"}
 
 
 def test_the_review_request_is_held_too(clock):
@@ -546,7 +546,7 @@ def test_the_review_request_is_held_too(clock):
         assert sender.deliver(tp) is False
     send.assert_not_called()
     invited.assert_not_called()
-    assert _deliveries(tp) == [("sms", "+12025550100", "queued", "Quiet hours until 8:00 AM EST")]
+    assert _deliveries(tp) == [("sms", "+12025550100", "queued", "Quiet hours until 08:00 EST")]
 
     clock.now = datetime(YEAR, 1, 11, 8, 0, tzinfo=ET)
     with patch(SEND, side_effect=_ok) as send, patch(INVITE, return_value=invite) as invited:
@@ -607,7 +607,7 @@ def test_two_held_texts_the_same_day_combine_in_the_morning(clock):
     assert [d[2] for d in _deliveries(first)] == ["sent", "queued"]
     assert [d[2:] for d in _deliveries(second)] == [
         ("skipped", "Already sent for Jan 13"),
-        ("queued", "Quiet hours until 8:00 AM EST"),
+        ("queued", "Quiet hours until 08:00 EST"),
     ]
 
     clock.now = datetime(YEAR, 1, 11, 8, 0, tzinfo=ET)
@@ -678,7 +678,7 @@ def test_a_queued_line_on_a_closed_touchpoint_shows_its_status():
             touchpoint=tp,
             message=tp.message,
             status=Delivery.Status.QUEUED,
-            reason="Quiet hours until 8:00 AM EST",
+            reason="Quiet hours until 08:00 EST",
         )
 
     rows = {r.name: (r.status, r.reason) for r in history.for_lead(lead)}

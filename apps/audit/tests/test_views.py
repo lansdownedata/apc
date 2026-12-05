@@ -149,9 +149,9 @@ def test_order_trip_lines_in_their_trips_zone_headings_in_the_earliest(staff):
 
     body = _get(staff, "order", lead.pk).content.decode()
 
-    assert "7:30 PM PST" in body
-    assert "8:00 PM PST" in body
-    assert "11:30 PM PST" in body  # the group's clock, in its trip's zone
+    assert "19:30 PST" in body
+    assert "20:00 PST" in body
+    assert "23:30 PST" in body  # the group's clock, in its trip's zone
     assert "Sat Nov 15, 2025" in body
     assert "Nov 14, 2025" not in body
 
@@ -188,7 +188,7 @@ def test_profile_panel_reads_in_time_zone_with_its_abbreviation(staff, settings)
 
     body = _get(staff, "contact", contact.pk).content.decode()
 
-    assert "11:30 PM EDT" in body
+    assert "23:30 EDT" in body
     assert "Thu Jul 3, 2025" in body
 
 
@@ -241,9 +241,9 @@ def test_trip_time_rendered_with_zone_abbreviation(staff):
 
     body = _get(staff, "trip", trip.pk).content.decode()
 
-    assert "7:30 PM PST" in body
-    assert "8:00 PM PST" in body
-    assert "3:12 PM PDT" in body
+    assert "19:30 PST" in body
+    assert "20:00 PST" in body
+    assert "15:12 PDT" in body
     assert "Thu Jul 10, 2025" in body
 
 
@@ -444,7 +444,7 @@ def test_time_field_in_a_route_is_in_the_trip_zone(staff):
     body = _get(staff, "trip", trip.pk).content.decode()
 
     assert "Stop 2 time" in body
-    assert "9:30 AM EDT" in body
+    assert "09:30 EDT" in body
 
 
 def test_history_urls_cannot_break_out_of_their_js_strings():

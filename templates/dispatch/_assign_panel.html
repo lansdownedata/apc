@@ -110,7 +110,7 @@
         {% else %}
           <p class="text-[11.5px] text-muted">Drop-off</p>
           <p class="text-[12.5px] font-medium text-ink num">
-            {% if trip.dropoff_date %}{{ trip.dropoff_date|date:"M j, Y" }}{% if trip.dropoff_time %} · {{ trip.dropoff_time|time:"g:i A" }}{% endif %}{% elif trip.dropoff_time %}{{ trip.dropoff_time|time:"g:i A" }}{% else %}—{% endif %}
+            {% if trip.dropoff_date %}{{ trip.dropoff_date|date:"M j, Y" }}{% if trip.dropoff_time %} · {{ trip.dropoff_time|staff_clock }}{% endif %}{% elif trip.dropoff_time %}{{ trip.dropoff_time|staff_clock }}{% else %}—{% endif %}
           </p>
         {% endif %}
       </div>
@@ -132,7 +132,7 @@
                 {% if forloop.first %}Pickup{% elif forloop.last %}Drop-off{% else %}Stop {{ forloop.counter0 }}{% endif %}
               </span>
               {% if not forloop.first and not forloop.last and stop.scheduled_time %}
-                <span class="text-[10.5px] text-muted num">{{ stop.scheduled_time|time:"g:i A" }}</span>
+                <span class="text-[10.5px] text-muted num">{{ stop.scheduled_time|staff_clock }}</span>
               {% endif %}
             </div>
             {% if stop.name %}<p class="text-[13px] font-medium text-ink">{{ stop.name }}</p>{% endif %}

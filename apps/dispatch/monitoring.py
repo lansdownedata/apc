@@ -21,8 +21,9 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db.models import Prefetch
-from django.utils import dateformat, timezone
+from django.utils import timezone
 
+from apps.core.clock import STAFF_CLOCK, staff_datetime
 from apps.core.templatetags.time_filters import trip_clock
 from apps.leads.models import Lead
 from apps.notifications.models import Notification
@@ -209,7 +210,7 @@ def _line(exc: DispatchException) -> dict:
         "tier": exc.tier,
         # `pickup_at` is already trip-local; `|date` in the template would shift it to TIME_ZONE.
         "pickup": (
-            f"{dateformat.format(trip.pickup_at, 'D M j, g:i A')} {trip.pickup_tz_abbrev}".strip()
+            f"{staff_datetime(trip.pickup_at, 'D M j,')} {trip.pickup_tz_abbrev}".strip()
             if trip.pickup_at
             else ""
         ),
@@ -253,7 +254,7 @@ def _raise_alerts(cfg: DispatchAlertConfig, excs: list[DispatchException], now) 
         "dispatch_exceptions",
         context,
         {
-            "report_time": rendering.format_date(now, "D M j, g:i A"),
+            "report_time": rendering.format_date(now, f"D M j, {STAFF_CLOCK}"),
             "critical_mark": "CRITICAL — " if critical else "",
             "alert_summary": (
                 f"{n} dispatch exception{'s' if n != 1 else ''} "

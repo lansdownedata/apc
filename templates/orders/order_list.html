@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load humanize %}
+{% load humanize time_filters %}
 
 {% block content %}
 <div class="max-w-[1280px] mx-auto px-4 sm:px-6 py-6" x-data="{ newLeadOpen: false, newLeadIntent: 'booking' }">
@@ -125,7 +125,7 @@
             </td>
             <td class="px-3 py-3.5 text-right num font-semibold text-ink">${{ r.held|floatformat:2|intcomma }}</td>
             <td class="px-3 py-3.5 num {% if r.tier == 'critical' %}text-rose-600 font-semibold{% elif r.tier == 'warning' %}text-amber-700 font-medium{% else %}text-muted{% endif %}"
-                title="Authorized {{ r.authorized_at|date:'M j, g:i A' }}">
+                title="Authorized {{ r.authorized_at|staff_datetime }}">
               {% if r.hours_left == None %}—
               {% elif r.hours_left <= 0 %}<i class="ti ti-alert-triangle text-[13px]"></i> lapsed
               {% elif r.hours_left < 24 %}{{ r.hours_left|floatformat:0 }}h

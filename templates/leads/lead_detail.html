@@ -270,7 +270,7 @@
         </button>
         {% if authorized_expires_at %}
         <span class="text-[12px] {% if authorized_tier == 'critical' %}font-semibold text-rose-600{% elif authorized_tier == 'warning' %}text-amber-700{% else %}text-muted{% endif %}"
-              title="Authorized {{ authorized_at|date:'M j, g:i A' }}">
+              title="Authorized {{ authorized_at|staff_datetime }}">
           {# `timeuntil` renders "0 minutes" for a past deadline — say lapsed instead. #}
           {% if authorized_lapsed %}hold has lapsed{% else %}hold expires {{ authorized_expires_at|timeuntil }}{% endif %}
         </span>

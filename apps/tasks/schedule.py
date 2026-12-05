@@ -9,6 +9,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.models import Department
+from apps.core.clock import staff_datetime
 from apps.leads.models import Lead
 
 from . import services
@@ -256,8 +257,9 @@ def redate(keys: set[Key]) -> int:
 
 
 def stamp(moment: datetime) -> str:
-    """`Sat Nov 14, 7:30 PM EST` — the zone abbreviation is part of every shown time."""
-    return moment.strftime("%a %b %-d, %-I:%M %p %Z")
+    """`Sat Nov 14, 19:30 EST` — the zone abbreviation is part of every shown time. Staff
+    read these worked examples in Settings, so the 24-hour clock."""
+    return f"{staff_datetime(moment, 'D M j,')} {moment.tzname()}"
 
 
 def sample_pickup(now: datetime | None = None) -> datetime:

@@ -378,7 +378,7 @@ def test_board_shows_pacific_abbrev_when_the_trip_is_not_eastern(logged_in_clien
     _trip(pickup_time=time(7, 30), pickup_timezone="America/Los_Angeles")
     body = logged_in_client.get(reverse("dispatch_board"), {"day": DAY.isoformat()}).content
     abbrev = datetime.combine(DAY, time(7, 30), tzinfo=ZoneInfo("America/Los_Angeles")).tzname()
-    assert f"7:30 AM {abbrev}".encode() in body  # PDT or PST, whichever DAY falls in
+    assert f"07:30 {abbrev}".encode() in body  # PDT or PST, whichever DAY falls in
 
 
 # --- fix round 1: named places keep their name on the board -------------------------------

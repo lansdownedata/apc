@@ -8,6 +8,8 @@ from django.conf import settings
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.core.clock import staff_clock
+
 from .models import Reservation
 
 
@@ -87,7 +89,7 @@ def _trip_row(trip: Reservation) -> dict:
     # A named place reads by its name, as on the trip card (the editor keeps it apart).
     addresses = [s.name or s.address for s in stops if s.name or s.address]
     if trip.pickup_time is not None:
-        when = f"{trip.pickup_time:%-I:%M %p} {trip.pickup_tz_abbrev}".strip()
+        when = f"{staff_clock(trip.pickup_time)} {trip.pickup_tz_abbrev}".strip()
     else:
         when = "time TBD"
     return {
