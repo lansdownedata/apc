@@ -569,3 +569,14 @@ def test_the_roll_up_counts_mismatched_flights_as_to_check(iad, united):
         "chip-warn",
     )
     assert (one["state"], one["label"]) == ("not_found", "1 flight to check")
+
+
+def test_the_flight_pill_include_names_the_prefetches_it_relies_on():
+    """The pill words a mismatch by the stop's route position, read from the reservation's
+    prefetched stops: the include's own comment must say so (fix wave C, round 1)."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    src = (root / "templates" / "components" / "flight_pill.html").read_text()
+    head = src[: src.index("{% endcomment %}")]
+    assert "stops" in head and "route_position" in head

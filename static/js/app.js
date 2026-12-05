@@ -3358,6 +3358,21 @@ function reservationEditor(opts = {}) {
       });
     },
     next() { if (this.step < this.steps.length) this.goTo(this.step + 1); },
+    /* A step's "Choose a …" error goes as soon as its field has a value (fix round 1),
+     * rather than staying until the next Next. Called from each checked field's change. */
+    clearFilledError() {
+      if (this.invalidField && this.missingField(this.step) !== this.invalidField) this.invalidField = "";
+    },
+    /* Escape on a time picker can leave its default in the box without firing the input
+     * event x-model listens for, so the draft (and the step check) never saw it. On close,
+     * a value the draft lacks is handed over as that input event. */
+    onPickerClose(el, model) {
+      const fp = el && el._flatpickr;
+      if (!fp) return;
+      fp.config.onClose.push(() => {
+        if (el.value !== (model() || "")) el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    },
     markMissing(field) {
       this.invalidField = field;
       if (!this.$nextTick) return;
@@ -3500,6 +3515,7 @@ function reservationEditor(opts = {}) {
       this.draft.minHours = v ? (this.draft.tripType === "hourly" ? v.hourlyMin : v.transferMin) : 0;
       if (v) this.draft.rate = v.rate;
       this.onHoursChanged();   // the minimum is what's billed until overridden → end time moves
+      this.clearFilledError();
     },
     /* Transfers are same-day unless told otherwise, so the pickup date carries the
        drop-off date with it — one box to fill instead of two.  Give the drop-off its
@@ -3522,6 +3538,7 @@ function reservationEditor(opts = {}) {
       }
       this.mirrorDropoffDate();
       this.onHoursChanged();
+      this.clearFilledError();
     },
     /* An hour covers most point-to-point runs — a starting point to correct, not a
        claim.  It keeps following the pickup until the agent sets a time of their own;
@@ -3539,6 +3556,7 @@ function reservationEditor(opts = {}) {
       }
       this.mirrorDropoffDate();
       this.onHoursChanged();
+      this.clearFilledError();
     },
     onDropoffDateChanged() {
       this.dropoffPinned = !!this.draft.dropoffDate && this.draft.dropoffDate !== this.draft.date;
@@ -3628,6 +3646,10 @@ function reservationEditor(opts = {}) {
       const q = (s.address || "").trim();
       if (!q) { this._stopResults[i] = { open: false, list: [], active: -1 }; return; }
       geocodeSearch(this.acUrl, q, null, null, undefined, !!this.draft.international).then((rs) => {
+        // A late answer opens nothing it no longer belongs to (fix round 1): the list lives on
+        // <body>, so off the Route step it drew as a sliver at the top-left, or over a confirm.
+        if (!this.editorOpen || this.step !== 3 || Alpine.store("modal").open) return;
+        if (this.draft.stops[i] !== s || (s.address || "").trim() !== q) return;
         const list = rankByProximity(rs, null, null);
         this._stopResults[i] = { open: true, list, active: list.length ? 0 : -1 };
       });
@@ -3689,6 +3711,7 @@ function reservationEditor(opts = {}) {
       s.airport = ""; s.airportCode = "";
       if (s.autoName && s.name === s.autoName) s.name = "";
       s.autoName = "";
+      this.clearFilledError();
     },
 
     /* ---- flight verification (spec 2026-08-29 §7.3) ---- */

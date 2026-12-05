@@ -152,14 +152,14 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
               <div data-field="date">
                 <div class="text-[11.5px] text-muted mb-1">Pickup date</div>
                 <input type="text" data-flatpickr data-fp-past placeholder="Select a date"
-                  x-model="draft.date" x-init="initFlatpickr($el)" x-effect="fpSync($el, draft.date)"
+                  x-model="draft.date" x-init="initFlatpickr($el); onPickerClose($el, () => draft.date)" x-effect="fpSync($el, draft.date)"
                   @input="onPickupDateChanged()" class="field text-[13px]">
                 <p x-cloak x-show="invalidField === 'date' && !draft.date" role="alert" class="mt-1 text-[11.5px] text-rose-600">Choose a pickup date</p>
               </div>
               <div data-field="time">
                 <div class="text-[11.5px] text-muted mb-1">Pickup time</div>
                 <input type="text" data-flatpickr-time placeholder="Select a time"
-                  x-model="draft.time" x-init="initFlatpickr($el)" x-effect="fpSync($el, draft.time)"
+                  x-model="draft.time" x-init="initFlatpickr($el); onPickerClose($el, () => draft.time)" x-effect="fpSync($el, draft.time)"
                   @input="onPickupTimeChanged()" class="field text-[13px]">
                 <p x-cloak x-show="invalidField === 'time' && !draft.time" role="alert" class="mt-1 text-[11.5px] text-rose-600">Choose a pickup time</p>
               </div>
@@ -369,14 +369,15 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
                         step body's overflow cut the list off under the last stop once the panel
                         fit its content (fix wave C, I-1). placeStopList() fixes it to the input
                         and follows it on scroll and resize (`body > .sa-drop` in app.css). A
-                        mousedown on a row keeps focus in the input, so the input's blur, which
-                        closes the list, never beats the click that picks a row.
+                        mousedown anywhere on the list (a row, its scrollbar) keeps focus in the
+                        input, so the input's blur, which closes the list, never beats a pick
+                        or a scroll.
                         {% endcomment %}
                         <template x-teleport="body">
-                          <div class="sa-drop" data-stop-list role="listbox" x-show="editorOpen && stopRow(i).open" x-cloak
+                          <div class="sa-drop" data-stop-list role="listbox" x-show="editorOpen && step === 3 && stopRow(i).open" x-cloak
                                x-effect="stopRow(i).open && placeStopList($el, i)"
                                @scroll.window.capture="placeStopList($el, i)" @resize.window="placeStopList($el, i)"
-                               @mousedown="$event.target.closest('.sa-item') && $event.preventDefault()"
+                               @mousedown.prevent
                                @click.outside="closeStopRow(i)">
                             <template x-for="(r, j) in stopRow(i).list" :key="j">
                               {% include "components/_ac_result_row.html" with idx="j" active_expr="stopRow(i).active" choose_expr="chooseStop(i, j)" %}

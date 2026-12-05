@@ -1268,12 +1268,15 @@ def test_the_stop_suggestions_open_on_the_body_above_the_editor(client, agent):
     assert '<template x-teleport="body">' in block[: block.index("data-stop-list")]
     assert 'class="sa-drop"' in drop
     show = re.search(r'x-show="([^"]*)"', drop).group(1)
-    assert "editorOpen" in show and "stopRow(i).open" in show
+    assert "editorOpen" in show and "step === 3" in show and "stopRow(i).open" in show
     assert "placeStopList($el, i)" in re.search(r'x-effect="([^"]*)"', drop).group(1)
     assert '@scroll.window.capture="placeStopList($el, i)"' in drop, "follows a scrolled body"
     assert '@resize.window="placeStopList($el, i)"' in drop
     assert '@click.outside="closeStopRow(i)"' in drop
-    assert "@mousedown" in drop and "preventDefault()" in drop, "a pick keeps the input focused"
+    # Fix round 1: the whole list, so dragging its scrollbar keeps focus (and the list) too.
+    assert re.search(r"@mousedown\.prevent(\s|$)", drop), "a pick or a scroll keeps focus"
+    assert "closest('.sa-item')" not in drop
+    assert "choose_expr" not in drop and "chooseStop(i, j)" in block, "a row click still picks"
     stop_input = block[block.index("<input") :].split(">", 1)[0]
     assert ':data-stop-input="i"' in stop_input
     assert '@blur="closeStopRow(i)"' in stop_input
@@ -1439,3 +1442,101 @@ def test_escape_closes_only_the_top_layer_whatever_order_the_page_put_them_in():
         assert got["confirmOverEditor"] == {**closed, "editor": True}, page
         assert got["confirmOverDrawer"] == {**closed, "editor": False}, page
         assert got["drawerAlone"] == {**closed, "drawer": False}, page
+
+
+# --- fix wave C, round 1: late results, the list's scrollbar, a stale step error ------------
+
+
+def test_a_late_address_result_never_reopens_the_list_off_the_route_step():
+    out = _run(f"""
+      const tick = () => new Promise((r) => setTimeout(r, 0));
+      let answer;
+      ctx.geocodeSearch = () => new Promise((r) => {{ answer = r; }});
+      ctx.rankByProximity = (rs) => rs;
+      const hits = [{{ display_name: "Dulles" }}];
+      const modal = {{ open: false }};
+      ctx.Alpine = {{ store: () => ({{ open: modal.open, confirm: (o) => calls.confirm.push(o),
+                                       push: () => {{}} }}) }};
+      const ed = make({{ reservations: [{_trip(passengerList=_NAMED)}] }});
+      ed.editReservation(7); ed.goTo(3);
+
+      ed.draft.stops[0].address = "Dul"; ed.searchStop(0);
+      answer(hits); await tick();
+      out.onRoute = ed.stopRow(0).open;
+
+      ed.closeStopRow(0); ed.searchStop(0); ed.goTo(2);
+      answer(hits); await tick();
+      out.afterStepChange = ed.stopRow(0).open;
+
+      ed.goTo(3); ed.searchStop(0); modal.open = true;
+      answer(hits); await tick();
+      out.underConfirm = ed.stopRow(0).open;
+      modal.open = false;
+
+      ed.searchStop(0); ed.draft.stops[0].address = "Dulles Air";
+      answer(hits); await tick();
+      out.staleQuery = ed.stopRow(0).open;
+
+      ed.searchStop(1); ed.closeEditor();
+      answer(hits); await tick();
+      out.afterClose = ed.stopRow(1).open;
+    """)
+    assert out == {
+        "onRoute": True,
+        "afterStepChange": False,
+        "underConfirm": False,
+        "staleQuery": False,
+        "afterClose": False,
+    }
+
+
+def test_a_step_error_goes_once_its_field_has_a_value():
+    out = _run(
+        _ON_WHEN_AND_WHO
+        + """
+      ed.draft.time = "";
+      ed.next(); await tick();
+      out.shown = ed.invalidField;
+      ed.draft.time = "09:00"; ed.onPickupTimeChanged();
+      out.afterTime = ed.invalidField;
+      ed.draft.date = ""; ed.next(); await tick();
+      ed.draft.date = "2027-01-11"; ed.onPickupDateChanged();
+      out.afterDate = ed.invalidField;
+      ed.draft.vehicle = ""; ed.next(); await tick();
+      ed.draft.vehicle = 3; ed.applyVehicleRateCard();
+      out.afterVehicle = ed.invalidField;
+    """
+    )
+    assert out == {"shown": "time", "afterTime": "", "afterDate": "", "afterVehicle": ""}
+
+
+def test_a_picker_that_closes_on_a_value_the_draft_lacks_hands_it_over():
+    """Escape on a time picker can leave its default in the box without the input event
+    x-model listens for; closing hands the value over, which clears the step error."""
+    out = _run("""
+      ctx.Event = class { constructor(type) { this.type = type; } };
+      const ed = make({});
+      const sent = [];
+      const el = { value: "", _flatpickr: { config: { onClose: [] } },
+                   dispatchEvent: (e) => sent.push(e.type) };
+      let model = "";
+      ed.onPickerClose(el, () => model);
+      const close = () => el._flatpickr.config.onClose.forEach((f) => f());
+      close();
+      out.unchanged = sent.length;
+      el.value = "12:00"; close();
+      out.changed = sent.slice();
+      model = "12:00"; close();
+      out.synced = sent.length;
+      ed.onPickerClose({}, () => "");
+      out.noPicker = true;
+    """)
+    assert out == {"unchanged": 0, "changed": ["input"], "synced": 1, "noPicker": True}
+
+
+def test_the_pickup_pickers_hand_their_value_over_on_close(client, agent):
+    editor = _editor_html(client, agent)
+    for field in ("draft.date", "draft.time"):
+        tag = editor[: editor.index(f'x-model="{field}"')]
+        tag = editor[tag.rindex("<input") :].split('class="', 1)[0]  # "=>" holds a ">"
+        assert f"onPickerClose($el, () => {field})" in tag, field

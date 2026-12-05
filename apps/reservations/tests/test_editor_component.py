@@ -234,11 +234,13 @@ const ctx = {
     return Promise.resolve([{ display_name: q + (intl ? " (world)" : " (us)") }]);
   },
   rankByProximity: (rs) => rs,
+  Alpine: { store: () => ({ open: false }) },
 };
 vm.createContext(ctx);
 const ed = vm.runInContext(fs.readFileSync(0, "utf8") + `
   const ed = reservationEditor({ acUrl: "/ac/" });
   ed.draft = { international: false, stops: [{ address: "Heathrow" }, { address: "The Ritz" }] };
+  ed.editorOpen = true; ed.step = 3;  // results only open a list on the Route step
   ed;
 `, ctx);
 ed.searchStop(0);
