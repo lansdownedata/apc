@@ -1164,7 +1164,7 @@ class Flight(TimeStampedModel):
         clock = staff_clock(self.local(self.best_at)) if self.best_at else ""
         sched_clock = staff_clock(self.local(self.scheduled_at)) if self.scheduled_at else ""
         compact_abbr = abbr
-        warning = ""
+        warning = warning_final = ""
         other = self.other_airport_label
         verb = "Arrives" if arriving else "Departs"
         prep = "from" if arriving else "to"
@@ -1217,14 +1217,15 @@ class Flight(TimeStampedModel):
             ]
             moving = "arriving at" if arriving else "departing from"
             missing = f"No {code} {moving} {self.airport.iata} on {when}."
+            warning_final = (
+                f"{missing} Check the flight number and the airport: the flight may use "
+                "a different airport."
+            )
             if recheck_after:
                 other = "a departing" if arriving else "an arriving"
                 warning = f"{missing} Still checking whether it is {other} flight…"
             else:
-                warning = (
-                    f"{missing} Check the flight number and the airport: the flight may use "
-                    "a different airport."
-                )
+                warning = warning_final
         elif state == "wrong_direction":
             label, warning = self._wrong_direction_copy(position)
             at = self.opposite_at
@@ -1244,7 +1245,13 @@ class Flight(TimeStampedModel):
             "label_compact": label.replace(f" {compact_abbr}", "") if compact_abbr else label,
             "detail": " · ".join(p for p in parts if p),
             "warning": warning,
-            **({"recheck_after": recheck_after} if recheck_after and state == "not_found" else {}),
+            # A pending look the other way: when to ask again, and what to say if that
+            # second ask gets no answer at all (the editor swaps to it, fix round 2).
+            **(
+                {"recheck_after": recheck_after, "warning_final": warning_final}
+                if recheck_after and state == "not_found"
+                else {}
+            ),
             "code": code,
             "direction": self.direction,
             "status": self.status,

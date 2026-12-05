@@ -284,6 +284,7 @@ def test_a_rate_limited_second_call_is_still_a_200(staff, iad, united):
     assert resp.status_code == 200
     assert resp.json()["state"] == "not_found"
     assert resp.json()["recheck_after"] == 12
+    assert resp.json()["warning_final"].endswith("the flight may use a different airport.")
     assert resp.json()["warning"] == (
         "No UA 123 arriving at IAD on Oct 15. Still checking whether it is a departing flight…"
     )

@@ -106,6 +106,10 @@ def test_a_failed_second_call_asks_the_editor_to_check_again(iad, united, now, c
     )
     assert not Flight.objects.filter(direction="departure").exists()
     assert "opposite_direction" not in Flight.objects.get(direction="arrival").raw
+    assert pill["warning_final"] == (
+        "No UA 918 arriving at IAD on Oct 15. "
+        "Check the flight number and the airport: the flight may use a different airport."
+    ), "what the editor shows if its re-check gets no answer (fix round 2)"
 
 
 def test_still_checking_mirrors_for_a_departing_stop(iad, united, now):
@@ -114,6 +118,16 @@ def test_still_checking_mirrors_for_a_departing_stop(iad, united, now):
     assert pill["warning"] == (
         "No UA 918 departing from IAD on Oct 15. Still checking whether it is an arriving flight…"
     )
+    assert pill["warning_final"] == (
+        "No UA 918 departing from IAD on Oct 15. "
+        "Check the flight number and the airport: the flight may use a different airport."
+    )
+
+
+def test_only_a_pending_pill_carries_a_final_warning(iad, united, now):
+    with _answers(av.NOT_FOUND, av.NOT_FOUND):
+        pill = _verify(iad, united).pill(position="pickup")
+    assert "warning_final" not in pill and "recheck_after" not in pill
 
 
 def test_the_recheck_spends_one_call_on_the_other_way_only(iad, united, now):

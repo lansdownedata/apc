@@ -3700,9 +3700,10 @@ function reservationEditor(opts = {}) {
       return "Check this flight with aviationstack";
     },
     async verifyStop(i, recheck = false) {
-      if (!this.canVerify(i)) return;
       const s = this.draft.stops[i];
       const key = this.flightKey(i);
+      if (!recheck) this.cancelRechecks(s);  // a manual check replaces a pending one
+      if (!this.canVerify(i)) return recheck ? this.endRecheck(s, key) : undefined;
       s.verifying = true;
       const pill = await verifyFlight({
         airport: s.airport, airline: s.airline, flight: s.flight,
@@ -3711,25 +3712,40 @@ function reservationEditor(opts = {}) {
       });
       s.verifying = false;
       if (pill) s.verify = { key, pill };
+      else if (recheck) this.endRecheck(s, key);
       if (pill && pill.recheck_after && !recheck) this.scheduleRecheck(s, key, pill.recheck_after);
+    },
+    /* The automatic re-check got no answer (network, a 503, or the stop can't be verified
+     * any more): nothing is still checking, so a pill that says so for this key swaps to
+     * the final not-found wording the server sent with it. */
+    endRecheck(s, key) {
+      const v = s.verify;
+      if (!v || v.key !== key || !v.pill.recheck_after) return;
+      const { recheck_after: _wait, warning_final: final, ...pill } = v.pill;
+      s.verify = { key, pill: { ...pill, warning: final || pill.warning } };
     },
     /* "Still checking": the look the other way was refused (aviationstack's ~11 s spacing),
      * so verify this stop once more after the server's delay, by itself. Only while the
      * editor is open and the flight is the one that was checked; its answer is final (the
      * server never asks again on a recheck), so this can't loop. */
-    _rechecks: [],
+    _rechecks: [],  // { id, stop }: at most one per stop
     scheduleRecheck(s, key, seconds) {
+      this.cancelRechecks(s);
       const id = setTimeout(() => {
-        this._rechecks = this._rechecks.filter((x) => x !== id);
+        this._rechecks = this._rechecks.filter((x) => x.id !== id);
         const i = this.draft.stops.indexOf(s);
         if (!this.editorOpen || i < 0 || this.flightKey(i) !== key) return;
         return this.verifyStop(i, true);
       }, seconds * 1000);
-      this._rechecks.push(id);
+      this._rechecks.push({ id, stop: s });
     },
-    cancelRechecks() {
-      this._rechecks.forEach((id) => clearTimeout(id));
-      this._rechecks = [];
+    /* Every pending re-check, or only `stop`'s. */
+    cancelRechecks(stop = null) {
+      this._rechecks = this._rechecks.filter((x) => {
+        if (stop && x.stop !== stop) return true;
+        clearTimeout(x.id);
+        return false;
+      });
     },
 
     /* Override hours replace the rate-card minimum when set — even downward. */

@@ -1162,3 +1162,65 @@ def test_a_jump_from_when_and_who_asks_before_a_later_step_stops_it():
     assert out["reached"] == 4
     assert out["asked"] == [2, 1]
     assert out["after"] == [3, "pickup"], "then the walk stops where the route is missing"
+
+
+# --- fix round 2 -----------------------------------------------------------------------------
+
+_PENDING = (
+    '{ state: "not_found", warning: "Still checking", warning_final: "Final", recheck_after: 12 }'
+)
+
+
+def test_a_re_check_with_no_answer_ends_with_the_final_warning():
+    """A failed automatic re-check (network, 503) must not leave "Still checking" on
+    screen: the pending pill swaps to the final wording the server sent with it."""
+    out = _run(
+        _RECHECK
+        + f"""
+      replies[0] = {_PENDING};
+      replies[1] = null;
+      const ed = make({{ reservations: [{_airport_trip_json()}] }});
+      ed.editReservation(7);
+      await ed.verifyStop(0);
+      await timers[0].fn();
+      const pill = ed.verifyPill(0);
+      out.after = [pill.warning, "recheck_after" in pill, "warning_final" in pill, sent.length];
+      out.timers = timers.length;
+    """
+    )
+    assert out["after"] == ["Final", False, False, 2]
+    assert out["timers"] == 1
+
+
+def test_a_re_check_that_can_no_longer_verify_also_ends_the_wait():
+    out = _run(
+        _RECHECK
+        + f"""
+      replies[0] = {_PENDING};
+      const ed = make({{ reservations: [{_airport_trip_json()}] }});
+      ed.editReservation(7);
+      await ed.verifyStop(0);
+      ed.draft.stops[0].verifying = true;  // canVerify() is false when the timer fires
+      await timers[0].fn();
+      out.after = [ed.verifyPill(0).warning, sent.length];
+    """
+    )
+    assert out["after"] == ["Final", 1]
+
+
+def test_a_manual_verify_cancels_the_pending_re_check():
+    out = _run(
+        _RECHECK
+        + f"""
+      replies[0] = {_PENDING};
+      replies[1] = {_PENDING};
+      const ed = make({{ reservations: [{_airport_trip_json()}] }});
+      ed.editReservation(7);
+      await ed.verifyStop(0);
+      await ed.verifyStop(0);
+      out.live = timers.filter((t) => !t.cleared).length;
+      out.firstCleared = timers[0].cleared;
+      out.manual = sent.map((p) => p.recheck);
+    """
+    )
+    assert out == {"live": 1, "firstCleared": True, "manual": [False, False]}
