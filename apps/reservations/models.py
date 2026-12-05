@@ -1141,14 +1141,16 @@ class Flight(TimeStampedModel):
             stop = f"This stop is set to {FlightDirection(self.direction).label}."
         return label, f"{movement}{f' at {when}' if when else ''}. {stop}"
 
-    def pill(self, position: str = "") -> dict:
+    def pill(self, position: str = "", recheck_after: int | None = None) -> dict:
         """Everything a surface needs to draw this flight (spec §7.1) — the template include
         and the verify endpoint both emit exactly this, so the copy lives here once.
 
         Staff-only, so its label and detail read the 24-hour staff clock (`17:35 EDT`);
         `time_local` / `scheduled_local` stay the shared 12-hour values. `position` is the
         stop's place on the route ("pickup", "dropoff", else a middle stop) and only words
-        the `warning`, the line the editor shows under a flight that doesn't fit its stop."""
+        the `warning`, the line the editor shows under a flight that doesn't fit its stop.
+        `recheck_after` (seconds, from `flights.verify`) means the look the other way is
+        still to come: a not-found pill then says so and carries it for the editor."""
         arriving = self.direction == FlightDirection.ARRIVAL
         state = self.pill_state
         code = self.code
@@ -1211,11 +1213,16 @@ class Flight(TimeStampedModel):
                 f"No {code} {'arriving' if arriving else 'departing'} at {self.airport.iata} "
                 f"on {when}{clause}. Check the number, or the flight may use another airport."
             ]
-            warning = (
-                f"No {code} {'arriving' if arriving else 'departing'} at {self.airport.iata} "
-                f"on {when}. Check the flight number and the airport: the flight may use a "
-                "different airport."
-            )
+            moving = "arriving at" if arriving else "departing from"
+            missing = f"No {code} {moving} {self.airport.iata} on {when}."
+            if recheck_after:
+                other = "a departing" if arriving else "an arriving"
+                warning = f"{missing} Still checking whether it is {other} flight…"
+            else:
+                warning = (
+                    f"{missing} Check the flight number and the airport: the flight may use "
+                    "a different airport."
+                )
         elif state == "wrong_direction":
             label, warning = self._wrong_direction_copy(position)
             at = self.opposite_at
@@ -1235,6 +1242,7 @@ class Flight(TimeStampedModel):
             "label_compact": label.replace(f" {compact_abbr}", "") if compact_abbr else label,
             "detail": " · ".join(p for p in parts if p),
             "warning": warning,
+            **({"recheck_after": recheck_after} if recheck_after and state == "not_found" else {}),
             "code": code,
             "direction": self.direction,
             "status": self.status,

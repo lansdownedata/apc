@@ -3289,7 +3289,8 @@ function reservationEditor(opts = {}) {
     stepDone(n) { return n !== this.step && n <= this.furthestStep && this.stepValid(n); },
     /* Forward on a new trip checks each step it passes and stops on the first gap. */
     goTo(n) {
-      if (this.draftIsNew && n > this.step) {
+      const forward = n > this.step;
+      if (this.draftIsNew && forward) {
         for (let k = this.step; k < n; k++) {
           const missing = this.missingField(k);
           if (missing) {
@@ -3297,12 +3298,17 @@ function reservationEditor(opts = {}) {
             this.markMissing(missing);
             return;
           }
+          // Leaving "When & who": ask before a later step can stop the walk.
+          if (k === this.step && this.mustAskAboutPassengers()) return this.askAboutPassengers(n);
         }
+      } else if (forward && this.mustAskAboutPassengers()) {
+        return this.askAboutPassengers(n);
       }
-      if (n > this.step && this.step === 2 && !this.passengersSkipped
-          && !this.namedPassengerCount()) return this.askAboutPassengers(n);
       this.invalidField = "";
       this.showStep(n);
+    },
+    mustAskAboutPassengers() {
+      return this.step === 2 && !this.passengersSkipped && !this.namedPassengerCount();
     },
     /* Leaving "When & who" with nobody named (feedback A8): texts would go to the booking
      * contact, so ask once per opening. After the step's own checks, never on Back, never
@@ -3428,6 +3434,7 @@ function reservationEditor(opts = {}) {
      * without having saved anything leaves the screen alone. */
     closeEditor() {
       this.editorOpen = false;
+      this.cancelRechecks();
       const drawerUrl = this.returnDrawerUrl;
       const saved = this.savedSomething;
       this.returnDrawerUrl = null;
@@ -3603,16 +3610,22 @@ function reservationEditor(opts = {}) {
     /* A point of interest names the stop (feedback A4): its name goes in the place-name
      * field and its street, when the result has one, in the address. Never over a name
      * staff typed: only an empty name, or the one this editor filled in last time for this
-     * stop (`autoName`, client-only). An airport or a plain street leaves the name alone.
+     * stop (`autoName`, client-only). An airport or a plain street clears that auto-filled
+     * name and leaves a typed one alone.
      * The shared formatAddressLine is untouched: the public widget and portals use it. */
     chooseStop(i, j) {
       const row = this.stopRow(i); const r = row.list[j]; if (!r) return;
       const s = this.draft.stops[i];
       const place = !r.is_airport && r.landmark_name ? r.landmark_name : "";
       s.address = formatAddressLine(place && r.line1 ? { ...r, landmark_name: "" } : r);
-      if (place && (!(s.name || "").trim() || s.name === s.autoName)) {
+      const ownName = !!s.autoName && s.name === s.autoName;
+      if (place && (!(s.name || "").trim() || ownName)) {
         s.name = place;
         s.autoName = place;
+      } else if (!place) {
+        // A street or an airport: the place the editor named is gone, so is its name.
+        if (ownName) s.name = "";
+        s.autoName = "";
       }
       s.lat = r.latitude || ""; s.lng = r.longitude || "";
       // Picked from the airport directory → the flight row appears for this stop.
@@ -3624,6 +3637,13 @@ function reservationEditor(opts = {}) {
       this._stopResults[i] = { open: false, list: [], active: -1 };
     },
     closeStopRow(i) { this._stopResults[i] = { open: false, list: [], active: -1 }; },
+    /* Typing in the address by hand: it is no longer the airport or the place picked, so
+     * the airport fields go, and so does a name the editor filled in for that place. */
+    onStopAddressInput(s) {
+      s.airport = ""; s.airportCode = "";
+      if (s.autoName && s.name === s.autoName) s.name = "";
+      s.autoName = "";
+    },
 
     /* ---- flight verification (spec 2026-08-29 §7.3) ---- */
     /* The ends are fixed by position — a pickup meets an arrival, a drop-off catches a
@@ -3679,7 +3699,7 @@ function reservationEditor(opts = {}) {
       if (this.draft.date < localDate(new Date())) return "Trip date has passed";
       return "Check this flight with aviationstack";
     },
-    async verifyStop(i) {
+    async verifyStop(i, recheck = false) {
       if (!this.canVerify(i)) return;
       const s = this.draft.stops[i];
       const key = this.flightKey(i);
@@ -3687,10 +3707,29 @@ function reservationEditor(opts = {}) {
       const pill = await verifyFlight({
         airport: s.airport, airline: s.airline, flight: s.flight,
         direction: this.stopDirection(i), date: this.draft.date,
-        time: this.verifyTime(i), position: this.stopPosition(i),
+        time: this.verifyTime(i), position: this.stopPosition(i), recheck,
       });
       s.verifying = false;
       if (pill) s.verify = { key, pill };
+      if (pill && pill.recheck_after && !recheck) this.scheduleRecheck(s, key, pill.recheck_after);
+    },
+    /* "Still checking": the look the other way was refused (aviationstack's ~11 s spacing),
+     * so verify this stop once more after the server's delay, by itself. Only while the
+     * editor is open and the flight is the one that was checked; its answer is final (the
+     * server never asks again on a recheck), so this can't loop. */
+    _rechecks: [],
+    scheduleRecheck(s, key, seconds) {
+      const id = setTimeout(() => {
+        this._rechecks = this._rechecks.filter((x) => x !== id);
+        const i = this.draft.stops.indexOf(s);
+        if (!this.editorOpen || i < 0 || this.flightKey(i) !== key) return;
+        return this.verifyStop(i, true);
+      }, seconds * 1000);
+      this._rechecks.push(id);
+    },
+    cancelRechecks() {
+      this._rechecks.forEach((id) => clearTimeout(id));
+      this._rechecks = [];
     },
 
     /* Override hours replace the rate-card minimum when set — even downward. */

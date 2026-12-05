@@ -12,7 +12,7 @@ Column widths are kept in sync with `_COLUMNS` in apps/dispatch/views.py by hand
     data-pu="{{ trip.pickup_time|time:'H:i'|default:'00:00' }}"
     data-conf="{{ trip.la_confirmation|default:trip.reference }}"
     data-coverage="{{ trip.coverage }}"
-    data-tokens="{{ trip.lead.contact.name|lower }} {{ trip.reference|lower }} {{ trip.pk|add:600000 }} {{ trip.pk }} {{ trip.la_confirmation|lower }} {{ trip.vehicle.name|default:''|lower }}{% if a.is_in_house and a.vehicle %} {{ a.vehicle.name|lower }}{% endif %}{% if a %} {{ a.provider_name|lower }}{% endif %} {{ trip.pickup_stop.address|default:''|lower }} {{ trip.dropoff_stop.address|default:''|lower }} {% if trip.trip_type == 'hourly' %}hourly{% elif trip.pickup_stop.airport_id or trip.dropoff_stop.airport_id %}airport{% else %}p2p point-to-point{% endif %} {% if trip.coverage == 'uncovered' %}unassigned{% else %}{{ trip.coverage_state }}{% endif %}{% if trip.circling_at %} circling{% endif %}{% if trip.needs_farm_out %} farm-out{% endif %} {{ trip.passengers }}"
+    data-tokens="{{ trip.lead.contact.name|lower }} {{ trip.reference|lower }} {{ trip.pk|add:600000 }} {{ trip.pk }} {{ trip.la_confirmation|lower }} {{ trip.vehicle.name|default:''|lower }}{% if a.is_in_house and a.vehicle %} {{ a.vehicle.name|lower }}{% endif %}{% if a %} {{ a.provider_name|lower }}{% endif %} {{ trip.pickup_stop.name|default:''|lower }} {{ trip.pickup_stop.address|default:''|lower }} {{ trip.dropoff_stop.name|default:''|lower }} {{ trip.dropoff_stop.address|default:''|lower }} {% if trip.trip_type == 'hourly' %}hourly{% elif trip.pickup_stop.airport_id or trip.dropoff_stop.airport_id %}airport{% else %}p2p point-to-point{% endif %} {% if trip.coverage == 'uncovered' %}unassigned{% else %}{{ trip.coverage_state }}{% endif %}{% if trip.circling_at %} circling{% endif %}{% if trip.needs_farm_out %} farm-out{% endif %} {{ trip.passengers }}"
     data-pax="{{ trip.passengers }}"
     data-total="{{ trip.line_total|stringformat:'012.2f' }}"
     data-passenger="{{ trip.lead.contact.name|lower }}"
@@ -58,13 +58,16 @@ Column widths are kept in sync with `_COLUMNS` in apps/dispatch/views.py by hand
   {# SVC — hourly / airport / P2P, derived from the trip + its route ends #}
   <td class="min-w-[68px] px-3 text-muted">{% if trip.trip_type == 'hourly' %}Hourly{% elif trip.pickup_stop.airport_id or trip.dropoff_stop.airport_id %}Airport{% else %}P2P{% endif %}</td>
 
-  {# ROUTING — each end truncates on its own so the drop-off is never hidden #}
-  <td class="px-3 text-muted"
-      title="{{ trip.pickup_stop.address|default:'—' }} → {{ trip.dropoff_stop.address|default:'—' }}">
+  {% comment %} ROUTING — each end truncates on its own so the drop-off is never hidden. A
+     named place reads by its name (the editor keeps it apart from the street), as on the
+     trip card; the selector's pickup_stop/dropoff_stop already carry both. {% endcomment %}
+  {% firstof trip.pickup_stop.name trip.pickup_stop.address "—" as pickup_place %}
+  {% firstof trip.dropoff_stop.name trip.dropoff_stop.address "—" as dropoff_place %}
+  <td class="px-3 text-muted" title="{{ pickup_place }} → {{ dropoff_place }}">
     <div class="flex items-center gap-1.5 max-w-[380px]">
-      <span class="truncate">{{ trip.pickup_stop.address|default:"—" }}</span>
+      <span class="truncate">{{ pickup_place }}</span>
       <span class="text-muted/40 shrink-0">→</span>
-      <span class="truncate">{{ trip.dropoff_stop.address|default:"—" }}</span>
+      <span class="truncate">{{ dropoff_place }}</span>
     </div>
   </td>
 

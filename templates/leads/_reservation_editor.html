@@ -351,7 +351,7 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
                         <input x-model="s.address"
                           :placeholder="i === 0 ? 'Pickup address' : (i === draft.stops.length - 1 ? 'Drop-off address' : 'Stop address')"
                           autocomplete="off" data-1p-ignore data-lpignore="true"
-                          @input="s.airport = ''; s.airportCode = ''"
+                          @input="onStopAddressInput(s)"
                           @input.debounce.300ms="searchStop(i)"
                           @focus="stopRow(i).list.length && (stopRow(i).open = true)"
                           :data-field="i === 0 ? 'pickup' : (i === draft.stops.length - 1 ? 'dropoff' : null)"

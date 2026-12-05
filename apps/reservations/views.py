@@ -335,7 +335,8 @@ def flight_verify(request) -> JsonResponse:
 
     `flights.verify` looks the other way once when the stop's direction is not found; the
     optional `position` ("pickup" / "dropoff", else a middle stop) only words the pill's
-    warning about that.
+    warning about that, and `recheck` marks the editor's one automatic re-verify after a
+    pill came back with `recheck_after`.
     """
     try:
         payload = json.loads(request.body)
@@ -374,13 +375,14 @@ def flight_verify(request) -> JsonResponse:
     except ValueError:
         preferred = None
     try:
-        flight = flights.verify(
+        result = flights.verify(
             airline=airline,
             flight_number=flight_number,
             airport=airport,
             direction=direction,
             flight_date=flight_date,
             preferred_time=preferred,
+            recheck=payload.get("recheck") is True,
         )
     except FlightLookupError as exc:
         return _bad(exc.message, exc.code)
@@ -392,6 +394,6 @@ def flight_verify(request) -> JsonResponse:
         )
     stop_id = _pk(payload.get("stop"))
     if stop_id is not None:
-        flights.link_stop(stop_id, flight)
+        flights.link_stop(stop_id, result.flight)
     position = str(payload.get("position") or "")
-    return JsonResponse(flight.pill(position=position if position in PILL_POSITIONS else ""))
+    return JsonResponse(result.pill(position=position if position in PILL_POSITIONS else ""))

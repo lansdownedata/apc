@@ -171,7 +171,7 @@ const calls = { confirm: [], alert: [], toast: [], reload: 0 };
 let nextResponse = { ok: true, status: 200, text: "" };
 const ctx = {
   calls,
-  JSON, Math, Number, String, Date, Promise, Object, Array, isNaN, setTimeout,
+  JSON, Math, Number, String, Date, Promise, Object, Array, isNaN, setTimeout, clearTimeout,
   window: {
     location: { reload: () => { calls.reload += 1; } },
     dispatchEvent: () => {},
@@ -481,6 +481,7 @@ def test_the_service_dropdown_escapes_the_scrolling_body(client, agent):
     z = int(re.search(r"z-index:\s*(\d+)", rule.group(1)).group(1))
     assert 58 < z < 70, "above the editor (z-58), below the toasts (z-70)"
     assert "min-width: 0" in rule.group(1), "not 100% of the page wide"
+    assert "max-width: none" in rule.group(1), "as wide as its control, not capped at 17rem"
 
 
 def test_init_tom_selects_moves_a_flagged_dropdown_to_the_body():
@@ -994,3 +995,144 @@ def test_a_saved_trip_asks_when_jumping_ahead_from_when_and_who():
     assert out["asked"] == [2, 1]
     assert out["after"] == 4
     assert out["once"] == [3, 1]
+
+
+# --- fix round 1 -----------------------------------------------------------------------------
+
+
+def test_an_auto_filled_name_leaves_with_its_place():
+    """Fix 1: a street, an airport or a hand-edited address no longer describes the place
+    the editor named; a name staff typed stays whatever happens to the address."""
+    out = _run(
+        """
+      const ed = make({ vehicles: [] });
+      ed.newReservation();
+      const s = ed.draft.stops[0];
+      const pick = (r) => {
+        ed._stopResults[0] = { open: true, list: [r], active: 0 };
+        ed.chooseStop(0, 0);
+        return [s.name, s.autoName || ""];
+      };
+      const hayAdams = { landmark_name: "The Hay-Adams", line1: "800 16th Street Northwest",
+        city: "Washington", state: "DC", postal: "20006" };
+      const street = { landmark_name: "", line1: "42748 Big Spruce Square",
+        city: "Leesburg", state: "VA", postal: "20176" };
+      const dulles = { is_airport: true, airport_id: 9, airport_code: "IAD",
+        has_scheduled_service: true, landmark_name: "Washington Dulles International Airport",
+        line1: "", city: "Dulles", state: "VA", postal: "" };
+      pick(hayAdams); out.thenStreet = pick(street);
+      pick(hayAdams); out.thenAirport = pick(dulles);
+      pick(hayAdams); s.address = "800 16th St NW, Suite 2"; ed.onStopAddressInput(s);
+      out.thenTyped = [s.name, s.autoName || "", s.airport, s.airportCode];
+      s.name = "Smith wedding"; out.typedName = pick(street);
+      pick(dulles); ed.onStopAddressInput(s);
+      out.typedNameAfterEdit = [s.name, s.airport];
+    """,
+        helpers=("formatAddressLine",),
+    )
+    assert out["thenStreet"] == ["", ""]
+    assert out["thenAirport"] == ["", ""]
+    assert out["thenTyped"] == ["", "", "", ""]
+    assert out["typedName"] == ["Smith wedding", ""]
+    assert out["typedNameAfterEdit"] == ["Smith wedding", ""]
+
+
+def test_typing_in_the_address_goes_through_the_one_handler():
+    src = EDITOR.read_text()
+    assert '@input="onStopAddressInput(s)"' in src
+    assert "@input=\"s.airport = ''; s.airportCode = ''\"" not in src
+
+
+_RECHECK = """
+      const timers = [];
+      ctx.setTimeout = (fn, ms) => {
+        timers.push({ fn, ms, cleared: false });
+        return timers.length;
+      };
+      ctx.clearTimeout = (id) => { if (timers[id - 1]) timers[id - 1].cleared = true; };
+      const sent = [];
+      const replies = [
+        { state: "not_found", warning: "Still checking", recheck_after: 12 },
+        { state: "wrong_direction", warning: "W", recheck_after: 12 },
+      ];
+      ctx.verifyFlight = async (payload) => {
+        sent.push(payload);
+        return replies[sent.length - 1];
+      };
+"""
+
+
+def _airport_trip_json() -> str:
+    return _trip(stops=[_airport_stop(), {"address": "B"}])
+
+
+def test_a_still_checking_pill_re_verifies_once_by_itself():
+    out = _run(
+        _RECHECK
+        + f"""
+      const ed = make({{ reservations: [{_airport_trip_json()}] }});
+      ed.editReservation(7);
+      await ed.verifyStop(0);
+      out.first = [ed.verifyPill(0).warning, timers.map((t) => t.ms), !!sent[0].recheck];
+      await timers[0].fn();
+      out.second = [ed.verifyPill(0).warning, sent.length, sent[1].recheck, timers.length];
+    """
+    )
+    assert out["first"] == ["Still checking", [12000], False]
+    assert out["second"] == ["W", 2, True, 1], "one automatic re-verify, never a loop"
+
+
+def test_the_automatic_re_verify_is_dropped_when_the_flight_changes():
+    out = _run(
+        _RECHECK
+        + f"""
+      const ed = make({{ reservations: [{_airport_trip_json()}] }});
+      ed.editReservation(7);
+      await ed.verifyStop(0);
+      ed.draft.stops[0].flight = "919";
+      await timers[0].fn();
+      out.calls = sent.length;
+      out.pill = ed.verifyPill(0);
+    """
+    )
+    assert out == {"calls": 1, "pill": None}
+
+
+def test_closing_the_editor_cancels_the_automatic_re_verify():
+    out = _run(
+        _RECHECK
+        + f"""
+      const ed = make({{ reservations: [{_airport_trip_json()}] }});
+      ed.editReservation(7);
+      await ed.verifyStop(0);
+      ed.closeEditor();
+      out.cleared = timers[0].cleared;
+      await timers[0].fn();
+      out.calls = sent.length;
+    """
+    )
+    assert out == {"cleared": True, "calls": 1}
+
+
+def test_a_jump_from_when_and_who_asks_before_a_later_step_stops_it():
+    """Fix 6: leaving step 2 forwards asks, whatever step the walk then stops on."""
+    out = _run(
+        _ON_WHEN_AND_WHO
+        + """
+      ed.draft.passengerList.push({ name: "Ann", mobile: "", lead: false });
+      ed.next();
+      ed.draft.stops[0].address = "Dulles"; ed.draft.stops[1].address = "The Hay-Adams";
+      ed.next();
+      out.reached = ed.step;
+      ed.goTo(2);
+      ed.draft.passengerList[0].name = "";
+      ed.draft.stops[0].address = "";
+      ed.goTo(4); await tick();
+      out.asked = [ed.step, calls.confirm.length];
+      calls.confirm[0].onConfirm();
+      out.after = [ed.step, ed.invalidField];
+    """
+    )
+    assert out["reached"] == 4
+    assert out["asked"] == [2, 1]
+    assert out["after"] == [3, "pickup"], "then the walk stops where the route is missing"

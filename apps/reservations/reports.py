@@ -84,7 +84,8 @@ def _trip_row(trip: Reservation) -> dict:
     `stops.order_by(...)`, which bypasses the prefetch and costs two queries per trip.
     """
     stops = sorted(trip.stops.all(), key=lambda s: s.sequence)
-    addresses = [s.address for s in stops if s.address]
+    # A named place reads by its name, as on the trip card (the editor keeps it apart).
+    addresses = [s.name or s.address for s in stops if s.name or s.address]
     if trip.pickup_time is not None:
         when = f"{trip.pickup_time:%-I:%M %p} {trip.pickup_tz_abbrev}".strip()
     else:

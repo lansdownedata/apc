@@ -58,7 +58,7 @@
         <div><dt class="text-[10.5px] text-muted">Passengers</dt><dd class="font-medium num">{{ trip.passengers }}</dd></div>
         <div><dt class="text-[10.5px] text-muted">Scheduled</dt><dd class="font-medium num">{{ trip.pickup_date|date:"M j" }}, {{ trip.pickup_time|time:"g:i A" }} {{ tz_abbr }}</dd></div>
         <div><dt class="text-[10.5px] text-muted">Rate · trip total</dt><dd class="font-medium num">${{ trip.rate|floatformat:2|intcomma }}/hr · ${{ trip.line_total|floatformat:2|intcomma }}</dd></div>
-        <div class="col-span-2 sm:col-span-4"><dt class="text-[10.5px] text-muted">Route</dt><dd>{% for s in stops %}{% if not forloop.first %} → {% endif %}{{ s.address }}{% endfor %}</dd></div>
+        <div class="col-span-2 sm:col-span-4"><dt class="text-[10.5px] text-muted">Route</dt><dd>{% for s in stops %}{% if not forloop.first %} → {% endif %}{{ s.name|default:s.address }}{% endfor %}</dd></div>
       </dl>
       {% if processing %}
       <div class="mt-3 max-w-md" data-price-lines>

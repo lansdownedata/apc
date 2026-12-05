@@ -423,7 +423,7 @@ def test_an_opposite_that_was_not_found_either_leaves_not_found(iad, united):
         "No UA 123 arriving at IAD on Oct 15. "
         "Check the flight number and the airport: the flight may use a different airport."
     )
-    assert departing["warning"].startswith("No UA 7 departing at IAD on Oct 15. ")
+    assert departing["warning"].startswith("No UA 7 departing from IAD on Oct 15. ")
     assert row.pill()["state"] == "not_found"
 
 

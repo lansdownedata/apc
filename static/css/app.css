@@ -484,8 +484,9 @@ header, aside, main, .wash-gold {
 }
 /* A list opened on <body> (searchable_select's `dropdown_body`, the trip editor's Service
    select): above the editor (z-58), below the toasts (z-70). Tom Select sets its width to
-   the control's, so the in-flow `min-width: 100%` (of the page, here) must go. */
-body > .ts-dropdown { z-index: 65; min-width: 0; }
+   the control's, so the in-flow `min-width: 100%` (of the page, here) and the 17rem cap
+   both go: the list is exactly as wide as its control. */
+body > .ts-dropdown { z-index: 65; min-width: 0; max-width: none; }
 .ts-dropdown .option {
   padding: .5rem .85rem;
   color: rgb(var(--text));

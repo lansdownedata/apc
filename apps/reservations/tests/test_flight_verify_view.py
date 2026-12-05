@@ -283,7 +283,31 @@ def test_a_rate_limited_second_call_is_still_a_200(staff, iad, united):
     )
     assert resp.status_code == 200
     assert resp.json()["state"] == "not_found"
-    assert resp.json()["warning"].startswith("No UA 123 arriving at IAD on Oct 15.")
+    assert resp.json()["recheck_after"] == 12
+    assert resp.json()["warning"] == (
+        "No UA 123 arriving at IAD on Oct 15. Still checking whether it is a departing flight…"
+    )
+
+
+def test_the_editors_recheck_gets_the_final_answer(staff, iad, united):
+    """`recheck` marks the editor's one automatic re-verify: refused again, it ends."""
+    from apps.integrations import aviationstack as av
+
+    _post_real(
+        staff, iad, united, [av.NOT_FOUND, av.AviationstackError("rate_limited", "busy", 429)]
+    )
+    resp, future = _post_real(
+        staff,
+        iad,
+        united,
+        [av.AviationstackError("rate_limited", "busy", 429)],
+        position="pickup",
+        recheck=True,
+    )
+    body = resp.json()
+    assert future.call_count == 1 and future.call_args.kwargs["direction"] == "departure"
+    assert resp.status_code == 200 and "recheck_after" not in body
+    assert body["warning"].endswith("the flight may use a different airport.")
 
 
 def test_a_verified_flight_carries_an_empty_warning(staff, iad, united):
