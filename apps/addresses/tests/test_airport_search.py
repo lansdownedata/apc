@@ -130,6 +130,51 @@ def test_matches_city(dca):
     assert _codes(search_airports("Washington")) == ["DCA"]
 
 
+# ---- several words: each one must start a word in the name or city ----
+
+
+@pytest.fixture
+def iad():
+    return AirportFactory(
+        iata="IAD",
+        size=Airport.Size.LARGE,
+        name="Washington Dulles International Airport",
+        city="Dulles",
+        state="VA",
+    )
+
+
+def test_words_need_not_be_next_to_each_other_in_the_name(iad):
+    assert _codes(search_airports("Dulles Airport")) == ["IAD"]
+
+
+def test_words_can_come_in_any_order(dca):
+    assert _codes(search_airports("National Reagan")) == ["DCA"]
+
+
+def test_a_city_word_and_a_name_word_match_together():
+    AirportFactory(
+        iata="BWI",
+        size=Airport.Size.LARGE,
+        name="Baltimore/Washington International Thurgood Marshall Airport",
+        city="Baltimore",
+        state="MD",
+    )
+    assert _codes(search_airports("baltimore airport")) == ["BWI"]
+
+
+def test_extra_spaces_between_words_are_ignored(iad):
+    assert _codes(search_airports("  dulles   airport ")) == ["IAD"]
+
+
+def test_every_word_must_match(iad):
+    assert search_airports("Dulles Town Center") == []
+
+
+def test_each_word_still_matches_from_its_start_only(iad):
+    assert search_airports("Dulles irport") == []
+
+
 # ---- the medium gate ----
 
 

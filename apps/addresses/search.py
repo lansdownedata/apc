@@ -58,7 +58,11 @@ def search_airports(q: str, limit: int = AIRPORT_RESULT_LIMIT) -> list[dict]:
         return []
 
     code_match = Q(iata__iexact=q) | Q(icao__iexact=q) | Q(ident__iexact=q)
-    name_match = _word_prefix_q("name", q) | _word_prefix_q("city", q)
+    # Each word on its own, so "Dulles Airport" finds Washington Dulles International
+    # Airport. Every word must still start a word in the name or city.
+    name_match = Q()
+    for word in q.split():
+        name_match &= _word_prefix_q("name", word) | _word_prefix_q("city", word)
     if len(q) < MEDIUM_NAME_MIN:
         name_match &= Q(size=Airport.Size.LARGE)
 
