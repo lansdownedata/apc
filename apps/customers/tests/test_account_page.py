@@ -163,10 +163,23 @@ def test_the_widgets_e164_for_the_number_on_file_changes_nothing(client_as):
     assert contact.phone == "+15715550100" and contact.phones.count() == before
 
 
+def test_the_widgets_e164_for_a_legacy_stored_number_changes_nothing(client_as):
+    """A number stored before E.164 (imported, old data) is drawn formatted and posted
+    back by the widget as E.164: the same number, so a name-only save leaves it alone."""
+    account = _account(name="Before", phone="571-555-0100")
+    before = account.contact.phones.count()
+    response = client_as(account).post(URL, _details(mobile="+15715550100"))
+    assert response.status_code == 302
+    contact = Contact.objects.get(pk=account.contact_id)
+    assert contact.name == "Dana Whitfield"
+    assert contact.phone == "571-555-0100" and contact.phones.count() == before
+
+
 def test_the_mobile_is_the_shared_phone_input(client_as):
     html = client_as(_account(phone="+15715550100")).get(URL).content.decode()
     tag = re.search(r'<phone-input\b[^>]*name="mobile"[^>]*>', html)[0]
     assert 'field-id="acc-mobile"' in tag and 'value="(571) 555-0100"' in tag
+    assert "server-validates" in tag, "the server's inline error, not the staff toast"
     assert '<label for="acc-mobile"' in html
 
 

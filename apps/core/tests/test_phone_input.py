@@ -206,6 +206,7 @@ class El extends Nd {
   get disabled() { return this.hasAttribute("disabled"); }
   set disabled(v) { this.toggleAttribute("disabled", !!v); }
   focus() { doc.activeElement = this; }
+  get dataset() { return this._dataset || (this._dataset = {}); }
   matches(sel) {
     return sel.split(",").map((s) => s.trim()).some((s) =>
       s.startsWith(".") ? this.classList.contains(s.slice(1))
@@ -303,10 +304,16 @@ function intlTelInput(input, options) {
       fire(input, "close:countryselector", {});
     },
     destroy() { st.active = false; iti.destroyed += 1; },
+    // test hook: a click outside shuts the list, and focus has gone to what was clicked
+    _dismiss(to = doc.body) {
+      st.open = false; doc.activeElement = to; fire(input, "close:countryselector", {});
+    },
     // test hooks, not library API: the user opens the list / picks a country from it
     _open() { st.open = true; fire(input, "open:countryselector", {}); },
+    // 29.1.2 #selectListItem: close the list, then telInputEl.focus(), then the events.
     _pick(iso2) {
       st.open = false; fire(input, "close:countryselector", {});
+      input.focus();
       st.country = iso2;
       fire(input, "countrychange", { iso2 });
       fire(input, "input", { isCountryChange: true });
@@ -393,6 +400,8 @@ def _element_source() -> str:
     parts.append("/* <phone-input>" + element)
     at = source.index("function fvVisible(")
     parts.append(source[at : source.index("\n}\n", at) + 3])
+    at = source.index("function publicForm(")
+    parts.append(source[at : source.index("window.publicForm = publicForm;", at)])
     return "\n".join(parts)
 
 
@@ -624,6 +633,55 @@ def test_a_country_pick_is_committed_when_focus_leaves():
     assert out["heard"] == [
         {"type": "change", "from": "phone-input", "custom": True, "detail": "+442025550100"}
     ]
+
+
+def test_closing_the_list_away_from_the_field_commits_it():
+    """The list lives on <body>: focus leaving from its search box never reaches the
+    element, so a click outside that shuts the list is the moment the field is left."""
+    out = _run("""
+      load();
+      const el = make({ value: "+12025550100" });
+      listen();
+      type(el, "2025550199");
+      heard.length = 0;
+      const list = doc.createElement("div");
+      list.setAttribute("class", "iti--detached-country-selector");
+      doc.body.appendChild(list);
+      leave(el, list);
+      iti.made[0].api._open();
+      out.toList = [...heard];
+      iti.made[0].api._dismiss();
+      await tick();
+      out.dismissed = [...heard];
+      heard.length = 0;
+      iti.made[0].api._open();
+      iti.made[0].api._pick("gb");
+      await tick();
+      out.picked = [...heard].filter((h) => h.type === "change");
+    """)
+    assert out["toList"] == []
+    assert out["dismissed"] == [
+        {"type": "change", "from": "phone-input", "custom": True, "detail": "+12025550199"}
+    ]
+    assert out["picked"] == [], "a pick puts focus back in the box: leaving it commits"
+
+
+def test_uncommit_makes_the_next_leave_report_the_same_value_again():
+    """A host whose save behind change failed calls uncommit(), so leaving retries it."""
+    out = _run("""
+      load();
+      const el = make({ value: "+12025550100" });
+      listen();
+      type(el, "2025550199");
+      heard.length = 0;
+      leave(el);
+      leave(el);
+      out.once = heard.length;
+      el.uncommit();
+      leave(el);
+      out.retried = heard.map((h) => h.detail);
+    """)
+    assert out == {"once": 1, "retried": ["+12025550199", "+12025550199"]}
 
 
 def test_edited_is_true_only_once_the_user_changes_the_number():
@@ -902,6 +960,59 @@ def test_a_plain_form_is_stopped_only_by_a_number_the_user_broke():
     assert out["fixed"] == {"blocked": False, "flagged": False}
     assert out["posts"] == "+12025550100"
     assert out["publicForm"]["blocked"] is False, "publicForm shows it inline instead"
+
+
+def test_a_server_validated_field_is_left_to_the_server():
+    """Customer forms show the server's own inline error under the field; the submit guard
+    must not stop the post or replace that error with a toast."""
+    out = _run("""
+      load();
+      const form = doc.createElement("form");
+      doc.body.appendChild(form);
+      const el = doc.createElement("phone-input");
+      el.setAttribute("name", "phone");
+      el.setAttribute("server-validates", "");
+      el.setAttribute("input-class", "field field-error");
+      form.appendChild(el);
+      type(el, "12345");
+      const ev = new Ev("submit", { bubbles: true, cancelable: true });
+      form.dispatchEvent(ev);
+      out.blocked = ev.defaultPrevented;
+      out.flagged = visible(el).classList.contains("field-error");
+      out.toasts = [...toasts];
+      out.posts = hidden(el).value;
+    """)
+    assert out == {"blocked": False, "flagged": True, "toasts": [], "posts": "12345"}
+
+
+def test_public_form_checks_a_phone_left_from_its_country_list():
+    out = _run("""
+      load();
+      const validated = [];
+      ctx.FV_CONFIG = {};
+      ctx.Pristine = function () {
+        this.validate = (field, silent) => { if (!silent) validated.push(field.id); return false; };
+      };
+      const form = doc.createElement("form");
+      doc.body.appendChild(form);
+      const el = doc.createElement("phone-input");
+      el.setAttribute("field-id", "bw-phone");
+      el.setAttribute("data-fv", "");
+      form.appendChild(el);
+      ctx.publicForm(form);
+      type(el, "20255");
+      const list = doc.createElement("div");
+      list.setAttribute("class", "iti--detached-country-selector");
+      doc.body.appendChild(list);
+      leave(el, list);
+      iti.made[0].api._open();
+      out.inList = [...validated];
+      iti.made[0].api._dismiss();
+      await tick();
+      out.left = [...validated];
+    """)
+    assert out["inList"] == []
+    assert out["left"] == ["bw-phone"]
 
 
 def test_public_form_validation_reads_the_box_inside_a_phone_input():

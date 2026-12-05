@@ -27,7 +27,7 @@
     </label>
     <label class="block">
       <span class="block text-[11px] font-medium text-muted mb-1">Day-of contact — cell</span>
-      <phone-input x-model="header.day_of_contact_phone" @change="saveHeader()"
+      <phone-input x-model="header.day_of_contact_phone" @change="saveHeader().then((ok) => ok || $event.target.uncommit())"
                    placeholder="(703) 555-0148"></phone-input>
     </label>
   </div>

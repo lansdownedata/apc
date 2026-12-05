@@ -121,6 +121,7 @@ const fs = require("fs");
 const posted = [];
 const toasts = [];
 const ctx = {
+  posted,
   URLSearchParams,
   getCookie: () => "csrf",
   Alpine: { store: () => ({ push(t) { toasts.push(t.title); } }) },
@@ -130,13 +131,15 @@ vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(0, "utf8") + `
   marks = [];
   // What <phone-input> hands the change handler: itself, with isValid() and its box.
-  box = (valid) => ({ isValid: () => valid,
+  box = (valid) => ({ isValid: () => valid, uncommit: () => marks.push(["uncommit"]),
     input: { classList: { toggle: (c, on) => marks.push([c, on]) } } });
+  results = [];
   ws = quoteWorkspace({ updateUrl: "/u/", header: { name: "Ada", phone: "", email: "" } });
   ws._saved = { ...ws.header };
   SCENARIO
 `, ctx);
-process.stdout.write(JSON.stringify({ posted, toasts, marks: ctx.marks }));
+setTimeout(() => process.stdout.write(JSON.stringify({ posted, toasts, marks: ctx.marks,
+  results: ctx.results })), 20);
 """
 
 
@@ -173,3 +176,30 @@ def test_a_bad_header_phone_is_flagged_and_kept_out_of_other_saves():
     assert out["toasts"] == ["Invalid phone number"]
     assert out["marks"] == [["field-error", True]]
     assert out["posted"] == [["/u/", "email=ada%40example.com"]], "the email still saves"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_a_refused_header_phone_save_is_retried_when_the_field_is_left_again():
+    out = _header("""
+      fetch = (url, o) => { posted.push([url, String(o.body)]);
+        return Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "No" }) }); };
+      ws.header.phone = "+16175550207";
+      ws.onPhoneChange({ target: box(true) });
+    """)
+    assert out["posted"] == [["/u/", "phone=%2B16175550207"]]
+    assert out["toasts"] == ["Could not save"]
+    assert out["marks"] == [["field-error", False], ["uncommit"]]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_save_header_resolves_whether_the_save_was_taken():
+    out = _header("""
+      ws.saveHeader().then((ok) => results.push(["nothing", ok]));
+      fetch = () => Promise.resolve({ ok: true });
+      ws.header.name = "Bea";
+      ws.saveHeader().then((ok) => results.push(["saved", ok]));
+      fetch = () => Promise.reject(new Error("offline"));
+      ws.header.name = "Cy";
+      ws.saveHeader().then((ok) => results.push(["offline", ok]));
+    """)
+    assert sorted(out["results"]) == [["nothing", True], ["offline", False], ["saved", True]]

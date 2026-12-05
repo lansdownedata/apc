@@ -343,3 +343,21 @@ def test_user_detail_phone_form_takes_the_e164_the_widget_posts(client):
     assert resp.status_code == 302
     target.refresh_from_db()
     assert target.phone == "+15715550199"
+
+
+def test_the_invite_modal_mobile_is_the_shared_phone_input(client):
+    import re
+
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+    html = client.get(reverse("user_list")).content.decode()
+    tag = re.search(r'<phone-input\b[^>]*name="phone"[^>]*>', html).group(0)
+    assert 'field-id="f-invite-phone"' in tag and "required" in tag
+    assert '<label for="f-invite-phone"' in html
+    assert not re.search(r'<input\b[^>]*name="phone"', html), "no bare phone box is left"
+
+
+def test_invite_takes_the_e164_the_widget_posts(client):
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+    with patch("apps.notifications.email.deliver_html_email", return_value="pm-1"):
+        client.post(reverse("user_invite"), _invite_payload(phone="+15715550142"))
+    assert User.objects.get(email="new.hire@allprocharter.com").phone == "+15715550142"

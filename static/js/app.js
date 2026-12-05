@@ -2815,7 +2815,7 @@ function quoteWorkspace(opts = {}) {
         });
         return;
       }
-      this.saveHeader();
+      this.saveHeader().then((ok) => ok || el.uncommit());
     },
 
     saveHeader() {
@@ -2824,10 +2824,12 @@ function quoteWorkspace(opts = {}) {
         if (key === "phone" && this.phoneInvalid) continue;
         if (!this._saved || this._saved[key] !== value) changed[key] = value;
       }
-      if (Object.keys(changed).length === 0) return;
+      // Resolves to whether the save was taken (true when there was nothing to save), so
+      // a <phone-input> whose change ran it can be uncommitted and retried on leaving.
+      if (Object.keys(changed).length === 0) return Promise.resolve(true);
 
       const body = new URLSearchParams(changed);
-      fetch(this.updateUrl, {
+      return fetch(this.updateUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -2839,7 +2841,7 @@ function quoteWorkspace(opts = {}) {
           // What was posted, not the whole header: a flagged phone was left out.
           this._saved = { ...this._saved, ...changed };
           Alpine.store("toast").push({ type: "success", title: "Saved" });
-          return;
+          return true;
         }
         r.json()
           .then((d) =>
@@ -2852,9 +2854,11 @@ function quoteWorkspace(opts = {}) {
           .catch(() =>
             Alpine.store("toast").push({ type: "danger", title: "Could not save" }),
           );
-      }).catch(() =>
-        Alpine.store("toast").push({ type: "danger", title: "Network error — could not save" }),
-      );
+        return false;
+      }).catch(() => {
+        Alpine.store("toast").push({ type: "danger", title: "Network error — could not save" });
+        return false;
+      });
     },
 
     // Channel picker — never window.confirm. Options reflect whichever contact fields are
@@ -4968,7 +4972,7 @@ class PhoneInput extends HTMLElement {
     input.addEventListener("change", (e) => e.stopPropagation(), { signal });
     this.addEventListener("focusout", (e) => this._leave(e), { signal });
     input.addEventListener("open:countryselector", () => this._listOpen(true), { signal });
-    input.addEventListener("close:countryselector", () => this._listOpen(false), { signal });
+    input.addEventListener("close:countryselector", () => this._listClosed(), { signal });
     const pending = this._pending;
     this._pending = undefined;
     if (pending !== undefined && pending !== this._read()) this._load(pending);
@@ -5018,13 +5022,31 @@ class PhoneInput extends HTMLElement {
     this._emit("input");
   }
 
+  /** For a host whose save behind `change` failed: the next leave reports the value again. */
+  uncommit() { this._committed = null; }
+
   _leave(e) {
     const to = e.relatedTarget;
     if (to && (this.contains(to) || (to.closest && to.closest(".iti--detached-country-selector")))) return;
+    this._commit();
+  }
+
+  _commit() {
     const value = this._read();
     if (value === this._committed) return;
     this._committed = value;
     this._emit("change");
+  }
+
+  /* The list sits on <body>, so focus leaving from its search box never reaches _leave.
+     After a pick the library focuses the box again (29.1.2 #selectListItem), and leaving
+     that commits as usual; when the list shut with focus somewhere else (a click outside),
+     the field has been left now. Checked a tick later, once focus has landed. */
+  _listClosed() {
+    this._listOpen(false);
+    setTimeout(() => {
+      if (this._live && !this.contains(document.activeElement)) this._commit();
+    }, 0);
   }
 
   _emit(type) {
@@ -5063,6 +5085,8 @@ document.addEventListener("submit", (e) => {
   // to the toast.
   if (form.hasAttribute("data-fv-form") && window.Pristine) return;
   form.querySelectorAll("phone-input").forEach((el) => {
+    // Customer-facing forms post and show the server's error inline under the field.
+    if (el.hasAttribute("server-validates")) return;
     const bad = el.edited && !el.isValid();
     if (el.input) el.input.classList.toggle("field-error", bad);
     if (!bad) return;
@@ -5180,9 +5204,11 @@ function publicForm(root) {
     pristine.validate(field);
   }
 
-  // A <phone-input> fires its own input when the country changes, too.
+  // A <phone-input> fires its own input when the country changes, too. Its change is it
+  // being left, including from its country list on <body>, where no focusout reaches here.
   root.addEventListener("input", onEdit);
   root.addEventListener("change", onEdit);
+  root.addEventListener("change", (e) => { if (e.target.localName === "phone-input") onLeave(e); });
   root.addEventListener("focusout", onLeave);
 
   return {

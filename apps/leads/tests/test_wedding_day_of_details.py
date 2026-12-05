@@ -139,11 +139,15 @@ def test_the_day_of_cell_is_the_shared_phone_input_and_saves_on_leaving_it(clien
 
     html = client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
 
-    tag = re.search(r'<phone-input\b[^>]*x-model="header.day_of_contact_phone"[^>]*>', html)
+    # (?:=>|[^>]) so the arrow function inside @change doesn't end the tag.
+    tag = re.search(
+        r'<phone-input\b(?:=>|[^>])*x-model="header.day_of_contact_phone"(?:=>|[^>])*>', html
+    )
     assert tag, "bound to the header like the other day-of fields"
     # A custom element is never focused itself, so it has no blur of its own: leaving
     # the field is its change event.
-    assert '@change="saveHeader()"' in tag.group(0)
+    # A refused save hands the commit back, so leaving the field again retries it.
+    assert '@change="saveHeader().then((ok) => ok || $event.target.uncommit())"' in tag.group(0)
 
 
 def test_lead_update_takes_the_e164_day_of_phone_the_widget_posts(client):

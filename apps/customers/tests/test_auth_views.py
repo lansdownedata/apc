@@ -308,6 +308,7 @@ def test_the_sign_up_mobile_is_the_shared_phone_input(client):
     html = client.get(reverse("customers:signup")).content.decode()
     tag = re.search(r'<phone-input\b[^>]*name="phone"[^>]*>', html).group(0)
     assert 'field-id="f-phone"' in tag, "the Mobile label still points at the box"
+    assert "server-validates" in tag, "the server's inline error, not the staff toast"
     assert '<label for="f-phone"' in html
 
 
