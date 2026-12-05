@@ -328,15 +328,16 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
                 </label>
               </div>
             </div>
-            <div class="mt-2 space-y-2">
+            <div class="mt-2">
               <template x-for="(s, i) in draft.stops" :key="i">
                 <div class="flex gap-2.5">
-                  <div class="flex flex-col items-center pt-[7px] pb-1">
+                  <div class="flex flex-col items-center pt-[7px]">
                     <span class="w-2.5 h-2.5 rounded-full ring-2 ring-white shadow shrink-0"
                           :class="i === 0 ? 'bg-gold' : (i === draft.stops.length - 1 ? 'bg-charcoal' : 'bg-slate-300')"></span>
-                    <span x-show="i < draft.stops.length - 1" class="route-line w-[2px] flex-1 min-h-[1rem] mt-1"></span>
+                    <span x-show="i < draft.stops.length - 1" class="route-line w-[2px] flex-1 min-h-[1rem] mt-1 -mb-1"></span>
                   </div>
-                  <div class="flex-1 min-w-0">
+                  {# the gap to the next stop sits inside the row, so the line above runs through it #}
+                  <div class="flex-1 min-w-0 pb-2">
                     <div class="flex items-baseline gap-2 mb-0.5">
                       <span class="text-[10px] font-medium uppercase tracking-wide"
                             :class="i === 0 ? 'text-goldd' : (i === draft.stops.length - 1 ? 'text-ink' : 'text-muted')"
@@ -479,8 +480,8 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
                 </div>
               </template>
             </div>
-            <button @click="addStop()" class="mt-2 flex items-center gap-1.5 text-[12px] font-medium text-goldd hover:underline">
-              <i class="ti ti-map-pin-plus text-[15px]"></i> Add stop
+            <button type="button" @click="addStop()" class="btn-ghost ml-5 inline-flex items-center gap-1.5 text-[12px] font-semibold text-muted hover:text-ink hover:bg-surface2 px-2.5 py-1.5 rounded-lg ring-1 ring-line focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold">
+              <i class="ti ti-plus text-[14px]"></i> Add stop
             </button>
           </div>
         </section>

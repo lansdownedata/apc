@@ -1548,3 +1548,20 @@ def test_the_pickup_pickers_hand_their_value_over_on_close(client, agent):
         tag = editor[: editor.index(f'x-model="{field}"')]
         tag = editor[tag.rindex("<input") :].split('class="', 1)[0]  # "=>" holds a ">"
         assert f"onPickerClose($el, () => {field})" in tag, field
+
+
+def test_the_route_line_reaches_the_next_stop():
+    """Each stop draws the line down to the next dot: the gap between stops sits inside
+    the row (pb-2 on its content, not space-y on the list) and the line runs into the
+    next row's top."""
+    src = EDITOR.read_text()
+    stops = src.index('<template x-for="(s, i) in draft.stops"')
+    assert "space-y" not in src[stops - 60 : stops]
+    assert '<div class="flex-1 min-w-0 pb-2">' in src
+    assert "route-line w-[2px] flex-1 min-h-[1rem] mt-1 -mb-1" in src
+
+
+def test_add_stop_is_a_real_button():
+    src = EDITOR.read_text()
+    assert '<button type="button" @click="addStop()" class="btn-ghost' in src
+    assert "hover:underline" not in src[src.index('@click="addStop()"') - 40 :][:400]
