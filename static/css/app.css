@@ -577,6 +577,10 @@ body > .ts-dropdown { z-index: 65; min-width: 0; max-width: none; }
 .sa-drop { position: absolute; z-index: 40; left: 0; right: 0; margin-top: 6px;
   background: rgb(var(--surface)); border: 1px solid rgb(var(--border)); border-radius: 12px;
   box-shadow: var(--shadow-lift); overflow: hidden; max-height: 300px; overflow-y: auto; }
+/* The trip editor's stop suggestions open on <body> (x-teleport), out of reach of the step
+   body's overflow: fixed to their input by placeStopList() in app.js, which sets left, width,
+   top or bottom and max-height. Above the editor (z-58), below the toasts (z-70). */
+body > .sa-drop { position: fixed; z-index: 65; right: auto; margin-top: 0; }
 .sa-msg { padding: .7rem .9rem; font-size: 12.5px; color: rgb(var(--muted)); }
 .sa-item { display: block; width: 100%; text-align: left; padding: .55rem .9rem; background: transparent;
   border: 0; cursor: pointer; }

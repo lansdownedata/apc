@@ -685,3 +685,41 @@ def test_picking_a_gnet_affiliate_sets_the_flag_mark_assigned_reads():
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == [True, False]
+
+
+def test_panel_draws_no_warning_line_and_words_a_mismatch_by_the_stops_place(logged_in_client):
+    """Fix wave C (I-2): a flight found only moving the other way shows as its amber chip,
+    whose tooltip names the stop's real place (a pickup here). The grey detail line under
+    the chip, which other states keep, is not drawn for it: no warning lines outside the
+    editor."""
+    from datetime import datetime
+
+    from apps.reservations.factories import FlightFactory
+    from apps.reservations.models import Flight
+
+    trip = _trip()
+    stop = _with_flight(trip)
+    common = dict(airline=stop.airline, airport=stop.airport, flight_number="123")
+    row = FlightFactory(
+        **common,
+        flight_date=date(2026, 8, 26),
+        direction="arrival",
+        status=Flight.Status.NOT_FOUND,
+        scheduled_at=None,
+    )
+    row.record_opposite(
+        FlightFactory(
+            **common,
+            flight_date=date(2026, 8, 26),
+            direction="departure",
+            scheduled_at=datetime(2026, 8, 26, 21, 35, tzinfo=UTC),
+        )
+    )
+    stop.flight = row
+    stop.save()
+    body = _panel(logged_in_client, trip)
+    assert "This stop is a pickup, which expects an arriving flight." in body
+    assert "This stop is set to" not in body
+    detail = re.search(r'<p x-show="([^"]*)"[^>]*x-text="pill \? pill\.detail', body)
+    assert detail, "the drawer's detail line"
+    assert "pill.state !== 'wrong_direction'" in detail.group(1)

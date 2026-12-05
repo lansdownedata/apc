@@ -258,6 +258,22 @@ function drawer() {
 }
 window.drawer = drawer;
 
+/* Escape closes the top-most layer only (fix wave C, M-2): the shared modal (z-60), then
+ * the trip editor (z-58), then a drawer (z-55). Each listens on window, and pages include
+ * them in different orders (the board puts the drawer first, the order page the editor), so
+ * whichever acted first changed what the next one saw. Each open layer therefore marks its
+ * z on the event in the capture phase, before any of them acts, and in the bubble phase a
+ * layer acts only when nothing above it was open. */
+function markEscapeLayer(event, z) {
+  event.escapeLayer = Math.max(event.escapeLayer || 0, z);
+}
+window.markEscapeLayer = markEscapeLayer;
+
+function isTopEscapeLayer(event, z) {
+  return (event.escapeLayer || 0) <= z;
+}
+window.isTopEscapeLayer = isTopEscapeLayer;
+
 /* History drawer (APC-140): "Show older" fetches the next page's groups (?part=1) and appends
  * them to the list; the response's X-History-Next header is the page after it ("" = none). */
 function auditOlder() {
@@ -3266,6 +3282,7 @@ function reservationEditor(opts = {}) {
     showStep(n) {
       this.step = n;
       this.furthestStep = Math.max(this.furthestStep, n);
+      this._stopResults = {};  // a suggestion list on <body> must not outlive its step
       if (this.$refs && this.$refs.stepBody) this.$refs.stepBody.scrollTop = 0;
     },
     /* The field a step still needs, in the order the agent reads them; "" when done.
@@ -3328,12 +3345,16 @@ function reservationEditor(opts = {}) {
     },
     /* "Add passenger" on that question: a row to type into, focused. */
     focusPassengerName() {
-      if (!this.draft.passengerList.some((p) => !p.name.trim())) this.addPassenger();
+      if (!this.draft.passengerList.some((p) => !p.name.trim())) return this.addPassenger();
+      this.focusPassengerInput((inputs) => inputs.find((el) => !el.value.trim()));
+    },
+    /* Focus one of the rows' Name fields, once the rows have rendered. */
+    focusPassengerInput(pick) {
       if (!this.$nextTick) return;
       this.$nextTick(() => {
         const inputs = this.$root ? this.$root.querySelectorAll('input[aria-label="Passenger name"]') : [];
-        const blank = Array.from(inputs).find((el) => !el.value.trim());
-        if (blank) blank.focus();
+        const el = pick(Array.from(inputs));
+        if (el) el.focus();
       });
     },
     next() { if (this.step < this.steps.length) this.goTo(this.step + 1); },
@@ -3366,8 +3387,11 @@ function reservationEditor(opts = {}) {
     /* ---- passenger list (spec C §1) ----------------------------------------------
      * Who passenger texts reach: the lead if marked, else everyone with a mobile, else
      * the booking contact. The server decides again at send time; this only says so. */
+    /* A new row with its Name field focused. Focus left on "+ Add passenger" made every
+     * space typed press it again, adding blank rows (fix wave C, M-1). */
     addPassenger() {
       this.draft.passengerList.push({ name: "", mobile: "", lead: false });
+      this.focusPassengerInput((inputs) => inputs[inputs.length - 1]);
     },
     removePassenger(i) {
       this.draft.passengerList.splice(i, 1);
@@ -3434,6 +3458,7 @@ function reservationEditor(opts = {}) {
      * without having saved anything leaves the screen alone. */
     closeEditor() {
       this.editorOpen = false;
+      this._stopResults = {};  // the suggestion lists live on <body>, outside the editor
       this.cancelRechecks();
       const drawerUrl = this.returnDrawerUrl;
       const saved = this.savedSomething;
@@ -3637,6 +3662,27 @@ function reservationEditor(opts = {}) {
       this._stopResults[i] = { open: false, list: [], active: -1 };
     },
     closeStopRow(i) { this._stopResults[i] = { open: false, list: [], active: -1 }; },
+    /* The suggestion list opens on <body> (x-teleport), so the step body's overflow can't cut
+     * it off under the last stop now that the panel fits its content (fix wave C, I-1). It is
+     * fixed to its input: under it, or above it when there is too little room below and more
+     * above, never taller than the room it has. Called on open, scroll and resize. */
+    placeStopList(el, i) {
+      if (!this.stopRow(i).open) return;
+      const input = this.$root && this.$root.querySelector(`[data-stop-input="${i}"]`);
+      if (!input) return;
+      const r = input.getBoundingClientRect();
+      const GAP = 6, EDGE = 8, TALLEST = 300, ENOUGH = 160;
+      const below = window.innerHeight - r.bottom - GAP - EDGE;
+      const above = r.top - GAP - EDGE;
+      const up = below < ENOUGH && above > below;
+      Object.assign(el.style, {
+        left: r.left + "px",
+        width: r.width + "px",
+        top: up ? "" : r.bottom + GAP + "px",
+        bottom: up ? window.innerHeight - r.top + GAP + "px" : "",
+        maxHeight: Math.min(TALLEST, up ? above : below) + "px",
+      });
+    },
     /* Typing in the address by hand: it is no longer the airport or the place picked, so
      * the airport fields go, and so does a name the editor filled in for that place. */
     onStopAddressInput(s) {

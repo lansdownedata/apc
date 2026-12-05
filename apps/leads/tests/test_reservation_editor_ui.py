@@ -1245,3 +1245,197 @@ def test_a_manual_verify_with_no_answer_ends_the_pending_wait():
     )
     assert out["after"] == ["Final", False, 2]
     assert out["live"] == 0
+
+
+# --- fix wave C: route-step suggestions, + Add passenger focus, Escape layering -------------
+
+
+def _stop_list(editor: str) -> tuple[str, str]:
+    """The Route step's suggestion list: the markup between the stop address's `.sa-search`
+    and the list's end, and the list's own opening tag."""
+    at = editor.index('<div class="sa-search flex-1"')
+    block = editor[at : editor.index("data-stop-list", at) + 2000]
+    tag_start = block.rindex("<div", 0, block.index("data-stop-list"))
+    return block, block[tag_start:].split(">", 1)[0]
+
+
+def test_the_stop_suggestions_open_on_the_body_above_the_editor(client, agent):
+    """I-1: the panel now fits its content, so a list nested in the step body was cut off
+    under the last stop. It opens on <body> instead (like the Service dropdown), fixed under
+    its input, and only while the editor is open."""
+    editor = _editor_html(client, agent)
+    block, drop = _stop_list(editor)
+    assert '<template x-teleport="body">' in block[: block.index("data-stop-list")]
+    assert 'class="sa-drop"' in drop
+    show = re.search(r'x-show="([^"]*)"', drop).group(1)
+    assert "editorOpen" in show and "stopRow(i).open" in show
+    assert "placeStopList($el, i)" in re.search(r'x-effect="([^"]*)"', drop).group(1)
+    assert '@scroll.window.capture="placeStopList($el, i)"' in drop, "follows a scrolled body"
+    assert '@resize.window="placeStopList($el, i)"' in drop
+    assert '@click.outside="closeStopRow(i)"' in drop
+    assert "@mousedown" in drop and "preventDefault()" in drop, "a pick keeps the input focused"
+    stop_input = block[block.index("<input") :].split(">", 1)[0]
+    assert ':data-stop-input="i"' in stop_input
+    assert '@blur="closeStopRow(i)"' in stop_input
+    escape = re.search(r'@keydown\.escape="([^"]*)"', block).group(1)
+    assert "stopPropagation()" in escape and "closeStopRow(i)" in escape
+    css = (ROOT / "static" / "css" / "app.css").read_text()
+    rule = re.search(r"body > \.sa-drop\s*\{([^}]*)\}", css)
+    assert rule, "a suggestion list moved to <body> needs its own rule"
+    assert "position: fixed" in rule.group(1)
+    z = int(re.search(r"z-index:\s*(\d+)", rule.group(1)).group(1))
+    assert 58 < z < 70, "above the editor (z-58), below the toasts (z-70)"
+
+
+def test_the_shared_address_components_keep_their_lists_in_place():
+    """The public widget, the customer request form and profile addresses are unchanged."""
+    for name in (
+        "components/address_autocomplete.html",
+        "components/smart_address.html",
+        "components/_ac_result_row.html",
+        "customers/request.html",
+    ):
+        assert "x-teleport" not in (TEMPLATES / name).read_text(), name
+
+
+def test_the_stop_suggestions_sit_under_their_input_or_above_it_when_there_is_no_room():
+    out = _run("""
+      ctx.window.innerHeight = 800;
+      const ed = make({});
+      ed.newReservation(); ed.step = 3;
+      let rect = { left: 120, top: 400, bottom: 436, width: 380 };
+      const input = { getBoundingClientRect: () => rect };
+      ed.$root = { querySelector: (sel) => (sel === '[data-stop-input="1"]' ? input : null) };
+      const el = { style: {} };
+      ed.placeStopList(el, 1);
+      out.closed = Object.keys(el.style).length;
+      ed._stopResults[1] = { open: true, list: [{}], active: 0 };
+      ed.placeStopList(el, 1);
+      out.below = Object.assign({}, el.style);
+      rect = { left: 120, top: 680, bottom: 716, width: 380 };
+      ed.placeStopList(el, 1);
+      out.above = Object.assign({}, el.style);
+      rect = { left: 120, top: 560, bottom: 596, width: 380 };
+      ed.placeStopList(el, 1);
+      out.tight = Object.assign({}, el.style);
+    """)
+    assert out["closed"] == 0, "a closed list is left alone"
+    assert out["below"] == {
+        "left": "120px",
+        "width": "380px",
+        "top": "442px",
+        "bottom": "",
+        "maxHeight": "300px",
+    }
+    assert out["above"] == {
+        "left": "120px",
+        "width": "380px",
+        "top": "",
+        "bottom": "126px",
+        "maxHeight": "300px",
+    }, "no room below the last stop: it opens upward, still whole"
+    assert out["tight"]["top"] == "602px" and out["tight"]["maxHeight"] == "190px"
+
+
+def test_closing_the_editor_or_changing_step_drops_open_suggestions():
+    out = _run(f"""
+      const ed = make({{ reservations: [{_trip()}] }});
+      ed.editReservation(7); ed.goTo(3);
+      ed._stopResults[0] = {{ open: true, list: [{{}}], active: 0 }};
+      ed.goTo(2);
+      out.afterStep = ed.stopRow(0).open;
+      ed.goTo(3);
+      ed._stopResults[1] = {{ open: true, list: [{{}}], active: 0 }};
+      ed.closeEditor();
+      out.afterClose = ed.stopRow(1).open;
+    """)
+    assert out == {"afterStep": False, "afterClose": False}
+
+
+def test_add_passenger_focuses_the_new_rows_name():
+    """M-1: focus stayed on "+ Add passenger", so each space typed pressed it again."""
+    out = _run(
+        _ON_WHEN_AND_WHO
+        + """
+      const focused = [];
+      ed.$root = { querySelectorAll: (sel) => sel === 'input[aria-label="Passenger name"]'
+        ? ed.draft.passengerList.map((p, k) => ({ value: p.name, focus: () => focused.push(k) }))
+        : [] };
+      ed.draft.passengerList.push({ name: "", mobile: "", lead: false });
+      ed.draft.passengerList.push({ name: "Ann", mobile: "", lead: false });
+      ed.addPassenger();
+      out.rows = ed.draft.passengerList.length;
+      out.focused = focused.slice();
+    """
+    )
+    assert out["rows"] == 3
+    assert out["focused"] == [2], "the new row, not the blank one above it"
+
+
+def _escape_handlers(path: Path) -> dict[str, str]:
+    """A layer's window Escape listeners, by phase, read from its template."""
+    src = path.read_text()
+    found = dict(re.findall(r'@keydown\.escape\.window(\.capture)?="([^"]*)"', src))
+    return {"capture": found.get(".capture", ""), "bubble": found[""]}
+
+
+def test_escape_closes_only_the_top_layer_whatever_order_the_page_put_them_in():
+    """M-2: an editor opened from the dispatch drawer closed the drawer too. Every layer
+    listens on window and pages include them in different orders (the board puts the
+    drawer first, the order page the editor), so each order is played here."""
+    import json
+
+    layers = {
+        "modal": _escape_handlers(TEMPLATES / "components" / "modal.html"),
+        "editor": _escape_handlers(EDITOR),
+        "drawer": _escape_handlers(TEMPLATES / "components" / "drawer.html"),
+    }
+    out = _run(
+        f"""
+      const tick = () => new Promise((r) => setTimeout(r, 0));
+      const LAYERS = {json.dumps(layers)};
+      const run = (expr, scope, $event, $store) => new Function(
+        "scope", "$event", "$store", "markEscapeLayer", "isTopEscapeLayer", "fpJustClosed",
+        "with (scope) {{ " + expr + " }}",
+      )(scope, $event, $store, ctx.markEscapeLayer, ctx.isTopEscapeLayer, () => false);
+      const play = async (order, setup) => {{
+        const modal = {{ open: false, cancel() {{ this.open = false; }} }};
+        const ed = make({{ reservations: [{_trip()}],
+                           vehicles: [{{ id: 3, rate: 100, hourlyMin: 4, transferMin: 1 }}] }});
+        const drawer = ctx.drawer();
+        drawer.open = true;
+        const scopes = {{ modal: modal, editor: ed, drawer: drawer }};
+        setup({{ modal, ed, drawer }});
+        const before = calls.confirm.length;
+        const $event = {{ key: "Escape" }};
+        for (const phase of ["capture", "bubble"])
+          for (const name of order)
+            if (LAYERS[name][phase]) run(LAYERS[name][phase], scopes[name], $event, {{ modal }});
+        await tick();
+        return {{ modal: modal.open, editor: ed.editorOpen, drawer: drawer.open,
+                  asked: calls.confirm.length - before }};
+      }};
+      for (const [page, order] of [["board", ["drawer", "editor", "modal"]],
+                                   ["order", ["editor", "drawer", "modal"]],
+                                   ["modalFirst", ["modal", "editor", "drawer"]]]) {{
+        out[page] = {{
+          savedTrip: await play(order, ({{ ed }}) => ed.editReservation(7, "/panel/7/")),
+          dirtyNewTrip: await play(order, ({{ ed }}) => {{
+            ed.newReservation(); ed.draft.stops[0].address = "Dulles"; }}),
+          confirmOverEditor: await play(order, ({{ modal, ed }}) => {{
+            ed.editReservation(7, "/panel/7/"); modal.open = true; }}),
+          confirmOverDrawer: await play(order, ({{ modal }}) => {{ modal.open = true; }}),
+          drawerAlone: await play(order, () => {{}}),
+        }};
+      }}
+    """,
+        helpers=("drawer", "markEscapeLayer", "isTopEscapeLayer"),
+    )
+    for page in ("board", "order", "modalFirst"):
+        got = out[page]
+        closed = {"modal": False, "editor": False, "drawer": True, "asked": 0}
+        assert got["savedTrip"] == closed, page
+        assert got["dirtyNewTrip"] == {**closed, "editor": True, "asked": 1}, page
+        assert got["confirmOverEditor"] == {**closed, "editor": True}, page
+        assert got["confirmOverDrawer"] == {**closed, "editor": False}, page
+        assert got["drawerAlone"] == {**closed, "drawer": False}, page

@@ -288,3 +288,60 @@ def test_view_defaults_to_us_only(client, settings, no_airports):
 def test_view_passes_intl_through(client, settings, no_airports):
     settings.LOCATIONIQ_API_KEY = "k"
     assert "countrycodes" not in _view_params(client, q="paris view intl", intl="1")
+
+
+# --- fix wave C (M-5): a US result without a state code still gets the two letters ---------
+
+DC_POI = {
+    "place_id": "778",
+    "lat": "38.9165",
+    "lon": "-77.0453",
+    "class": "tourism",
+    "type": "hotel",
+    "display_name": "Washington Hilton, 1919, Connecticut Avenue Northwest, Washington, "
+    "District of Columbia, 20009, USA",
+    "address": {
+        "name": "Washington Hilton",
+        "house_number": "1919",
+        "road": "Connecticut Avenue Northwest",
+        "city": "Washington",
+        "state": "District of Columbia",
+        "postcode": "20009",
+        "country": "United States of America",
+        "country_code": "us",
+    },
+}
+
+
+def test_a_us_result_without_a_state_code_takes_it_from_the_state_name(settings):
+    r = _one(settings, DC_POI)
+    assert (r["city"], r["state"], r["postal"]) == ("Washington", "DC", "20009")
+    item = {**STREET_HW, "address": {**STREET_HW["address"], "state": "massachusetts"}}
+    del item["address"]["state_code"]
+    assert _one(settings, item, q="beacon")["state"] == "MA"
+
+
+def test_a_us_result_with_a_state_code_keeps_the_code(settings):
+    item = {**DC_POI, "address": {**DC_POI["address"], "state_code": "dc"}}
+    assert _one(settings, item)["state"] == "DC"
+    assert _one(settings, STREET_HW, q="spruce")["state"] == "VA"
+
+
+def test_a_result_outside_the_us_keeps_its_region_name(settings):
+    london = {
+        **DC_POI,
+        "display_name": "The Savoy, Strand, London, England, WC2R 0EZ, United Kingdom",
+        "address": {
+            "name": "The Savoy",
+            "road": "Strand",
+            "city": "London",
+            "state": "England",
+            "postcode": "WC2R 0EZ",
+            "country": "United Kingdom",
+            "country_code": "gb",
+        },
+    }
+    r = _one(settings, london)
+    assert (r["state"], r["country"]) == ("England", "GB")
+    georgia = {**london, "address": {**london["address"], "state": "Georgia"}}
+    assert _one(settings, georgia, q="tbilisi")["state"] == "Georgia", "named like a US state"

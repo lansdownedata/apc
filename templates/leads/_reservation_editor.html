@@ -15,7 +15,9 @@ asks before throwing away a new trip with anything typed into it; the footer's C
 the Save buttons close directly. Escape does nothing when it just
 dismissed a picker (see `fpJustClosed()` in app.js for why the calendar can't simply be
 looked for) or when it is meant for the shared modal on top (the Switch to Hourly prompt,
-the discard question), which takes its own Escape.
+the discard question), which takes its own Escape. While open, the editor marks every
+Escape as its own in the capture phase, so a drawer it was opened from stays open
+(`markEscapeLayer` in app.js).
 
 Four steps (spec 2026-12-04 §5.4): Type, When & who, Route, Price. Each is a section with
 its own x-show on `step`; every field stays in the DOM, so the Tom Selects and pickers in a
@@ -53,7 +55,9 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
      {% comment %} z-[58]: above the dispatch drawer (55) so editing from it opens in front
      rather than behind its backdrop, and below the confirm modal (60) and toasts (70),
      which the quantity warning and the save feedback still have to reach. {% endcomment %}
-     x-cloak x-show="editorOpen" class="fixed inset-0 z-[58] flex items-end sm:items-center justify-center p-0 sm:p-4" @keydown.escape.window="if (!fpJustClosed() && !$store.modal.open) dismissEditor()">
+     x-cloak x-show="editorOpen" class="fixed inset-0 z-[58] flex items-end sm:items-center justify-center p-0 sm:p-4"
+     @keydown.escape.window.capture="editorOpen && markEscapeLayer($event, 58)"
+     @keydown.escape.window="if (!fpJustClosed() && !$store.modal.open && isTopEscapeLayer($event, 58)) dismissEditor()">
   <div class="absolute inset-0 bg-charcoal/55 backdrop-blur-sm" @click="dismissEditor()"></div>
   {% comment %} The panel fits its step (feedback A1: a fixed height left the Type step
      mostly empty), with a modest floor on sm+ and a 94vh cap; past the cap the step body
@@ -345,7 +349,9 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
                       </span>
                     </div>
                     <div class="flex items-center gap-1.5">
-                      <div class="sa-search flex-1" @keydown.escape="closeStopRow(i)"
+                      {% comment %} An open list takes Escape for itself: the editor (and a drawer
+                         under it) stays. {% endcomment %}
+                      <div class="sa-search flex-1" @keydown.escape="if (stopRow(i).open) { $event.stopPropagation(); closeStopRow(i) }"
                            @keydown.down.prevent="stopRow(i).list.length && (stopRow(i).active = (stopRow(i).active + 1) % stopRow(i).list.length)"
                            @keydown.enter.prevent="chooseStop(i, stopRow(i).active)">
                         <input x-model="s.address"
@@ -354,13 +360,29 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
                           @input="onStopAddressInput(s)"
                           @input.debounce.300ms="searchStop(i)"
                           @focus="stopRow(i).list.length && (stopRow(i).open = true)"
+                          @blur="closeStopRow(i)"
+                          :data-stop-input="i"
                           :data-field="i === 0 ? 'pickup' : (i === draft.stops.length - 1 ? 'dropoff' : null)"
                           class="field text-[12.5px]">
-                        <div class="sa-drop" role="listbox" x-show="stopRow(i).open" x-cloak @click.outside="closeStopRow(i)">
-                          <template x-for="(r, j) in stopRow(i).list" :key="j">
-                            {% include "components/_ac_result_row.html" with idx="j" active_expr="stopRow(i).active" choose_expr="chooseStop(i, j)" %}
-                          </template>
-                        </div>
+                        {% comment %}
+                        The suggestions open on <body>, like the Service dropdown: nested here, the
+                        step body's overflow cut the list off under the last stop once the panel
+                        fit its content (fix wave C, I-1). placeStopList() fixes it to the input
+                        and follows it on scroll and resize (`body > .sa-drop` in app.css). A
+                        mousedown on a row keeps focus in the input, so the input's blur, which
+                        closes the list, never beats the click that picks a row.
+                        {% endcomment %}
+                        <template x-teleport="body">
+                          <div class="sa-drop" data-stop-list role="listbox" x-show="editorOpen && stopRow(i).open" x-cloak
+                               x-effect="stopRow(i).open && placeStopList($el, i)"
+                               @scroll.window.capture="placeStopList($el, i)" @resize.window="placeStopList($el, i)"
+                               @mousedown="$event.target.closest('.sa-item') && $event.preventDefault()"
+                               @click.outside="closeStopRow(i)">
+                            <template x-for="(r, j) in stopRow(i).list" :key="j">
+                              {% include "components/_ac_result_row.html" with idx="j" active_expr="stopRow(i).active" choose_expr="chooseStop(i, j)" %}
+                            </template>
+                          </div>
+                        </template>
                       </div>
                       <button x-show="i !== 0 && i !== draft.stops.length - 1" @click="removeStop(i)" class="text-muted hover:text-rose-600 p-1">
                         <i class="ti ti-trash text-[16px]"></i>

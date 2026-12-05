@@ -622,6 +622,7 @@ class Reservation(TimeStampedModel):
         a prefetched board/card row costs nothing — never `ordered_stops` here, whose
         `.order_by()` builds a fresh queryset that ignores any prefetch."""
         states: list[str] = []
+        mismatched = 0
         for stop in self.stops.all():
             if not stop.airport_id or not (stop.airline_id or stop.flight_number):
                 continue
@@ -634,7 +635,10 @@ class Reservation(TimeStampedModel):
                 states.append("unverified")
                 continue
             state = stop.flight.pill_state
-            # A flight found only the other way round was still not found for this stop.
+            # A flight found only the other way round was still not found for this stop: it
+            # rolls up with not-found (same chip, same row tint), but worded as to check.
+            if state == "wrong_direction":
+                mismatched += 1
             state = {"unavailable": "unverified", "wrong_direction": "not_found"}.get(state, state)
             states.append(state)
         if not states:
@@ -648,6 +652,10 @@ class Reservation(TimeStampedModel):
         ):
             count = states.count(bad)
             if count:
+                if bad == "not_found" and mismatched:
+                    # Found, just moving the wrong way here (fix wave C, M-4).
+                    label = f"{count} flight{'s' if count > 1 else ''} to check"
+                    return {"state": bad, "label": label, "icon": icon, "chip": chip}
                 many = (
                     f"{count} flights"
                     if count > 1
@@ -807,9 +815,21 @@ class Stop(TimeStampedModel):
         return self.flight_label
 
     @property
+    def route_position(self) -> str:
+        """Where this stop sits on its trip's route: "pickup", "dropoff", or "" for a stop
+        between. It words a mismatched flight's warning (fix wave C, I-2). Read from
+        `reservation.stops.all()`, which every surface drawing a pill prefetches (the trip
+        card, the board selector, the drawer), so there it costs no query."""
+        stops = list(self.reservation.stops.all())
+        for index, stop in enumerate(stops):
+            if stop.pk == self.pk:
+                return stop_position(index, len(stops))
+        return ""
+
+    @property
     def flight_pill(self) -> dict | None:
         """The linked cache row's pill (spec §7.1), or None when unverified."""
-        return self.flight.pill() if self.flight_id else None
+        return self.flight.pill(position=self.route_position) if self.flight_id else None
 
     @property
     def verify_available(self) -> bool:
@@ -844,6 +864,8 @@ class Stop(TimeStampedModel):
             "date": res.pickup_date.isoformat() if res.pickup_date else "",
             "direction": self.flight_direction,
             "time": when.strftime("%H:%M") if when else "",
+            # So a Refresh words a mismatch by this stop's place, as the first draw did.
+            "position": self.route_position,
         }
 
     def __str__(self) -> str:

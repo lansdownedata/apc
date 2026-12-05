@@ -479,3 +479,93 @@ def test_migration_backfills_direction_by_position(iad, united):
     backfill_flight_direction(Reservation=type(res), Stop=Stop)
     by_seq = {s.sequence: s.flight_direction for s in res.stops.all()}
     assert by_seq == {0: "arrival", 1: "", 2: "departure"}
+
+
+# --- fix wave C (I-2): a saved stop's pill words the warning by its real place -------------
+
+
+def _mismatched_route(iad, united):
+    """A three-stop trip whose every flight was found only moving the other way: the
+    pickup's arrival departs, the middle stop (set to Departing) lands, the drop-off's
+    departure lands. Returned with its stops prefetched, as every surface loads them."""
+    from django.db.models import Prefetch
+
+    from apps.reservations.models import Reservation
+
+    res = ReservationFactory(pickup_date=date(2026, 10, 15), stops=["P", "M", "D"])
+    for stop, direction in zip(
+        res.stops.order_by("sequence"),
+        (FlightDirection.ARRIVAL, FlightDirection.DEPARTURE, FlightDirection.DEPARTURE),
+        strict=True,
+    ):
+        number = str(100 + stop.sequence)
+        other = "departure" if direction == FlightDirection.ARRIVAL else "arrival"
+        row = _flight(
+            iad,
+            united,
+            flight_number=number,
+            direction=direction,
+            status=Flight.Status.NOT_FOUND,
+            scheduled_at=None,
+        )
+        row.record_opposite(_flight(iad, united, flight_number=number, direction=other))
+        stop.airport, stop.airline, stop.flight_number = iad, united, number
+        stop.flight_direction, stop.flight = direction, row
+        stop.save()
+    return Reservation.objects.prefetch_related(
+        Prefetch(
+            "stops",
+            queryset=Stop.objects.select_related(
+                "airline", "airport", "flight", "flight__airport", "flight__airline"
+            ).order_by("sequence"),
+        )
+    ).get(pk=res.pk)
+
+
+def test_a_saved_stops_pill_words_its_warning_by_its_place_on_the_route(
+    iad, united, django_assert_num_queries
+):
+    with patch("django.utils.timezone.now", return_value=NOW):
+        res = _mismatched_route(iad, united)
+        pickup, middle, dropoff = res.stops.all()
+        with django_assert_num_queries(0):
+            pills = [s.flight_pill for s in (pickup, middle, dropoff)]
+            positions = [s.flight_verify_payload.get("position") for s in (pickup, middle, dropoff)]
+    assert [p["state"] for p in pills] == ["wrong_direction"] * 3
+    assert pills[0]["detail"].endswith("This stop is a pickup, which expects an arriving flight.")
+    assert pills[1]["detail"].endswith("This stop is set to Departing.")
+    assert pills[2]["detail"].endswith("This stop is a drop-off, which expects a departing flight.")
+    assert positions == ["pickup", "", "dropoff"]
+
+
+# --- fix wave C (M-4): the roll-up says a mismatched flight is to check, not missing -------
+
+
+def test_the_roll_up_counts_mismatched_flights_as_to_check(iad, united):
+    with patch("django.utils.timezone.now", return_value=NOW):
+        res = _mismatched_route(iad, united)
+        three = res.flight_summary
+        pickup, middle, dropoff = res.stops.all()
+        middle.flight.record_opposite(None)  # the middle stop's flight: plainly not found
+        dropoff.flight_id = dropoff.flight = None
+        dropoff.airline = None
+        dropoff.flight_number = ""
+        dropoff.save()
+        res = type(res).objects.prefetch_related("stops__flight__airport").get(pk=res.pk)
+        mixed = res.flight_summary
+        middle.airline, middle.flight_number, middle.flight = None, "", None
+        middle.save()
+        res = type(res).objects.prefetch_related("stops__flight__airport").get(pk=res.pk)
+        one = res.flight_summary
+    assert three == {
+        "state": "not_found",
+        "label": "3 flights to check",
+        "icon": "ti-help-circle",
+        "chip": "chip-warn",
+    }
+    assert (mixed["state"], mixed["label"], mixed["chip"]) == (
+        "not_found",
+        "2 flights to check",
+        "chip-warn",
+    )
+    assert (one["state"], one["label"]) == ("not_found", "1 flight to check")

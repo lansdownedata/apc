@@ -147,7 +147,9 @@
                   <i class="ti text-[13px]" :class="pill ? pill.icon : '{% if stop.flight_direction == 'departure' %}ti-plane-departure{% elif stop.flight_direction == 'arrival' %}ti-plane-arrival{% else %}ti-plane{% endif %}'"></i>
                   <span x-text="pill ? pill.label : label"></span>
                 </span>
-                <p x-show="pill && pill.detail" x-cloak class="mt-0.5 text-[11.5px] text-muted" x-text="pill ? pill.detail : ''"></p>
+                {% comment %} A flight moving the wrong way for this stop draws no line here: the
+                   amber chip and its tooltip say it; the warning line is the editor's. {% endcomment %}
+                <p x-show="pill && pill.detail && pill.state !== 'wrong_direction'" x-cloak class="mt-0.5 text-[11.5px] text-muted" x-text="pill ? pill.detail : ''"></p>
                 <div x-show="enabled" x-cloak class="mt-1 flex items-center gap-2">
                   <button type="button" @click="check()" :disabled="!canCheck" :title="reason"
                           class="btn-ghost text-[11px] font-medium text-muted hover:text-ink px-2 py-1 rounded-lg ring-1 ring-line inline-flex items-center gap-1 disabled:opacity-45 disabled:cursor-not-allowed">
