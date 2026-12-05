@@ -781,9 +781,12 @@ def test_picking_a_place_fills_the_name_without_clobbering_what_staff_typed():
         postal: "20004" });
       ed.draft.stops[0].name = "";
       out.cleared = pick(0, hayAdams);
-      out.airport = pick(1, { is_airport: true, airport_id: 9, airport_code: "IAD",
+      const dulles = { is_airport: true, airport_id: 9, airport_code: "IAD",
         has_scheduled_service: true, landmark_name: "Washington Dulles International Airport",
-        line1: "", city: "Dulles", state: "VA", postal: "" });
+        line1: "", city: "Dulles", state: "VA", postal: "" };
+      out.airport = pick(1, dulles);
+      ed.draft.stops[1].name = "Meet at door 4";
+      out.airportTyped = pick(1, dulles);
       ed.draft.stops[1].name = "Home";
       out.street = pick(1, { landmark_name: "", line1: "42748 Big Spruce Square",
         city: "Leesburg", state: "VA", postal: "20176" });
@@ -808,7 +811,11 @@ def test_picking_a_place_fills_the_name_without_clobbering_what_staff_typed():
         "1401 Pennsylvania Avenue Northwest, Washington, DC 20004",
     ]
     assert out["cleared"][0] == "The Hay-Adams"
-    assert out["airport"] == ["", "Washington Dulles International Airport, Dulles, VA"]
+    assert out["airport"] == ["IAD - Washington Dulles International Airport", "Dulles, VA"]
+    assert out["airportTyped"] == [
+        "Meet at door 4",
+        "Washington Dulles International Airport, Dulles, VA",
+    ], "a kept typed name: the address keeps the airport's name"
     assert out["street"] == ["Home", "42748 Big Spruce Square, Leesburg, VA 20176"]
     assert out["shared"] == "The Hay-Adams, Washington, DC 20006", "public callers unchanged"
     assert out["otherStop"][0] == "The Hay-Adams"
@@ -1027,8 +1034,9 @@ def test_a_saved_trip_asks_when_jumping_ahead_from_when_and_who():
 
 
 def test_an_auto_filled_name_leaves_with_its_place():
-    """Fix 1: a street, an airport or a hand-edited address no longer describes the place
-    the editor named; a name staff typed stays whatever happens to the address."""
+    """Fix 1: a street or a hand-edited address no longer describes the place the editor
+    named, and an airport names the stop itself; a name staff typed stays whatever happens
+    to the address."""
     out = _run(
         """
       const ed = make({ vehicles: [] });
@@ -1057,7 +1065,7 @@ def test_an_auto_filled_name_leaves_with_its_place():
         helpers=("formatAddressLine",),
     )
     assert out["thenStreet"] == ["", ""]
-    assert out["thenAirport"] == ["", ""]
+    assert out["thenAirport"] == ["IAD - Washington Dulles International Airport"] * 2
     assert out["thenTyped"] == ["", "", "", ""]
     assert out["typedName"] == ["Smith wedding", ""]
     assert out["typedNameAfterEdit"] == ["Smith wedding", ""]
