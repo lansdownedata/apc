@@ -1619,3 +1619,90 @@ def test_preset_extra_names_are_text_and_only_custom_has_an_input():
     assert "x-if=\"x.kind !== 'other'\"" in block
     assert 'placeholder="What is it for?"' in block
     assert ":data-field=\"x.label.trim() ? null : 'extra-label'\"" in block
+
+
+# --- a pickup set before the flight lands (2026-12-05) ------------------------------------
+
+_LANDS_1530 = (
+    '{ state: "verified", direction: "arrival", code: "UA 919", '
+    'time_local: "15:30", date_local: "2027-01-10", tz_abbr: "EST" }'
+)
+
+
+def _airport_pickup(pickup_time: str) -> str:
+    return (
+        """
+      const ed = make({ vehicles: [], reservations: ["""
+        + _trip(passengerList=_NAMED, time=pickup_time)
+        + """] });
+      ed.editReservation(7);
+      const s = ed.draft.stops[0];
+      s.airport = "IAD"; s.airline = "5"; s.flight = "919";
+      s.verify = { key: ed.flightKey(0), pill: """
+        + _LANDS_1530
+        + """ };
+    """
+    )
+
+
+def test_a_pickup_before_the_landing_is_flagged_with_the_landing_time():
+    out = _run(
+        _airport_pickup("12:00")
+        + """
+      out.early = ed.pickupBeforeLanding();
+      out.text = ed.landingWarningText();
+      ed.draft.time = "15:30"; out.atLanding = ed.pickupBeforeLanding();
+      ed.draft.time = "16:00"; out.after = ed.pickupBeforeLanding();
+    """
+    )
+    assert out["early"] == {"code": "UA 919", "lands": "15:30", "abbr": "EST"}
+    assert out["text"] == "Pickup 12:00 is before UA 919 lands at 15:30 EST."
+    assert out["atLanding"] is None
+    assert out["after"] is None
+
+
+def test_a_landing_on_the_next_day_still_counts_as_later():
+    out = _run(
+        _airport_pickup("23:00")
+        + """
+      s.verify.pill = { ...s.verify.pill, date_local: "2027-01-11", time_local: "00:40" };
+      out.early = ed.pickupBeforeLanding();
+    """
+    )
+    assert out["early"]["lands"] == "00:40"
+
+
+def test_match_landing_moves_the_pickup_and_keeps_the_flight_verified():
+    out = _run(
+        _airport_pickup("12:00")
+        + """
+      ed.matchLanding();
+      out.when = [ed.draft.date, ed.draft.time];
+      out.stillVerified = !!ed.verifyPill(0);
+      out.flag = ed.pickupBeforeLanding();
+    """
+    )
+    assert out["when"] == ["2027-01-10", "15:30"]
+    assert out["stillVerified"] is True
+    assert out["flag"] is None
+
+
+def test_only_a_verified_arriving_pickup_is_compared():
+    out = _run(
+        _airport_pickup("12:00")
+        + """
+      s.verify.pill = { ...s.verify.pill, state: "unavailable", time_local: "" };
+      out.unavailable = ed.pickupBeforeLanding();
+      s.verify.pill = {
+        ...s.verify.pill, state: "verified", time_local: "15:30", direction: "departure",
+      };
+      out.departing = ed.pickupBeforeLanding();
+    """
+    )
+    assert out["unavailable"] is None and out["departing"] is None
+
+
+def test_the_landing_warning_offers_match_landing_time():
+    src = EDITOR.read_text()
+    assert "pickupBeforeLanding()" in src and '@click="matchLanding()"' in src
+    assert "Match landing time" in src

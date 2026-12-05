@@ -583,3 +583,14 @@ def test_the_flight_pill_include_names_the_prefetches_it_relies_on():
     src = (root / "templates" / "components" / "flight_pill.html").read_text()
     head = src[: src.index("{% endcomment %}")]
     assert "stops" in head and "route_position" in head
+
+
+def test_the_pill_carries_the_local_date_of_its_time(iad, united):
+    """The editor compares the pickup with the landing (2026-12-05), so the pill says which
+    day its time falls on in the airport's zone: 02:10 UTC on Oct 16 is still Oct 15 at IAD."""
+    with patch("django.utils.timezone.now", return_value=NOW):
+        late = _flight(iad, united, scheduled_at=datetime(2026, 10, 16, 2, 10, tzinfo=UTC))
+        pill = late.pill(position="pickup")
+    assert (pill["date_local"], pill["time_local"]) == ("2026-10-15", "22:10")
+    with patch("django.utils.timezone.now", return_value=NOW):
+        assert _flight(iad, united, flight_number="9", scheduled_at=None).pill()["date_local"] == ""

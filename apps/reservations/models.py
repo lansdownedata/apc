@@ -1279,6 +1279,9 @@ class Flight(TimeStampedModel):
             "status": self.status,
             "source": self.source,
             "time_local": clock,
+            # The day `time_local` falls on at the airport: the editor checks the pickup
+            # against the landing with it (2026-12-05).
+            "date_local": self.local(self.best_at).date().isoformat() if self.best_at else "",
             "scheduled_local": sched_clock,
             "tz_abbr": abbr,
             "terminal": self.terminal,

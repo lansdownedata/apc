@@ -3757,6 +3757,45 @@ function reservationEditor(opts = {}) {
       if (i === 0) return "pickup";
       return i === this.draft.stops.length - 1 ? "dropoff" : "";
     },
+    /* A verified arriving flight on the pickup that lands after the pickup time (owner
+     * feedback 2026-12-05). Both are in the airport's clock: the pickup is local to the
+     * pickup address, and the pill's `date_local`/`time_local` are local to the airport.
+     * A warning only; "Match landing time" (matchLanding) is the one-click fix. */
+    pickupBeforeLanding() {
+      const p = this.verifyPill(0);
+      const hhmm = (t) => {
+        const [h, m] = String(t || "").split(":");
+        return h && m ? h.padStart(2, "0") + ":" + m.slice(0, 2) : "";
+      };
+      const timed = ["verified", "on_time", "delayed", "landed"];
+      if (!p || p.direction !== "arrival" || !timed.includes(p.state)) return null;
+      const lands = hhmm(p.time_local), pickup = hhmm(this.draft.time);
+      if (!lands || !p.date_local || !pickup || !this.draft.date) return null;
+      if (`${this.draft.date} ${pickup}` >= `${p.date_local} ${lands}`) return null;
+      return { code: p.code, lands, abbr: p.tz_abbr || "" };
+    },
+    landingWarningText() {
+      const f = this.pickupBeforeLanding();
+      if (!f) return "";
+      return `Pickup ${staffClock(this.draft.time)} is before ${f.code} lands at ${f.lands}` +
+        (f.abbr ? ` ${f.abbr}.` : ".");
+    },
+    /* Move the pickup to the landing (date too, for a flight landing after midnight). The
+     * drop-off follows as it does for a typed change, and the pill stays: it is the same
+     * flight, so it is re-keyed rather than cleared. */
+    matchLanding() {
+      const flag = this.pickupBeforeLanding();
+      if (!flag) return;
+      const s = this.draft.stops[0];
+      const day = s.verify.pill.date_local;
+      if (this.draft.date !== day) {
+        this.draft.date = day;
+        this.onPickupDateChanged();
+      }
+      this.draft.time = flag.lands;
+      this.onPickupTimeChanged();
+      s.verify = { ...s.verify, key: this.flightKey(0) };
+    },
     /* The pill shown for a row — only while every value it was checked against is unchanged. */
     verifyPill(i) {
       const v = this.draft.stops[i].verify;

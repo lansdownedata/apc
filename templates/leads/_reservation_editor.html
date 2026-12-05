@@ -474,6 +474,16 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
                       <i class="ti ti-alert-triangle text-[13px] mt-px"></i>
                       <span x-text="verifyPill(i) ? verifyPill(i).warning : ''"></span>
                     </p>
+                    {% comment %} A pickup set before its flight lands (2026-12-05): a warning, never a block. {% endcomment %}
+                    <template x-if="i === 0 && pickupBeforeLanding()">
+                      <div role="status" data-landing-warning
+                           class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
+                        <span class="flex items-start gap-1.5"><i class="ti ti-alert-triangle text-[13px] mt-px"></i>
+                          <span x-text="landingWarningText()"></span></span>
+                        <button type="button" @click="matchLanding()"
+                                class="ml-auto rounded-full ring-1 ring-amber-600/30 bg-white px-2.5 py-0.5 font-semibold text-amber-800 transition-colors hover:ring-amber-600/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold">Match landing time</button>
+                      </div>
+                    </template>
                     {% endif %}
                     <input x-show="i !== 0 && i !== draft.stops.length - 1" x-model="s.note"
                       placeholder="Note (e.g. 20-min photo stop)"
