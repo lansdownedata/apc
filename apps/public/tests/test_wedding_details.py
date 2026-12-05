@@ -274,3 +274,37 @@ def test_a_wedding_without_an_email_is_refused(client):
     response = client.post(PLAN_URL, _post(email="", phone="2024242600"))
     assert response.status_code == 200
     assert not Lead.objects.exists()
+
+
+# --- whose clock (owner feedback, 2026-12-04) ---------------------------------------
+
+
+def test_the_staff_reading_of_the_answers_is_24_hour():
+    """The same answers, on the staff clock: what the quote workspace shows."""
+    from apps.core.clock import staff_clock
+
+    payload = wedding_payload(_cleaned(ceremony_time="00:15", end_time="12:00"))
+    staff = {c["title"]: dict(c["rows"]) for c in wedding_answers(payload, clock=staff_clock)}
+    assert staff["Times"] == {
+        "Ceremony starts": "00:15",
+        "Venue requires everyone out by": "12:00",
+    }
+    assert _answers(payload)["Times"] == {
+        "Ceremony starts": "12:15 AM",
+        "Venue requires everyone out by": "12:00 PM",
+    }
+
+
+def test_the_notes_staff_read_are_24_hour_while_the_couple_keeps_am_pm(
+    client, mailoutbox, settings
+):
+    settings.PUBLIC_BASE_URL = "https://example.test"
+    page = client.get(client.post(PLAN_URL, _post())["Location"]).content.decode()
+    lead = Lead.objects.get()
+    assert "Ceremony starts: 16:00" in lead.notes
+    assert "Venue requires everyone out by: 23:00" in lead.notes
+    assert "PM" not in lead.notes
+    # the public confirmation page and the couple's email stay on AM/PM
+    assert "4:00 PM" in page and "11:00 PM" in page
+    (mail,) = mailoutbox
+    assert "4:00 PM" in mail.body and "11:00 PM" in mail.body

@@ -54,6 +54,22 @@ def _order(status=Lead.Status.BOOKED, day=DAY, trip_status=None):
     return lead, early, late
 
 
+def _wedding():
+    """A wedding lead from the intake: answers, a ceremony time and an out-by time."""
+    return LeadFactory(
+        intake_payload={
+            "wedding_date": (DAY + timedelta(days=60)).isoformat(),
+            "venue_name": "The Oak Barn",
+            "same_site": True,
+            "groups": ["guests"],
+            "guest_count": 80,
+            "ceremony_time": "15:00",
+            "end_time": "23:30",
+            "times_tbd": False,
+        }
+    )
+
+
 def _clocks(html: str) -> list[str]:
     return [m.group(0) for m in AM_PM.finditer(html)]
 
@@ -70,6 +86,7 @@ def test_staff_pages_read_the_24_hour_clock(staff):
         "dispatch board": f"{reverse('dispatch_board')}?day={DAY.isoformat()}",
         "assign panel": reverse("dispatch_assign_panel", args=[early.pk]),
         "processing / trip review": f"{reverse('processing')}?trip={done.pk}",
+        "wedding workspace": reverse("lead_detail", args=[_wedding().pk]),
     }
     seen = {}
     for name, url in pages.items():
@@ -83,6 +100,8 @@ def test_staff_pages_read_the_24_hour_clock(staff):
     assert "17:35" in seen["dispatch board"]
     assert pacific.search(seen["lead detail"])
     assert "17:35" in seen["order"]
+    assert "15:00" in seen["wedding workspace"]  # ceremony
+    assert "23:30" in seen["wedding workspace"]  # everyone out by
 
 
 def test_customer_and_affiliate_output_keeps_am_pm(client):

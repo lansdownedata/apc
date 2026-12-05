@@ -23,7 +23,7 @@ from django.conf import settings
 from django.db.models import Prefetch
 from django.utils import timezone
 
-from apps.core.clock import STAFF_CLOCK, staff_datetime
+from apps.core.clock import staff_datetime
 from apps.core.templatetags.time_filters import trip_clock
 from apps.leads.models import Lead
 from apps.notifications.models import Notification
@@ -254,7 +254,7 @@ def _raise_alerts(cfg: DispatchAlertConfig, excs: list[DispatchException], now) 
         "dispatch_exceptions",
         context,
         {
-            "report_time": rendering.format_date(now, f"D M j, {STAFF_CLOCK}"),
+            "report_time": staff_datetime(timezone.localtime(now), "D M j,"),
             "critical_mark": "CRITICAL — " if critical else "",
             "alert_summary": (
                 f"{n} dispatch exception{'s' if n != 1 else ''} "

@@ -26,7 +26,7 @@ from django.template.defaultfilters import floatformat
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.core.clock import STAFF_CLOCK
+from apps.core.clock import staff_datetime
 from apps.leads.models import CustomerFeedback, Lead
 from apps.messaging import rendering, sender
 from apps.messaging.models import Review, TouchPoint
@@ -265,7 +265,7 @@ def send_complaint_report(now=None) -> int:
             context,
             {
                 "new_complaints": rendering.counted(len(rows), "new customer complaint"),
-                "period_start": rendering.format_date(context["since"], f"D M j, {STAFF_CLOCK}"),
+                "period_start": staff_datetime(timezone.localtime(context["since"]), "D M j,"),
             },
         )
         if not result.sent:

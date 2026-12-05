@@ -16,6 +16,7 @@ Deliberately pure — no models, no request, no I/O.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, time
 
@@ -115,10 +116,10 @@ def blank_payload() -> dict:
     return {"wedding_date": "", "groups": [], "same_site": True}
 
 
-def _clock(hhmm: str) -> str:
+def _clock(hhmm: str, clock: Callable[[time], str]) -> str:
     try:
         hour, _, minute = hhmm.partition(":")
-        return format_clock(time(int(hour), int(minute)))
+        return clock(time(int(hour), int(minute)))
     except (TypeError, ValueError):
         return TIMES_TBD_ANSWER
 
@@ -130,8 +131,13 @@ def _long_date(iso: str | None) -> str:
         return UNANSWERED
 
 
-def wedding_answers(payload: dict | None) -> list[dict]:
+def wedding_answers(
+    payload: dict | None, *, clock: Callable[[time], str] = format_clock
+) -> list[dict]:
     """Every question the intake asked, with the answer given, grouped by category.
+
+    `clock` renders the two times: the couple's AM/PM by default (confirmation page and
+    email); staff readers pass `apps.core.clock.staff_clock`.
 
     Returns `[{"title": str, "rows": [(question, answer), ...]}]`, or `[]` when the payload
     is not a wedding. A question the couple was never shown is left out rather than shown
@@ -177,11 +183,13 @@ def wedding_answers(payload: dict | None) -> list[dict]:
             "rows": [
                 (
                     "Ceremony starts",
-                    TIMES_TBD_ANSWER if times_tbd else _clock(payload.get("ceremony_time") or ""),
+                    TIMES_TBD_ANSWER
+                    if times_tbd
+                    else _clock(payload.get("ceremony_time") or "", clock),
                 ),
                 (
                     "Venue requires everyone out by",
-                    TIMES_TBD_ANSWER if times_tbd else _clock(payload.get("end_time") or ""),
+                    TIMES_TBD_ANSWER if times_tbd else _clock(payload.get("end_time") or "", clock),
                 ),
             ],
         }
@@ -213,14 +221,15 @@ def venue_cap_line(payload: dict | None) -> str:
     return f"Venue vehicle cap: {cap} passengers" + (f" — {note}" if note else "")
 
 
-def build_notes(payload: dict) -> str:
-    """The block the pipeline card and an agent skimming the lead read first.
+def build_notes(payload: dict, *, clock: Callable[[time], str] = format_clock) -> str:
+    """The block the pipeline card and an agent skimming the lead read first. Staff read
+    it, so its caller passes the staff clock; `clock` is as in `wedding_answers`.
 
     The `!!` lines are the point of the format: they are what stops someone quoting an
     unconfirmed detail as if the customer had given it.
     """
     lines = [f"WEDDING — {_long_date(payload.get('wedding_date'))}"]
-    for category in wedding_answers(payload)[1:]:
+    for category in wedding_answers(payload, clock=clock)[1:]:
         lines += [f"{question}: {answer}" for question, answer in category["rows"]]
     cap = venue_cap_line(payload)
     if cap:

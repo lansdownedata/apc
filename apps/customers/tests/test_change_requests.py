@@ -84,6 +84,12 @@ def _when(trip: Reservation) -> str:
     return f"{day:%a, %b} {day.day} at 9:10 AM {trip.pickup_tz_label}"
 
 
+def _staff_when(trip: Reservation) -> str:
+    """The staff tray reads the 24-hour clock; the customer's words and page keep AM/PM."""
+    day = trip.pickup_date
+    return f"{day:%a, %b} {day.day} at 09:10 {trip.pickup_tz_label}"
+
+
 # --- the request ------------------------------------------------------------------------------
 
 
@@ -117,12 +123,15 @@ def test_a_request_rings_the_bell_for_all_staff(account, booked):
     """A cancellation for tomorrow must not wait for someone to open the Inbox."""
     trip = booked()
     _ask(account, trip, kind="cancel", topics=(), reason="Plans changed", body="")
-    _ask(account, trip)
+    asked = _ask(account, trip)
     cancel, change = _bells(trip)
     assert cancel.user is None and change.user is None
     assert cancel.title == f"Cancellation request: {account.contact.name}"
     assert change.title == f"Change request: {account.contact.name}"
-    assert cancel.detail == f"{trip.reference} · {_when(trip)}"
+    assert cancel.detail == f"{trip.reference} · {_staff_when(trip)}"
+    assert change.detail == f"{trip.reference} · {_staff_when(trip)}"
+    # the Inbox message is the customer's own request: its wording, AM/PM included, is kept
+    assert f"{trip.reference} · {_when(trip)}" in asked.message.body
 
 
 def test_a_double_tap_rings_the_bell_once(account, booked):

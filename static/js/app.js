@@ -3711,8 +3711,10 @@ function reservationEditor(opts = {}) {
         time: this.verifyTime(i), position: this.stopPosition(i), recheck,
       });
       s.verifying = false;
+      // No answer: a pending "Still checking" ends either way — a manual check has
+      // already cancelled its timer, so nothing else would.
       if (pill) s.verify = { key, pill };
-      else if (recheck) this.endRecheck(s, key);
+      else this.endRecheck(s, key);
       if (pill && pill.recheck_after && !recheck) this.scheduleRecheck(s, key, pill.recheck_after);
     },
     /* The automatic re-check got no answer (network, a 503, or the stop can't be verified

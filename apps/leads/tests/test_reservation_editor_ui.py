@@ -1224,3 +1224,24 @@ def test_a_manual_verify_cancels_the_pending_re_check():
     """
     )
     assert out == {"live": 1, "firstCleared": True, "manual": [False, False]}
+
+
+def test_a_manual_verify_with_no_answer_ends_the_pending_wait():
+    """The manual check cancelled the re-check timer; if it then gets nothing back
+    (network, 503), "Still checking" must not stay on screen with no timer behind it."""
+    out = _run(
+        _RECHECK
+        + f"""
+      replies[0] = {_PENDING};
+      replies[1] = null;
+      const ed = make({{ reservations: [{_airport_trip_json()}] }});
+      ed.editReservation(7);
+      await ed.verifyStop(0);
+      await ed.verifyStop(0);
+      const pill = ed.verifyPill(0);
+      out.after = [pill.warning, "recheck_after" in pill, sent.length];
+      out.live = timers.filter((t) => !t.cleared).length;
+    """
+    )
+    assert out["after"] == ["Final", False, 2]
+    assert out["live"] == 0
