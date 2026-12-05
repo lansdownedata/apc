@@ -37,7 +37,7 @@ from .groups import (
     has_farm_in,
     set_group_size,
 )
-from .models import FlightDirection, Reservation, Stop
+from .models import PILL_POSITIONS, FlightDirection, Reservation, Stop
 from .routing import create_return_trip, reverse_route
 
 log = logging.getLogger(__name__)
@@ -332,6 +332,10 @@ def flight_verify(request) -> JsonResponse:
     draft it verifies may have no saved Stop at all. The drawer's payload does carry
     `stop` (`Stop.flight_verify_payload`) since it has no editor save path back — when
     present, `flights.link_stop` links that one stop, guarded against a stale drawer.
+
+    `flights.verify` looks the other way once when the stop's direction is not found; the
+    optional `position` ("pickup" / "dropoff", else a middle stop) only words the pill's
+    warning about that.
     """
     try:
         payload = json.loads(request.body)
@@ -370,7 +374,7 @@ def flight_verify(request) -> JsonResponse:
     except ValueError:
         preferred = None
     try:
-        flight = flights.lookup(
+        flight = flights.verify(
             airline=airline,
             flight_number=flight_number,
             airport=airport,
@@ -389,4 +393,5 @@ def flight_verify(request) -> JsonResponse:
     stop_id = _pk(payload.get("stop"))
     if stop_id is not None:
         flights.link_stop(stop_id, flight)
-    return JsonResponse(flight.pill())
+    position = str(payload.get("position") or "")
+    return JsonResponse(flight.pill(position=position if position in PILL_POSITIONS else ""))

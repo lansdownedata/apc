@@ -244,13 +244,13 @@ def test_route_time_direction_and_airline():
         {
             "route.1.scheduled_time": ["None", "19:30:00"],
             "route.1.flight_direction": ["arrival", "departure"],
-            "route.1.airline": ["None", "UA — United Airlines"],
+            "route.1.airline": ["None", "UA - United Airlines"],
         }
     )
     by_label = {line.label: (line.old, line.new) for line in lines}
     assert by_label["Stop 1 time"] == ("—", "7:30 PM EST")
     assert by_label["Stop 1 flight direction"] == ("Arriving", "Departing")
-    assert by_label["Stop 1 airline"] == ("—", "UA — United Airlines")
+    assert by_label["Stop 1 airline"] == ("—", "UA - United Airlines")
 
 
 def test_a_brand_new_route_reads_route_set():

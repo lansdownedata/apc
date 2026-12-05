@@ -8,7 +8,7 @@ pytestmark = pytest.mark.django_db
 
 def test_label_prefixes_the_iata_code():
     airport = AirportFactory(iata="DCA", name="Ronald Reagan Washington National Airport")
-    assert airport.label == "DCA — Ronald Reagan Washington National Airport"
+    assert airport.label == "DCA - Ronald Reagan Washington National Airport"
 
 
 def test_label_falls_back_to_name_when_no_iata():
@@ -17,7 +17,7 @@ def test_label_falls_back_to_name_when_no_iata():
 
 
 def test_str_is_the_label():
-    assert str(AirportFactory(iata="BOS", name="Boston Logan")) == "BOS — Boston Logan"
+    assert str(AirportFactory(iata="BOS", name="Boston Logan")) == "BOS - Boston Logan"
 
 
 def test_size_choices():
@@ -86,3 +86,14 @@ def test_a_us_territory_is_ground_transport_eligible(db):
     sju = Airport.objects.get(iata="SJU")
     assert sju.serves_ground_transport is True
     assert sju.has_scheduled_service is True
+
+
+def test_the_autocomplete_row_spells_airports_like_the_label():
+    """The address picker builds its airport line in JS; it must read like `label`, with a
+    plain hyphen, never the em dash it used to carry (feedback A3)."""
+    from pathlib import Path
+
+    row = Path(__file__).resolve().parents[3] / "templates/components/_ac_result_row.html"
+    src = row.read_text()
+    assert "r.airport_code + ' - '" in src
+    assert "' — '" not in src and '"DCA — ' not in src

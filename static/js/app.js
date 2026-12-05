@@ -3111,6 +3111,7 @@ function reservationEditor(opts = {}) {
     ],
     step: 1,
     furthestStep: 1,
+    passengersSkipped: false,
     /* The first field Next found missing ("date", "pickup"…); its hint shows while empty. */
     invalidField: "",
     /* What the trip was when it was opened, for the server's transfer grandfathering:
@@ -3258,6 +3259,7 @@ function reservationEditor(opts = {}) {
     get isNew() { return this.draftIsNew; },
     resetSteps(n) {
       this.invalidField = "";
+      this.passengersSkipped = false;  // asked afresh each time the editor opens a trip
       this.furthestStep = this.draftIsNew ? n : this.steps.length;
       this.showStep(n);
     },
@@ -3297,8 +3299,36 @@ function reservationEditor(opts = {}) {
           }
         }
       }
+      if (n > this.step && this.step === 2 && !this.passengersSkipped
+          && !this.namedPassengerCount()) return this.askAboutPassengers(n);
       this.invalidField = "";
       this.showStep(n);
+    },
+    /* Leaving "When & who" with nobody named (feedback A8): texts would go to the booking
+     * contact, so ask once per opening. After the step's own checks, never on Back, never
+     * on Save. Deferred a tick like `dismissEditor`, so no event still in flight reaches
+     * the shared modal opened under it. */
+    askAboutPassengers(n) {
+      setTimeout(() => Alpine.store("modal").confirm({
+        title: "No passengers added",
+        message: "No passengers are named on this trip. Passenger texts will go to the "
+          + "booking contact. Continue without adding one?",
+        variant: "gold",
+        confirmText: "Continue",
+        cancelText: "Add passenger",
+        onConfirm: () => { this.passengersSkipped = true; this.goTo(n); },
+        onCancel: () => this.focusPassengerName(),
+      }), 0);
+    },
+    /* "Add passenger" on that question: a row to type into, focused. */
+    focusPassengerName() {
+      if (!this.draft.passengerList.some((p) => !p.name.trim())) this.addPassenger();
+      if (!this.$nextTick) return;
+      this.$nextTick(() => {
+        const inputs = this.$root ? this.$root.querySelectorAll('input[aria-label="Passenger name"]') : [];
+        const blank = Array.from(inputs).find((el) => !el.value.trim());
+        if (blank) blank.focus();
+      });
     },
     next() { if (this.step < this.steps.length) this.goTo(this.step + 1); },
     markMissing(field) {
@@ -3339,6 +3369,11 @@ function reservationEditor(opts = {}) {
     makeLead(p) {
       this.draft.passengerList.forEach((x) => { x.lead = false; });
       p.lead = true;
+    },
+    /* The row's lead button: marks this passenger (and no one else), or unmarks them. */
+    toggleLead(p) {
+      if (p.lead) p.lead = false;
+      else if (p.mobile.trim()) this.makeLead(p);
     },
     /* A lead needs a mobile to be texted, so clearing the number clears the lead. */
     onPassengerMobile(p) {
@@ -3406,7 +3441,7 @@ function reservationEditor(opts = {}) {
     /* The draft as text, less the flight check's client-only state. */
     draftSnapshot() {
       return JSON.stringify(this.draft, (key, value) =>
-        key === "verify" || key === "verifying" ? undefined : value);
+        key === "verify" || key === "verifying" || key === "autoName" ? undefined : value);
     },
     /* Escape, the backdrop and the header X. A new trip with anything entered asks first: one
      * stray click used to throw the whole walk-through away. A saved trip and an untouched new
@@ -3565,10 +3600,20 @@ function reservationEditor(opts = {}) {
         this._stopResults[i] = { open: true, list, active: list.length ? 0 : -1 };
       });
     },
+    /* A point of interest names the stop (feedback A4): its name goes in the place-name
+     * field and its street, when the result has one, in the address. Never over a name
+     * staff typed: only an empty name, or the one this editor filled in last time for this
+     * stop (`autoName`, client-only). An airport or a plain street leaves the name alone.
+     * The shared formatAddressLine is untouched: the public widget and portals use it. */
     chooseStop(i, j) {
       const row = this.stopRow(i); const r = row.list[j]; if (!r) return;
       const s = this.draft.stops[i];
-      s.address = formatAddressLine(r);
+      const place = !r.is_airport && r.landmark_name ? r.landmark_name : "";
+      s.address = formatAddressLine(place && r.line1 ? { ...r, landmark_name: "" } : r);
+      if (place && (!(s.name || "").trim() || s.name === s.autoName)) {
+        s.name = place;
+        s.autoName = place;
+      }
       s.lat = r.latitude || ""; s.lng = r.longitude || "";
       // Picked from the airport directory → the flight row appears for this stop.
       s.airport = r.is_airport ? String(r.airport_id || "") : "";
@@ -3588,9 +3633,21 @@ function reservationEditor(opts = {}) {
       if (i === this.draft.stops.length - 1) return "departure";
       return this.draft.stops[i].direction || "";
     },
+    /* The time a stop's flight is looked up near: its own for a middle stop, else the
+       pickup time. Part of the key, so changing it clears the pill and its warning. */
+    verifyTime(i) {
+      const s = this.draft.stops[i];
+      return (i === 0 ? this.draft.time : s.time) || this.draft.time || "";
+    },
     flightKey(i) {
       const s = this.draft.stops[i];
-      return [s.airport, s.airline, s.flight, this.stopDirection(i), this.draft.date].join("|");
+      return [s.airport, s.airline, s.flight, this.stopDirection(i), this.draft.date,
+              this.verifyTime(i)].join("|");
+    },
+    /* Words the warning under a flight that doesn't fit the stop (Flight.pill). */
+    stopPosition(i) {
+      if (i === 0) return "pickup";
+      return i === this.draft.stops.length - 1 ? "dropoff" : "";
     },
     /* The pill shown for a row — only while every value it was checked against is unchanged. */
     verifyPill(i) {
@@ -3630,7 +3687,7 @@ function reservationEditor(opts = {}) {
       const pill = await verifyFlight({
         airport: s.airport, airline: s.airline, flight: s.flight,
         direction: this.stopDirection(i), date: this.draft.date,
-        time: (i === 0 ? this.draft.time : s.time) || this.draft.time || "",
+        time: this.verifyTime(i), position: this.stopPosition(i),
       });
       s.verifying = false;
       if (pill) s.verify = { key, pill };
@@ -3776,7 +3833,9 @@ function reservationEditor(opts = {}) {
     },
     postReservation() {
       const d = JSON.parse(JSON.stringify(this.draft));
-      d.stops.forEach((s) => { delete s.verify; delete s.verifying; delete s.pill; });  // client-only
+      d.stops.forEach((s) => {  // client-only
+        delete s.verify; delete s.verifying; delete s.pill; delete s.autoName;
+      });
       // A "+ Tolls" row left blank is not an extra; the server refuses a zero amount.
       d.extras = (d.extras || []).filter((x) => Number(x.amount) > 0);
       d.lead_id = this.draftLeadId ?? this.leadId;
@@ -4551,6 +4610,9 @@ function initTomSelects(root = document) {
     // input exactly as `null` does — which silently made every "searchable" select in
     // the app unsearchable. The key must be absent, not undefined.
     if (el.dataset.search === "off") options.controlInput = null;
+    // Inside a scrolling panel (the trip editor's step body) the list would be clipped by
+    // the panel's overflow: open it on <body> instead (app.css: `body > .ts-dropdown`).
+    if (el.dataset.dropdownBody !== undefined) options.dropdownParent = "body";
 
     /* A row that is more than a label (data-rich). Picking an affiliate means weighing
        their insurance standing and whether they are on GNet, so a dropdown that showed

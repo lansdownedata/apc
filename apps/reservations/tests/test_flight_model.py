@@ -162,10 +162,10 @@ def test_pill_verified_future(iad, united):
     with patch("django.utils.timezone.now", return_value=NOW):
         p = _flight(iad, united).pill()
     assert p["state"] == "verified" and p["chip"] == "chip-ok" and p["icon"] == "ti-plane-arrival"
-    assert p["label"] == "UA 123 · 5:35 PM EDT"
-    assert p["label_compact"] == "UA 123 · 5:35 PM"
+    assert p["label"] == "UA 123 · Lands 17:35 EDT"
+    assert p["label_compact"] == "UA 123 · Lands 17:35"
     assert p["detail"] == (
-        "Arrives 5:35 PM EDT · Terminal C · from Denver International (DEN) · checked Sep 1"
+        "Arrives 17:35 EDT · Terminal C · from Denver International (DEN) · checked Sep 1"
     )
     assert p["refresh_allowed_at"] == (NOW + timedelta(hours=24)).isoformat()
     assert p["other_airport"] == "Denver International (DEN)"
@@ -180,7 +180,7 @@ def test_pill_checked_date_uses_the_airport_zone_not_the_server(lax, united):
     with patch("django.utils.timezone.now", return_value=checked_at):
         p = _flight(lax, united, checked_at=checked_at).pill()
     assert p["detail"] == (
-        "Arrives 2:35 PM PDT · Terminal C · from Denver International (DEN) · checked Sep 1"
+        "Arrives 14:35 PDT · Terminal C · from Denver International (DEN) · checked Sep 1"
     )
 
 
@@ -222,9 +222,9 @@ def test_pill_delayed_live(iad, united):
         ).pill()
     assert p["state"] == "delayed" and p["chip"] == "chip-warn"
     assert p["icon"] == "ti-clock-exclamation"
-    assert p["label"] == "UA 123 · +40m · 6:15 PM EDT"
-    assert p["scheduled_local"] == "5:35 PM"
-    assert p["detail"].startswith("Arrives 6:15 PM EDT · scheduled 5:35 PM · Terminal C · Gate C7")
+    assert p["label"] == "UA 123 · +40m · 18:15 EDT"
+    assert p["scheduled_local"] == "5:35 PM"  # the shared 12-hour field is unchanged
+    assert p["detail"].startswith("Arrives 18:15 EDT · scheduled 17:35 · Terminal C · Gate C7")
     assert p["detail"].endswith("from Denver International (DEN) · updated 3 minutes ago")
     assert p["checked_ago"] == "3 minutes"
 
@@ -242,7 +242,7 @@ def test_pill_departure_landed_reads_departed(iad, united):
             actual_at=datetime(2026, 9, 2, 11, 12, tzinfo=UTC),
         ).pill()
     assert p["state"] == "landed" and p["icon"] == "ti-plane-departure"
-    assert p["label"] == "UA 123 · Departed 7:12 AM EDT"
+    assert p["label"] == "UA 123 · Departed 07:12 EDT"
     assert "to Denver International (DEN)" in p["detail"]
 
 
@@ -258,7 +258,7 @@ def test_pill_cancelled(iad, united):
         ).pill()
     assert p["chip"] == "chip-danger" and p["icon"] == "ti-plane-off"
     assert p["label"] == "UA 123 · Cancelled"
-    assert p["detail"].startswith("was arriving 5:35 PM EDT · from Denver International (DEN)")
+    assert p["detail"].startswith("was arriving 17:35 EDT · from Denver International (DEN)")
 
 
 def test_pill_not_found_copy_differs_by_phase(iad, united):
@@ -291,6 +291,146 @@ def test_pill_unavailable_and_operated_by(iad, united):
     assert p["label"] == "UA 123 · Live on the day" and p["chip"] == "chip-ring"
     assert p["detail"] == "Live data available on the day of travel"
     assert op["detail"].endswith(" · Operated by Lufthansa")
+
+
+def test_pill_labels_name_the_movement_on_a_24_hour_clock(iad, united):
+    """Staff pills say what the time is (feedback A5) and read 24-hour; the shared
+    `time_local` that trip sheets and the driver link print stays AM/PM."""
+    with patch("django.utils.timezone.now", return_value=NOW):
+        departing = _flight(
+            iad,
+            united,
+            direction=FlightDirection.DEPARTURE,
+            scheduled_at=datetime(2026, 10, 15, 11, 5, tzinfo=UTC),
+        )
+        on_time = _flight(
+            iad,
+            united,
+            flight_number="9",
+            flight_date=date(2026, 9, 2),
+            source=Flight.Source.LIVE,
+            status=Flight.Status.ACTIVE,
+            scheduled_at=datetime(2026, 9, 2, 21, 35, tzinfo=UTC),
+        ).pill()
+        p = departing.pill()
+    assert p["label"] == "UA 123 · Departs 07:05 EDT"
+    assert p["detail"].startswith("Departs 07:05 EDT · Terminal C · to Denver")
+    assert on_time["label"] == "UA 9 · On time · 17:35 EDT"
+    assert departing.time_local == "7:05 AM"
+    assert p["warning"] == "" and on_time["warning"] == ""
+
+
+def _not_found_with_opposite(iad, united, direction, opposite_at=None):
+    """The stop's own row, not found, after the opposite movement was looked up."""
+    other = FlightDirection.DEPARTURE if direction == FlightDirection.ARRIVAL else "arrival"
+    mine = _flight(
+        iad,
+        united,
+        direction=direction,
+        status=Flight.Status.NOT_FOUND,
+        scheduled_at=None,
+        terminal="",
+        other_airport_iata="",
+        other_airport_name="",
+    )
+    found = _flight(
+        iad,
+        united,
+        direction=other,
+        scheduled_at=opposite_at or datetime(2026, 10, 15, 21, 35, tzinfo=UTC),
+    )
+    mine.record_opposite(found)
+    return mine
+
+
+def test_a_pickup_whose_flight_departs_here_reads_wrong_direction(iad, united):
+    with patch("django.utils.timezone.now", return_value=NOW):
+        row = _not_found_with_opposite(iad, united, FlightDirection.ARRIVAL)
+        p = row.pill(position="pickup")
+    assert p["state"] == "wrong_direction" and p["chip"] == "chip-warn"
+    assert p["icon"] == "ti-alert-triangle"
+    assert p["label"] == "UA 123 · Departs IAD 17:35 EDT"
+    assert p["label_compact"] == "UA 123 · Departs IAD 17:35"
+    assert p["warning"] == (
+        "UA 123 departs from IAD at 17:35 EDT. "
+        "This stop is a pickup, which expects an arriving flight."
+    )
+    assert p["detail"] == p["warning"]
+
+
+def test_a_drop_off_whose_flight_lands_here_reads_wrong_direction(iad, united):
+    with patch("django.utils.timezone.now", return_value=NOW):
+        p = _not_found_with_opposite(iad, united, FlightDirection.DEPARTURE).pill(
+            position="dropoff"
+        )
+    assert p["state"] == "wrong_direction"
+    assert p["label"] == "UA 123 · Lands IAD 17:35 EDT"
+    assert p["warning"] == (
+        "UA 123 lands at IAD at 17:35 EDT. "
+        "This stop is a drop-off, which expects a departing flight."
+    )
+
+
+def test_a_middle_stop_names_the_direction_it_is_set_to(iad, united):
+    with patch("django.utils.timezone.now", return_value=NOW):
+        arriving = _not_found_with_opposite(iad, united, FlightDirection.ARRIVAL).pill()
+    with patch("django.utils.timezone.now", return_value=NOW):
+        Flight.objects.all().delete()
+        departing = _not_found_with_opposite(iad, united, FlightDirection.DEPARTURE).pill()
+    assert arriving["warning"].endswith(". This stop is set to Arriving.")
+    assert arriving["warning"].startswith("UA 123 departs from IAD at 17:35 EDT")
+    assert departing["warning"].endswith(". This stop is set to Departing.")
+
+
+def test_recording_the_opposite_never_touches_the_stops_own_answer(iad, united):
+    """The stop's row stays NOT_FOUND with no time: links, roll-ups and the customer
+    flight line keep reading it as not found. Only the pill derives the mismatch."""
+    from apps.reservations.services import flight_line
+
+    with patch("django.utils.timezone.now", return_value=NOW):
+        row = _not_found_with_opposite(iad, united, FlightDirection.ARRIVAL)
+    row.refresh_from_db()
+    assert row.status == Flight.Status.NOT_FOUND and row.direction == "arrival"
+    assert row.scheduled_at is None and row.best_at is None and row.time_local == ""
+    assert row.pill_state == "wrong_direction"
+    res = ReservationFactory(pickup_date=date(2026, 10, 15))
+    stop = res.stops.order_by("sequence").first()
+    stop.airport, stop.airline, stop.flight_number = iad, united, "123"
+    stop.flight_direction, stop.flight = "arrival", row
+    stop.save()
+    assert flight_line(stop) == "UA 123"
+    assert res.flight_summary["state"] == "not_found"
+
+
+def test_an_opposite_that_was_not_found_either_leaves_not_found(iad, united):
+    with patch("django.utils.timezone.now", return_value=NOW):
+        row = _not_found_with_opposite(iad, united, FlightDirection.ARRIVAL)
+        gone = Flight.objects.get(direction="departure")
+        gone.status = Flight.Status.NOT_FOUND
+        row.record_opposite(gone)
+        p = row.pill(position="pickup")
+        row.record_opposite(None)
+        departing = _flight(
+            iad,
+            united,
+            flight_number="7",
+            direction=FlightDirection.DEPARTURE,
+            status=Flight.Status.NOT_FOUND,
+            scheduled_at=None,
+        ).pill()
+    assert p["state"] == "not_found" and p["label"] == "UA 123 · Not found"
+    assert p["warning"] == (
+        "No UA 123 arriving at IAD on Oct 15. "
+        "Check the flight number and the airport: the flight may use a different airport."
+    )
+    assert departing["warning"].startswith("No UA 7 departing at IAD on Oct 15. ")
+    assert row.pill()["state"] == "not_found"
+
+
+def test_unavailable_carries_no_warning(iad, united):
+    with patch("django.utils.timezone.now", return_value=NOW):
+        p = _flight(iad, united, status=Flight.Status.UNAVAILABLE, scheduled_at=None).pill()
+    assert p["warning"] == ""
 
 
 def test_stop_fields_default_blank_and_link_is_nullable(iad, united):

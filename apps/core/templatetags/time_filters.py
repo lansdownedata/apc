@@ -8,6 +8,17 @@ from django.utils import dateformat
 
 register = template.Library()
 
+# The staff portal's clock is 24-hour (owner feedback, 2026-12-04): `17:35`. Customer and
+# affiliate output keeps `g:i A`. One name for every staff time converted to it.
+STAFF_CLOCK = "H:i"
+
+
+@register.filter
+def staff_clock(moment) -> str:
+    """`17:35`: a staff-facing wall-clock time. `moment` is a `time`, or a datetime already
+    in the zone it should read in (a flight's airport, a trip's pickup)."""
+    return dateformat.format(moment, STAFF_CLOCK) if moment else ""
+
 
 @register.filter
 def pickup_clock(reservation, when=None) -> str:

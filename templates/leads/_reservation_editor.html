@@ -55,10 +55,10 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
      which the quantity warning and the save feedback still have to reach. {% endcomment %}
      x-cloak x-show="editorOpen" class="fixed inset-0 z-[58] flex items-end sm:items-center justify-center p-0 sm:p-4" @keydown.escape.window="if (!fpJustClosed() && !$store.modal.open) dismissEditor()">
   <div class="absolute inset-0 bg-charcoal/55 backdrop-blur-sm" @click="dismissEditor()"></div>
-  {% comment %} One height on sm+ whatever the step, so Next, Back and Save never move under
-     the cursor; the step body takes what is left and scrolls. The bottom sheet keeps its
-     content height, so its footer stays on the bottom edge. {% endcomment %}
-  <div data-editor-part="panel" class="pop relative w-full sm:max-w-[620px] max-h-[94vh] sm:h-[44rem] bg-surface rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+  {% comment %} The panel fits its step (feedback A1: a fixed height left the Type step
+     mostly empty), with a modest floor on sm+ and a 94vh cap; past the cap the step body
+     scrolls. The footer sits outside that body, so it stays on the panel's bottom edge. {% endcomment %}
+  <div data-editor-part="panel" class="pop relative w-full sm:max-w-[620px] max-h-[94vh] sm:min-h-96 bg-surface rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
     <div class="flex flex-1 flex-col min-h-0">
       <!-- header -->
       <div class="shrink-0 flex items-center gap-3 px-6 pt-4 pb-3">
@@ -105,9 +105,7 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
         </button>
       </nav>
 
-      {% comment %} min-h-96 on the bottom sheet: room for the Service dropdown under the
-         trip-type tiles, which would otherwise open into a short step 1 and be clipped. {% endcomment %}
-      <div x-ref="stepBody" data-editor-part="body" class="flex-1 min-h-96 sm:min-h-0 overflow-y-auto px-6 py-5">
+      <div x-ref="stepBody" data-editor-part="body" class="flex-1 min-h-0 overflow-y-auto px-6 py-5">
         <section data-step="1" x-show="step === 1" class="space-y-5">
           <!-- trip type -->
           <div>
@@ -129,9 +127,10 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
           </div>
           <div>
             <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Service</label>
-            {# delegation — Tom Select fires change on the <select>, which bubbles to this wrapper #}
+            {% comment %} Delegation: Tom Select fires change on the <select>, which bubbles to
+               this wrapper. Its list opens on <body> so the short step body can't clip it. {% endcomment %}
             <div class="mt-1.5" @change="draft.serviceType = $event.target.value">
-              {% include "components/searchable_select.html" with name="service_type" field_id="f-res-service" options=service_type_options empty_label="Select a service" search="off" %}
+              {% include "components/searchable_select.html" with name="service_type" field_id="f-res-service" options=service_type_options empty_label="Select a service" search="off" dropdown_body=1 %}
             </div>
           </div>
         </section>
@@ -248,11 +247,16 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
                       <input x-model="p.mobile" @input="onPassengerMobile(p)" type="tel" placeholder="Mobile (optional)" aria-label="Passenger mobile"
                              class="field text-[13px] num">
                     </div>
-                    <button x-show="p.lead" type="button" @click="p.lead = false" title="Lead passenger: tap to unmark"
-                            class="shrink-0 px-2.5 py-1.5 rounded-full bg-goldl text-goldd text-[11.5px] font-semibold ring-1 ring-gold hover:bg-gold/20 focus-visible:outline-none focus-visible:ring-2">Lead</button>
-                    <button x-show="!p.lead && p.mobile.trim()" type="button" @click="makeLead(p)"
-                            class="shrink-0 px-2.5 py-1.5 rounded-full text-[11.5px] font-medium text-muted ring-1 ring-line hover:text-ink hover:ring-slate-300 focus-visible:outline-none focus-visible:ring-2">Make lead</button>
-                    <span x-show="!p.lead && !p.mobile.trim()" class="shrink-0 px-2.5 py-1.5 rounded-full text-[11.5px] text-muted border border-dashed border-line opacity-60 cursor-not-allowed">Needs mobile</span>
+                    {% comment %} The lead toggle: gold filled when this is the lead, a grey outline
+                       when not, disabled without a mobile (texts need one). The box below names the lead. {% endcomment %}
+                    <button type="button" data-lead-toggle @click="toggleLead(p)" :disabled="!p.mobile.trim()"
+                            :aria-pressed="p.lead ? 'true' : 'false'"
+                            :aria-label="p.mobile.trim() ? 'Lead passenger' : 'Add a mobile to make this passenger the lead'"
+                            :title="!p.mobile.trim() ? 'Add a mobile to make this passenger the lead' : (p.lead ? 'Lead passenger: click to unmark' : 'Make lead passenger')"
+                            class="shrink-0 w-8 h-8 grid place-items-center rounded-full ring-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold disabled:opacity-40 disabled:cursor-not-allowed"
+                            :class="p.lead ? 'bg-gold text-ink ring-gold hover:bg-goldd' : 'text-muted ring-line enabled:hover:text-ink enabled:hover:ring-slate-300'">
+                      <i class="ti ti-check text-[16px]"></i>
+                    </button>
                     <button type="button" @click="removePassenger(i)" aria-label="Remove passenger"
                             class="shrink-0 text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 rounded"><i class="ti ti-x text-[16px]"></i></button>
                   </div>
@@ -366,7 +370,7 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
                        role="alert" class="mt-1 text-[11.5px] text-rose-600"
                        x-text="i === 0 ? 'Enter the pickup address' : 'Enter the drop-off address'"></p>
                     <div class="mt-1 flex items-start gap-1.5">
-                      <input x-model="s.name" placeholder="Venue name (optional)"
+                      <input x-model="s.name" placeholder="Place name or label (optional)"
                         class="field flex-1 min-w-0 text-[12.5px]">
                       {% comment %}
                       Only the in-between stops carry a time of their own — and the wrapper,
@@ -435,6 +439,16 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
                       </button>
                       {% endif %}
                     </div>
+                    {% if flight_verify_enabled %}
+                    {% comment %} The pill's warning (feedback A7): a flight that moves the other way
+                       here, or none found. Read-only; it never blocks Next or Save, and it goes
+                       with the pill when anything in the flight's key changes. {% endcomment %}
+                    <p x-show="verifyPill(i) && verifyPill(i).warning" x-cloak role="status"
+                       class="mt-1.5 flex items-start gap-1.5 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
+                      <i class="ti ti-alert-triangle text-[13px] mt-px"></i>
+                      <span x-text="verifyPill(i) ? verifyPill(i).warning : ''"></span>
+                    </p>
+                    {% endif %}
                     <input x-show="i !== 0 && i !== draft.stops.length - 1" x-model="s.note"
                       placeholder="Note (e.g. 20-min photo stop)"
                       class="field mt-1 text-[11.5px] py-1.5 text-muted">

@@ -410,7 +410,7 @@ def test_panel_verified_flight_carries_its_pill(logged_in_client):
     body = _panel(logged_in_client, trip)
     # json_attr encodes with json.dumps' default ensure_ascii=True, so the middle dot comes
     # through as its \u escape, not the literal character.
-    assert "&quot;label&quot;: &quot;UA 123 \\u00b7 6:15 AM EDT&quot;" in body
+    assert "&quot;label&quot;: &quot;UA 123 \\u00b7 Lands 06:15 EDT&quot;" in body
     assert "&quot;refresh_allowed_at&quot;" in body
 
 

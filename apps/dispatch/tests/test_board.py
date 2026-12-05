@@ -330,13 +330,13 @@ def test_board_shows_a_state_icon_and_a_compact_pill(logged_in_client):
     resp = logged_in_client.get(reverse("dispatch_board"), {"day": DAY.isoformat()})
     html = resp.content.decode()
     assert 'title="Flight verified"' in html
-    # 21:35 UTC in the airport's zone — 5:35 PM in summer, 4:35 PM once DAY is past DST.
+    # 21:35 UTC in the airport's zone: 17:35 in summer, 16:35 once DAY is past DST.
     local = datetime.combine(DAY, time(21, 35), tzinfo=UTC).astimezone(ZoneInfo("America/New_York"))
-    assert f"UA 123 · {local:%-I:%M %p}<" in html  # compact: no tz abbreviation on the board
+    assert f"UA 123 · Lands {local:%H:%M}<" in html  # compact: no tz abbreviation on the board
     # The pill's title tooltip legitimately carries the full "Arrives ... EDT" detail text —
     # only the *visible* label must drop the abbreviation, i.e. the full (non-compact) label
     # must never be what's rendered inside the pill's <span>.
-    assert f"{local:%-I:%M %p} {local.tzname()}<" not in html
+    assert f"{local:%H:%M} {local.tzname()}<" not in html
 
 
 def test_board_tints_delayed_and_cancelled_rows(logged_in_client):

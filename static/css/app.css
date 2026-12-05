@@ -482,6 +482,10 @@ header, aside, main, .wash-gold {
      the grid. Clear every in-page sticky/card layer; still below the modal (z-50+). */
   z-index: 45;
 }
+/* A list opened on <body> (searchable_select's `dropdown_body`, the trip editor's Service
+   select): above the editor (z-58), below the toasts (z-70). Tom Select sets its width to
+   the control's, so the in-flow `min-width: 100%` (of the page, here) must go. */
+body > .ts-dropdown { z-index: 65; min-width: 0; }
 .ts-dropdown .option {
   padding: .5rem .85rem;
   color: rgb(var(--text));

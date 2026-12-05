@@ -385,7 +385,7 @@ def test_widget_renders_flight_fields_for_pickup_and_dropoff(db):
         assert f'name="{name}_airport"' in html
         assert f'name="{name}_airline"' in html
         assert f'name="{name}_flight"' in html
-    assert "UA — United Airlines</option>" in html
+    assert "UA - United Airlines</option>" in html
     assert 'x-model="stop.flight"' in html  # the in-between stop repeater
     assert "flightVerifyComingSoon" not in html  # Verify is staff-only
     assert "stop.direction = 'arrival'" in html and "stop.direction = 'departure'" in html

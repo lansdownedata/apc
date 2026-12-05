@@ -17,7 +17,7 @@ from django.utils import timezone
 from apps.addresses.models import Airline, Airport
 from apps.integrations import aviationstack
 
-from .models import LIVE_PHASE_DAYS, Flight, Stop, today_at
+from .models import LIVE_PHASE_DAYS, Flight, FlightDirection, Stop, today_at
 
 log = logging.getLogger(__name__)
 
@@ -247,4 +247,57 @@ def lookup(
             "raw": result.raw,
         },
     )
+    return row
+
+
+_OPPOSITE = {
+    FlightDirection.ARRIVAL: FlightDirection.DEPARTURE,
+    FlightDirection.DEPARTURE: FlightDirection.ARRIVAL,
+}
+
+
+def verify(
+    *,
+    airline: Airline,
+    flight_number: str,
+    airport: Airport,
+    direction: str,
+    flight_date: date,
+    preferred_time: time | None = None,
+) -> Flight:
+    """`lookup` for a stop, plus one look the other way when its own direction comes back
+    not found (feedback A6): a pickup booked on a flight that departs here, say. Returns
+    the stop's own row; when the other direction was found, that row's pill reads
+    `wrong_direction` (see `Flight.record_opposite`). Raises what `lookup` raises for the
+    stop's own direction only.
+
+    The second look goes through `lookup` too, so it is cached under its own direction and
+    spends a call only when that row is missing or stale. aviationstack refuses calls
+    closer than ~11 s apart and this client does not pace them, so the second call often
+    fails right after a fresh first one: that is logged and the stop keeps its plain
+    not-found answer. The next check is served the stop's row from the cache, and spends
+    its one call on the other direction."""
+    row = lookup(
+        airline=airline,
+        flight_number=flight_number,
+        airport=airport,
+        direction=direction,
+        flight_date=flight_date,
+        preferred_time=preferred_time,
+    )
+    if row.status != Flight.Status.NOT_FOUND or direction not in _OPPOSITE:
+        return row
+    try:
+        other = lookup(
+            airline=airline,
+            flight_number=flight_number,
+            airport=airport,
+            direction=_OPPOSITE[direction],
+            flight_date=flight_date,
+            preferred_time=preferred_time,
+        )
+    except (aviationstack.AviationstackError, FlightLookupError) as exc:
+        log.info("flight_verify: other-direction check for %s skipped: %s", row, exc)
+        return row
+    row.record_opposite(other)
     return row

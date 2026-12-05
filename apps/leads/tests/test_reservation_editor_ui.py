@@ -209,7 +209,9 @@ const scenario = process.argv[1];
 """
 
 
-def _run(scenario: str) -> dict:
+def _run(scenario: str, helpers: tuple[str, ...] = ()) -> dict:
+    """Run `scenario` against the real reservationEditor, plus any named top-level
+    functions from app.js it needs (`helpers`), e.g. the shared formatAddressLine."""
     import json
     import shutil
     import subprocess
@@ -219,6 +221,9 @@ def _run(scenario: str) -> dict:
     source = APP_JS.read_text()
     start = source.index("function reservationEditor(")
     body = source[start : source.index("window.reservationEditor = reservationEditor;", start)]
+    for name in helpers:
+        at = source.index(f"function {name}(")
+        body += "\n" + source[at : source.index(f"window.{name} = {name};", at)]
     result = subprocess.run(
         ["node", "-e", _HARNESS.replace("SCENARIO", scenario)],
         input=body,
@@ -228,6 +233,10 @@ def _run(scenario: str) -> dict:
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
+
+
+# Someone named, so leaving "When & who" doesn't stop to ask (A8) in tests about other things.
+_NAMED = [{"name": "Ann", "mobile": "", "lead": False}]
 
 
 def _trip(**over) -> str:
@@ -262,6 +271,7 @@ def test_a_new_trip_walks_from_the_first_step_and_next_checks_each_step():
       ed.next(); out.blockedOn = [ed.step, ed.invalidField];
       ed.draft.date = "2027-01-10"; ed.next(); out.thenTime = ed.invalidField;
       ed.draft.time = "09:00"; ed.next(); out.thenVehicle = ed.invalidField;
+      ed.draft.passengerList.push({ name: "Ann", mobile: "", lead: false });  // A8 stays quiet
       ed.draft.vehicle = 3; ed.next(); out.route = ed.step;
       ed.next(); out.routeBlocked = [ed.step, ed.invalidField];
       ed.draft.stops[0].address = "Dulles"; ed.next(); out.thenDropoff = ed.invalidField;
@@ -288,7 +298,7 @@ def test_a_new_trip_walks_from_the_first_step_and_next_checks_each_step():
 
 def test_an_existing_trip_opens_on_when_and_who_with_every_step_open():
     out = _run(f"""
-      const ed = make({{ reservations: [{_trip(date="", time="")}] }});
+      const ed = make({{ reservations: [{_trip(date="", time="", passengerList=_NAMED)}] }});
       ed.editReservation(7);
       out.isNew = ed.isNew; out.opened = ed.step;
       out.reachable = [1, 2, 3, 4].map((n) => ed.stepReachable(n));
@@ -366,7 +376,7 @@ def test_a_grandfathered_transfer_is_not_nagged_until_a_stop_is_added():
 
 def test_a_refused_stop_rule_save_goes_to_the_route_step():
     out = _run(f"""
-      const ed = make({{ reservations: [{_trip()}] }});
+      const ed = make({{ reservations: [{_trip(passengerList=_NAMED)}] }});
       ed.editReservation(7);
       ed.goTo(4);
       nextResponse = {{ ok: false, status: 400,
@@ -430,18 +440,18 @@ def _ancestry(html: str) -> dict[str, tuple[dict[str, str], list[dict[str, str]]
     return found
 
 
-def test_the_footer_stays_put_between_steps(client, agent):
-    """I-1: the panel resized per step, so Next moved under the cursor and a second click
-    landed on the backdrop. The panel has a fixed height on sm+, the step body takes what is
-    left and scrolls, and the footer sits outside it, pinned at the bottom."""
+def test_the_panel_fits_its_content_with_the_footer_pinned(client, agent):
+    """Feedback A1: a fixed 44rem panel left the short Type step mostly empty. The panel
+    now fits its content on sm+ (with a modest floor), capped at 94vh; past that the step
+    body scrolls and the footer stays on the panel's bottom edge, outside the body."""
     parts = _ancestry(_editor_html(client, agent))
     panel, _ = parts["panel"]
     body, body_parents = parts["body"]
     footer, footer_parents = parts["footer"]
     panel_classes = panel["class"].split()
-    assert any(c.startswith("sm:h-[") for c in panel_classes), panel["class"]
-    assert "max-h-[94vh]" in panel_classes
-    assert {"flex-1", "sm:min-h-0", "overflow-y-auto"} <= set(body["class"].split())
+    assert not any(c.startswith(("h-", "sm:h-")) for c in panel_classes), panel["class"]
+    assert {"max-h-[94vh]", "sm:min-h-96", "flex", "flex-col"} <= set(panel_classes)
+    assert {"flex-1", "min-h-0", "overflow-y-auto"} <= set(body["class"].split())
     assert body.get("x-ref") == "stepBody"
     assert "shrink-0" in footer["class"].split()
     assert body not in footer_parents, "the footer is outside the scrolling step body"
@@ -456,12 +466,47 @@ def test_every_step_lives_inside_the_step_body(client, agent):
         assert body_at < editor.index(f'data-step="{n}"') < footer_at, n
 
 
-def test_the_service_dropdown_has_room_on_the_mobile_sheet(client, agent):
-    """I-2: on the bottom sheet (no fixed height) the step body keeps a floor tall enough
-    for the Service dropdown under the trip-type tiles; sm+ drops it for the fixed panel."""
-    body, _ = _ancestry(_editor_html(client, agent))["body"]
-    classes = body["class"].split()
-    assert "min-h-96" in classes and "sm:min-h-0" in classes
+def test_the_service_dropdown_escapes_the_scrolling_body(client, agent):
+    """I-2, now without a tall panel: the Service list opens on <body>, so the step body's
+    overflow can't clip it, and nothing needs a height floor to make room for it."""
+    editor = _editor_html(client, agent)
+    body, _ = _ancestry(editor)["body"]
+    assert "min-h-96" not in body["class"].split()
+    select = editor[editor.rindex("<select", 0, editor.index('id="f-res-service"')) :]
+    select = select.split(">", 1)[0]
+    assert "data-dropdown-body" in select
+    css = (ROOT / "static" / "css" / "app.css").read_text()
+    rule = re.search(r"body > \.ts-dropdown\s*\{([^}]*)\}", css)
+    assert rule, "a dropdown moved to <body> needs its own rule"
+    z = int(re.search(r"z-index:\s*(\d+)", rule.group(1)).group(1))
+    assert 58 < z < 70, "above the editor (z-58), below the toasts (z-70)"
+    assert "min-width: 0" in rule.group(1), "not 100% of the page wide"
+
+
+def test_init_tom_selects_moves_a_flagged_dropdown_to_the_body():
+    import json
+    import shutil
+    import subprocess
+
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    source = APP_JS.read_text()
+    start = source.index("function initTomSelects(")
+    fn = source[start : source.index('document.addEventListener("DOMContentLoaded"', start)]
+    script = """
+      const made = [];
+      global.TomSelect = function (el, options) { made.push(options); el.tomselect = {}; };
+      const el = (dataset) => ({ dataset, hasAttribute: () => false });
+      const root = { querySelectorAll: () => [el({ search: "off", dropdownBody: "" }), el({})] };
+      eval(require("fs").readFileSync(0, "utf8"));
+      initTomSelects(root);
+      process.stdout.write(JSON.stringify(made.map((o) => o.dropdownParent || null)));
+    """
+    result = subprocess.run(
+        ["node", "-e", script], input=fn, capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == ["body", None]
 
 
 def test_the_stepper_never_scrolls_vertically(client, agent):
@@ -606,3 +651,346 @@ def test_the_header_x_asks_only_for_a_dirty_new_trip():
     assert out["title"] == "Discard this trip?"
     assert out["untouched"] == [False, 1], "an untouched new trip closes at once"
     assert out["existing"] == [False, 1], "an existing trip closes at once"
+
+
+# --- feedback wave A: lead toggle, place names, flight warnings ----------------------------
+
+
+def _lead_toggle_attrs() -> dict[str, str]:
+    """The lead toggle's bound attributes, read from the template."""
+    src = EDITOR.read_text()
+    at = src.index("data-lead-toggle")
+    button = src[src.rindex("<button", 0, at) :].split(">", 1)[0]
+    return dict(re.findall(r'(:[\w-]+|@click)="([^"]*)"', button))
+
+
+def test_the_lead_toggle_is_one_icon_button_with_its_states():
+    src = EDITOR.read_text()
+    at = src.index("data-lead-toggle")
+    button = src[src.rindex("<button", 0, at) :].split("</button>", 1)[0]
+    assert "ti ti-check" in button
+    for cls in ("focus-visible:ring-gold", "disabled:cursor-not-allowed", "disabled:opacity-40"):
+        assert cls in button, cls
+    assert "bg-gold" in button and "ring-line" in button, "gold filled / grey outline"
+    assert ">Make lead<" not in src and "Needs mobile" not in src and ">Lead</button>" not in src
+    assert src.count("data-lead-toggle") == 1
+
+
+def test_the_lead_toggle_marks_one_lead_and_needs_a_mobile():
+    import json
+
+    attrs = json.dumps(_lead_toggle_attrs())
+    passengers = [
+        {"name": "Ann", "mobile": "202-555-0100", "lead": False},
+        {"name": "Bob", "mobile": "202-555-0101", "lead": False},
+        {"name": "Cy", "mobile": "", "lead": False},
+    ]
+    out = _run(f"""
+      const attrs = {attrs};
+      const ev = (ed, p, expr) =>
+        new Function("ed", "p", "with (ed) {{ return (" + expr + "); }}")(ed, p);
+      const read = (ed, p) => ({{
+        title: ev(ed, p, attrs[":title"]),
+        label: ev(ed, p, attrs[":aria-label"]),
+        pressed: ev(ed, p, attrs[":aria-pressed"]),
+        disabled: ev(ed, p, attrs[":disabled"]),
+      }});
+      const click = (ed, p) => {{ if (!read(ed, p).disabled) ev(ed, p, attrs["@click"]); }};
+      const ed = make({{ reservations: [{_trip(passengerList=passengers)}] }});
+      ed.editReservation(7);
+      const [a, b, c] = ed.draft.passengerList;
+      out.before = [read(ed, a), read(ed, c)];
+      click(ed, a); out.first = ed.draft.passengerList.map((x) => x.lead);
+      out.lead = read(ed, a);
+      click(ed, b); out.moved = ed.draft.passengerList.map((x) => x.lead);
+      click(ed, b); out.unmarked = ed.draft.passengerList.map((x) => x.lead);
+      click(ed, c); out.noMobile = ed.draft.passengerList.map((x) => x.lead);
+    """)
+    assert out["before"] == [
+        {
+            "title": "Make lead passenger",
+            "label": "Lead passenger",
+            "pressed": "false",
+            "disabled": False,
+        },
+        {
+            "title": "Add a mobile to make this passenger the lead",
+            "label": "Add a mobile to make this passenger the lead",
+            "pressed": "false",
+            "disabled": True,
+        },
+    ]
+    assert out["first"] == [True, False, False]
+    assert out["lead"] == {
+        "title": "Lead passenger: click to unmark",
+        "label": "Lead passenger",
+        "pressed": "true",
+        "disabled": False,
+    }
+    assert out["moved"] == [False, True, False], "still at most one lead"
+    assert out["unmarked"] == [False, False, False]
+    assert out["noMobile"] == [False, False, False]
+
+
+def test_picking_a_place_fills_the_name_without_clobbering_what_staff_typed():
+    out = _run(
+        """
+      const ed = make({ vehicles: [] });
+      ed.newReservation();
+      const pick = (i, r) => {
+        ed._stopResults[i] = { open: true, list: [r], active: 0 };
+        ed.chooseStop(i, 0);
+        const s = ed.draft.stops[i];
+        return [s.name, s.address];
+      };
+      const hayAdams = { landmark_name: "The Hay-Adams", line1: "800 16th Street Northwest",
+        city: "Washington", state: "DC", postal: "20006", latitude: "38.9", longitude: "-77.0" };
+      out.poi = pick(0, hayAdams);
+      out.poiNoStreet = pick(0, { landmark_name: "Lincoln Memorial", line1: "",
+        city: "Washington", state: "DC", postal: "20002" });
+      ed.draft.stops[0].name = "Smith wedding";
+      out.typed = pick(0, { landmark_name: "The Willard",
+        line1: "1401 Pennsylvania Avenue Northwest", city: "Washington", state: "DC",
+        postal: "20004" });
+      ed.draft.stops[0].name = "";
+      out.cleared = pick(0, hayAdams);
+      out.airport = pick(1, { is_airport: true, airport_id: 9, airport_code: "IAD",
+        has_scheduled_service: true, landmark_name: "Washington Dulles International Airport",
+        line1: "", city: "Dulles", state: "VA", postal: "" });
+      ed.draft.stops[1].name = "Home";
+      out.street = pick(1, { landmark_name: "", line1: "42748 Big Spruce Square",
+        city: "Leesburg", state: "VA", postal: "20176" });
+      out.shared = ctx.formatAddressLine(hayAdams);
+      ed.draft.stops[1].name = "";
+      out.otherStop = pick(1, hayAdams);
+      ctx.fetch = (url, opts) => {
+        out.posted = JSON.parse(opts.body).stops.map((s) => Object.keys(s).includes("autoName"));
+        return Promise.resolve({ ok: true, status: 200, redirected: false });
+      };
+      await ed.postReservation();
+    """,
+        helpers=("formatAddressLine",),
+    )
+    assert out["poi"] == ["The Hay-Adams", "800 16th Street Northwest, Washington, DC 20006"]
+    assert out["poiNoStreet"] == [
+        "Lincoln Memorial",
+        "Lincoln Memorial, Washington, DC 20002",
+    ], "no street on the result: the address line stays as it was"
+    assert out["typed"] == [
+        "Smith wedding",
+        "1401 Pennsylvania Avenue Northwest, Washington, DC 20004",
+    ]
+    assert out["cleared"][0] == "The Hay-Adams"
+    assert out["airport"] == ["", "Washington Dulles International Airport, Dulles, VA"]
+    assert out["street"] == ["Home", "42748 Big Spruce Square, Leesburg, VA 20176"]
+    assert out["shared"] == "The Hay-Adams, Washington, DC 20006", "public callers unchanged"
+    assert out["otherStop"][0] == "The Hay-Adams"
+    assert out["posted"] == [False, False], "the auto-fill marker is never saved"
+
+
+def test_the_venue_field_asks_for_a_place_name():
+    src = EDITOR.read_text()
+    assert 'placeholder="Place name or label (optional)"' in src
+    assert "Venue name (optional)" not in src
+
+
+def _airport_stop() -> dict:
+    return {
+        "address": "Dulles",
+        "airport": 9,
+        "airportCode": "IAD",
+        "hasScheduledService": True,
+        "airline": 4,
+        "flight": "918",
+        "name": "",
+        "note": "",
+        "time": "",
+    }
+
+
+def test_a_verified_flight_warning_follows_the_pill():
+    import json
+
+    stops = [_airport_stop(), {**_airport_stop(), "time": "11:00"}, _airport_stop()]
+    out = _run(f"""
+      const sent = [];
+      ctx.verifyFlight = async (payload) => {{
+        sent.push(payload);
+        return {{ state: "wrong_direction", label: "UA 918 · Departs IAD 17:35 EDT",
+                 warning: "W" + sent.length }};
+      }};
+      const ed = make({{ reservations: [{_trip(stops=stops)}] }});
+      ed.editReservation(7);
+      ed.draft.stops[1].direction = "arrival";
+      for (const i of [0, 1, 2]) await ed.verifyStop(i);
+      out.positions = sent.map((p) => p.position);
+      out.times = sent.map((p) => p.time);
+      out.warnings = [0, 1, 2].map((i) => ed.verifyPill(i).warning);
+      const cleared = [];
+      const gone = (fn) => {{ fn(); cleared.push([0, 1, 2].map((i) => !!ed.verifyPill(i))); }};
+      gone(() => {{ ed.draft.time = "10:00"; }});
+      ed.draft.time = "09:00";
+      gone(() => {{ ed.draft.stops[1].time = "12:00"; }});
+      ed.draft.stops[1].time = "11:00";
+      gone(() => {{ ed.draft.stops[2].airline = 5; }});
+      ed.draft.stops[2].airline = 4;
+      gone(() => {{ ed.draft.stops[1].direction = "departure"; }});
+      ed.draft.stops[1].direction = "arrival";
+      gone(() => {{ ed.draft.date = "2027-01-11"; }});
+      out.cleared = cleared;
+    """)
+    assert out["positions"] == ["pickup", "", "dropoff"]
+    assert out["times"] == ["09:00", "11:00", "09:00"]
+    assert out["warnings"] == ["W1", "W2", "W3"]
+    assert out["cleared"] == [
+        [False, True, False],  # the pickup time is the ends' time
+        [True, False, True],  # a middle stop's own time
+        [True, True, False],  # the airline
+        [True, False, True],  # the direction
+        [False, False, False],  # the date
+    ]
+    assert json.dumps(out)
+
+
+def test_a_reopened_trip_shows_its_saved_warning():
+    stop = {**_airport_stop(), "pill": {"state": "not_found", "warning": "No UA 918 arriving"}}
+    out = _run(f"""
+      const ed = make({{ reservations: [{_trip(stops=[stop, {"address": "B"}])}] }});
+      ed.editReservation(7);
+      out.warning = ed.verifyPill(0).warning;
+      out.noPillKey = "pill" in ed.draft.stops[0];
+    """)
+    assert out == {"warning": "No UA 918 arriving", "noPillKey": False}
+
+
+def test_the_editor_draws_the_flight_warning_as_a_line(client, agent, settings):
+    """Feedback A7: visible under the flight row, amber with an icon, never a blocker."""
+    settings.AVIATIONSTACK_API_KEY = "k"
+    editor = _editor_html(client, agent)
+    at = editor.index("verifyPill(i).warning : ''")
+    line = editor[editor.rindex("<p", 0, at) : editor.index("</p>", at)]
+    assert 'x-show="verifyPill(i) && verifyPill(i).warning"' in line
+    assert "ti-alert-triangle" in line and "text-amber-700" in line
+    assert "x-text=\"verifyPill(i) ? verifyPill(i).warning : ''\"" in line
+    assert "canNext" not in line and "disabled" not in line
+    settings.AVIATIONSTACK_API_KEY = ""
+    assert "verifyPill(i).warning" not in _editor_html(client, agent)
+
+
+# --- A8: leaving "When & who" with nobody named asks first ---------------------------------
+
+_NO_PASSENGERS = {
+    "title": "No passengers added",
+    "message": (
+        "No passengers are named on this trip. Passenger texts will go to the booking "
+        "contact. Continue without adding one?"
+    ),
+    "variant": "gold",
+    "confirmText": "Continue",
+    "cancelText": "Add passenger",
+}
+
+_ON_WHEN_AND_WHO = """
+      const tick = () => new Promise((r) => setTimeout(r, 0));
+      const ask = (c) => c && { title: c.title, message: c.message, variant: c.variant,
+                                confirmText: c.confirmText, cancelText: c.cancelText };
+      const ed = make({ vehicles: [{ id: 3, rate: 100, hourlyMin: 4, transferMin: 1 }] });
+      ed.newReservation();
+      ed.next();
+      ed.draft.date = "2027-01-10"; ed.draft.time = "09:00"; ed.draft.vehicle = 3;
+"""
+
+
+def test_leaving_when_and_who_with_nobody_named_asks_first():
+    out = _run(
+        _ON_WHEN_AND_WHO
+        + """
+      ed.draft.passengerList.push({ name: "", mobile: "202-555-0100", lead: false });
+      ed.next(); await tick();
+      out.step = ed.step;
+      out.ask = ask(calls.confirm[0]);
+      out.asked = calls.confirm.length;
+    """
+    )
+    assert out["step"] == 2, "nothing moves until the question is answered"
+    assert out["asked"] == 1
+    assert out["ask"] == _NO_PASSENGERS
+
+
+def test_one_named_passenger_never_asks():
+    out = _run(
+        _ON_WHEN_AND_WHO
+        + """
+      ed.draft.passengerList.push({ name: "Ann", mobile: "", lead: false });
+      ed.next(); await tick();
+      out.moved = [ed.step, calls.confirm.length];
+    """
+    )
+    assert out["moved"] == [3, 0]
+
+
+def test_continue_moves_on_and_is_asked_once_per_opening():
+    out = _run(
+        _ON_WHEN_AND_WHO
+        + """
+      ed.next(); await tick();
+      calls.confirm[0].onConfirm();
+      out.continued = ed.step;
+      ed.goTo(2); out.back = [ed.step, calls.confirm.length];
+      ed.next(); await tick();
+      out.again = [ed.step, calls.confirm.length];
+      ed.closeEditor();
+      ed.newReservation(); ed.next();
+      ed.draft.date = "2027-01-10"; ed.draft.time = "09:00"; ed.draft.vehicle = 3;
+      ed.next(); await tick();
+      out.reopened = [ed.step, calls.confirm.length];
+    """
+    )
+    assert out["continued"] == 3
+    assert out["back"] == [2, 1], "going back never asks"
+    assert out["again"] == [3, 1], "asked once for this trip"
+    assert out["reopened"] == [2, 2], "a fresh opening asks again"
+
+
+def test_add_passenger_stays_on_the_step_with_a_row_to_fill():
+    out = _run(
+        _ON_WHEN_AND_WHO
+        + """
+      ed.next(); await tick();
+      calls.confirm[0].onCancel();
+      out.stayed = [ed.step, ed.draft.passengerList.length];
+      ed.next(); await tick();
+      out.asksAgain = calls.confirm.length;
+    """
+    )
+    assert out["stayed"] == [2, 1]
+    assert out["asksAgain"] == 2, "a blank row names nobody, so the question stands"
+
+
+def test_a_missing_field_on_the_step_wins_over_the_question():
+    out = _run(
+        _ON_WHEN_AND_WHO
+        + """
+      ed.draft.vehicle = "";
+      ed.next(); await tick();
+      out.blocked = [ed.step, ed.invalidField, calls.confirm.length];
+    """
+    )
+    assert out["blocked"] == [2, "vehicle", 0]
+
+
+def test_a_saved_trip_asks_when_jumping_ahead_from_when_and_who():
+    out = _run(f"""
+      const tick = () => new Promise((r) => setTimeout(r, 0));
+      const ed = make({{ reservations: [{_trip()}] }});
+      ed.editReservation(7);
+      ed.goTo(4); await tick();
+      out.asked = [ed.step, calls.confirm.length];
+      calls.confirm[0].onConfirm();
+      out.after = ed.step;
+      ed.goTo(1); ed.goTo(2); ed.goTo(3); await tick();
+      out.once = [ed.step, calls.confirm.length];
+    """)
+    assert out["asked"] == [2, 1]
+    assert out["after"] == 4
+    assert out["once"] == [3, 1]
