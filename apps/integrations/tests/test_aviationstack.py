@@ -527,7 +527,7 @@ def test_live_filters_out_an_entry_from_an_adjacent_day():
     """live_flight accepts a `date` parameter but (until this fix) never used it — a stale
     timetable entry from an adjacent day would happily be returned and normalized, keeping
     Flight.flight_date aligned with scheduled_at only by the accident that
-    LIVE_LOOKAHEAD_DAYS=0 means live_flight is only ever called for today. Raising that
+    models.LIVE_PHASE_DAYS=0 means live_flight is only ever called for today. Raising that
     constant later (an aviationstack plan upgrade) must not silently misdate a row."""
     entry = _timetable_entry(
         arrival={"iataCode": "IAD", "scheduledTime": "2026-08-30T12:06:00.000"}

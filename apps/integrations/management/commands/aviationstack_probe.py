@@ -8,12 +8,11 @@ Prints the request (key redacted), the HTTP status and the raw JSON, and writes 
 docs/aviationstack/probes/<date>-<endpoint>-<flight>-<direction>.json so real responses become
 the client's test fixtures. Ground truth from the 2026-08-29 probe on the real key
 (task-3R-brief.md), not the vendor's docs: `/v1/flights` is 403 `function_access_restricted`
-on this subscription and is never called; `/v1/flightsFuture` only serves dates more than
-`FUTURE_AFTER_DAYS` out (a 500 inside that window); `/v1/timetable` is the day-of source, and
-takes no `date` param at all — it's filtered server-side by `iataCode` + `type` +
-`flight_iata` only. `auto` routes accordingly, so days 1-7 out (no live coverage on this plan)
-still resolve to a real call, just not a useful one — that gap is `LIVE_LOOKAHEAD_DAYS = 0` in
-apps/reservations/flights.py, not something this probe can route around.
+on this subscription and is never called; `/v1/flightsFuture` serves dates more than
+`FUTURE_AFTER_DAYS` out (it refused inside 7 days on 2026-08-29 and answered tomorrow on
+2026-12-05); `/v1/timetable` is the day-of source, and takes no `date` param at all — it's
+filtered server-side by `iataCode` + `type` + `flight_iata` only. `auto` routes the same
+way flights.lookup does.
 """
 
 import json
@@ -26,7 +25,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 PROBE_DIR = Path(settings.BASE_DIR) / "docs" / "aviationstack" / "probes"
 TIMEOUT = 15
-FUTURE_AFTER_DAYS = 7  # flightsFuture only serves dates more than this many days out
+FUTURE_AFTER_DAYS = 0  # flightsFuture serves dates more than this many days out
 
 
 def today() -> date:

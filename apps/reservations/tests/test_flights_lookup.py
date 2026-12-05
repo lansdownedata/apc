@@ -15,8 +15,8 @@ pytestmark = pytest.mark.django_db
 
 NOW = datetime(2026, 9, 1, 15, 0, tzinfo=UTC)  # Sep 1, 11:00 EDT
 FAR = date(2026, 10, 15)
-TODAY = date(2026, 9, 1)  # 0 days out — the only date LIVE_LOOKAHEAD_DAYS=0 routes live
-NEAR = date(2026, 9, 3)  # 2 days out — a "gap day": no live coverage on this plan (§3)
+TODAY = date(2026, 9, 1)  # 0 days out — the only date that routes live (LIVE_PHASE_DAYS=0)
+NEAR = date(2026, 9, 3)  # 2 days out — flightsFuture answers it (probe 2026-12-05)
 FOUND = av.FlightResult(
     found=True,
     status="scheduled",
@@ -81,7 +81,7 @@ def test_far_date_uses_flights_future_and_caches(iad, united, now, client):
 
 
 def test_today_uses_live_flights(iad, united, now, client):
-    """Only day 0 has live coverage on this plan (§3: LIVE_LOOKAHEAD_DAYS=0)."""
+    """Only the day of travel reads live (models.LIVE_PHASE_DAYS=0)."""
     future, live = client
     row = _lookup(iad, united, flight_date=TODAY, preferred_time=time(9, 0))
     live.assert_called_once_with(
@@ -97,15 +97,16 @@ def test_today_uses_live_flights(iad, united, now, client):
     assert row.source == Flight.Source.LIVE
 
 
-def test_boundary_seven_days_is_unavailable_eight_is_future(iad, united, now, client):
-    """7 days out is a gap day (no live coverage, no future coverage — flightsFuture hard
-    refuses inside 7 days); 8 days out is the first day flightsFuture will answer."""
+def test_tomorrow_onward_uses_the_schedule_and_today_stays_live(iad, united, now, client):
+    """flightsFuture answers from tomorrow on (re-probed on the client's key 2026-12-05: UA
+    919 into IAD 1 and 2 days out both came back 200 with the 15:30 arrival). The old
+    7-day refusal is gone, so there are no gap days left; the day of travel stays live."""
     future, live = client
-    row = _lookup(iad, united, flight_date=date(2026, 9, 8))
-    assert row.status == Flight.Status.UNAVAILABLE
-    assert future.call_count == 0 and live.call_count == 0
-    _lookup(iad, united, flight_date=date(2026, 9, 9))
-    assert future.call_count == 1
+    for days in (1, 2, 7, 8):
+        _lookup(iad, united, flight_number=str(days), flight_date=TODAY + timedelta(days=days))
+    assert future.call_count == 4 and live.call_count == 0
+    row = _lookup(iad, united, flight_number="0", flight_date=TODAY)
+    assert row.source == Flight.Source.LIVE and live.call_count == 1
 
 
 def test_cache_hit_inside_the_window_makes_no_call(iad, united, now, client):
@@ -167,45 +168,32 @@ def test_live_row_refetches_only_after_five_minutes(iad, united, now, client):
     live.assert_called_once()
 
 
-def test_a_future_snapshot_that_aged_into_the_gap_window_becomes_unavailable(
-    iad, united, now, client
-):
-    """A future-sourced row whose flight_date has aged inside the live phase (§1's
-    LIVE_PHASE_DAYS=7 window) still gets rechecked on the 5-minute cadence — but on this
-    plan only day 0 has live coverage (§3), so a gap day (1-7 days out) that gets rechecked
-    now comes back UNAVAILABLE, not LIVE, and never calls either provider function."""
+def test_a_near_flight_is_a_schedule_row_on_the_daily_window(iad, united, now, client):
+    """2 days out: a schedule (FUTURE) row, rechecked on the 24-hour found window, not the
+    5-minute live one, which now belongs to the day of travel alone."""
     future, live = client
+    row = _lookup(iad, united, flight_date=NEAR)
+    assert row.source == Flight.Source.FUTURE and row.status == Flight.Status.SCHEDULED
+    assert row.refresh_allowed_at == NOW + timedelta(hours=24)
+    live.assert_not_called()
+
+
+def test_a_saved_unavailable_gap_day_row_is_looked_up_again(iad, united, now, client):
+    """Rows saved as UNAVAILABLE under the old cut-off retry within the hour."""
+    future, _ = client
     FlightFactory(
         airline=united,
         airport=iad,
         flight_number="123",
         flight_date=NEAR,
         direction="arrival",
-        source=Flight.Source.FUTURE,
-        checked_at=NOW - timedelta(days=20),
+        status=Flight.Status.UNAVAILABLE,
+        source="",
+        checked_at=NOW - timedelta(hours=1, minutes=1),
     )
     row = _lookup(iad, united, flight_date=NEAR)
-    future.assert_not_called()
-    live.assert_not_called()
-    assert row.status == Flight.Status.UNAVAILABLE and row.source == ""
-
-
-def test_gap_days_are_unavailable_without_a_call(iad, united, now, client):
-    future, live = client
-    row = _lookup(iad, united, flight_date=NEAR)
-    assert row.status == Flight.Status.UNAVAILABLE and row.source == ""
-    # NEAR (2 days out) is inside is_live_phase (today + LIVE_PHASE_DAYS=7), and
-    # Flight.recheck_window checks is_live_phase *before* status (see
-    # test_flight_model.py::test_recheck_windows) — so this row gets the 5-minute live
-    # window, not the 1-hour not-found/unavailable window. A "gap day" is, by construction,
-    # always inside the live-phase date range (it's the same days_out <= LIVE_PHASE_DAYS
-    # band that would route to live_flight if LIVE_LOOKAHEAD_DAYS were still 7), so it can
-    # never hit the 1-hour rule.
-    assert row.refresh_allowed_at == NOW + timedelta(minutes=5)
-    future.assert_not_called()
-    live.assert_not_called()
-    today_row = _lookup(iad, united, flight_number="7", flight_date=TODAY)
-    assert today_row.source == Flight.Source.LIVE  # day-of still goes live
+    future.assert_called_once()
+    assert row.status == Flight.Status.SCHEDULED and row.source == Flight.Source.FUTURE
 
 
 def test_provider_error_propagates_and_caches_nothing(iad, united, now, client):

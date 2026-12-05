@@ -22,13 +22,11 @@ from .models import LIVE_PHASE_DAYS, Flight, FlightDirection, Stop, today_at
 
 log = logging.getLogger(__name__)
 
-# How many days ahead the live path answers for. Settled by Moe's probe on the real key
-# (2026-08-29, task-3R-brief.md): /v1/flights is unusable on this plan (403
-# function_access_restricted) and /v1/flightsFuture hard-refuses inside 7 days (500 "date
-# must be above <today+7>"), so /v1/timetable — day-of only — is the entire live surface.
-# Days 1-7 fall through to UNAVAILABLE with zero calls; its copy ("Live data available on
-# the day of travel") is now literally true rather than aspirational.
-LIVE_LOOKAHEAD_DAYS = 0
+# Which endpoint answers which day, from probes on the client's key: /v1/flights is unusable
+# on this plan (403 function_access_restricted, 2026-08-29); /v1/timetable is the day-of
+# source; /v1/flightsFuture refused anything inside 7 days on 2026-08-29 but answered 1 and
+# 2 days out on 2026-12-05 (UA 919 into IAD, 15:30), so it now covers tomorrow onward.
+# `models.LIVE_PHASE_DAYS = 0` draws that line; there are no gap days left.
 
 # 3-char codes only. Small fields carry local idents like "07FA" in `Airport.iata`; the API
 # cannot look those up, and the factory's "T00"-style codes must still pass in tests.
@@ -209,12 +207,9 @@ def lookup(
     if days_out > LIVE_PHASE_DAYS:
         result = aviationstack.future_schedule(airport_tz=airport.timezone, **common)
         source = Flight.Source.FUTURE
-    elif days_out <= LIVE_LOOKAHEAD_DAYS:
+    else:
         result = aviationstack.live_flight(airport_tz=airport.timezone, **common)
         source = Flight.Source.LIVE
-    else:
-        result = aviationstack.FlightResult(found=False, status=Flight.Status.UNAVAILABLE)
-        source = ""
 
     if result.found:
         status = result.status

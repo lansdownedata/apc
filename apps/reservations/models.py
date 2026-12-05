@@ -55,10 +55,10 @@ def trip_status_label(value: str) -> str:
         return RETIRED_STATUS_LABELS.get(value, value)
 
 
-# flightsFuture refuses dates within this many days (spec §6.1). Whether the rest of that
-# window has live coverage is a separate call — see flights.LIVE_LOOKAHEAD_DAYS (as of the
-# 2026-08-29 probe, only day 0 does; days 1-7 read as unavailable).
-LIVE_PHASE_DAYS = 7
+# Days ahead that read live (/v1/timetable, 5-minute rechecks): the day of travel only.
+# From tomorrow on, flightsFuture answers (re-probed 2026-12-05; it refused inside 7 days
+# on 2026-08-29, which is why this used to be 7). See flights.lookup.
+LIVE_PHASE_DAYS = 0
 
 
 # One decimal place. NOT Decimal("0.10") — that has exponent -2 and quantizes to cents.

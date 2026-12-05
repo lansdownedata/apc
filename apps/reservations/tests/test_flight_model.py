@@ -63,10 +63,11 @@ def test_str_and_uniqueness(iad, united):
         _flight(iad, united)
 
 
-def test_phase_boundary_is_seven_days_in_the_airport_zone(iad, united):
+def test_live_phase_is_the_day_of_travel_in_the_airport_zone(iad, united):
+    """NOW is Sep 1 15:00 UTC = 11:00 EDT, so Sep 1 is today at IAD."""
     with patch("django.utils.timezone.now", return_value=NOW):
-        assert _flight(iad, united, flight_date=date(2026, 9, 8)).is_live_phase  # +7
-        assert not _flight(iad, united, flight_date=date(2026, 9, 9)).is_live_phase  # +8
+        assert _flight(iad, united, flight_date=date(2026, 9, 1)).is_live_phase  # today
+        assert not _flight(iad, united, flight_date=date(2026, 9, 2)).is_live_phase  # +1
 
 
 def test_recheck_windows(iad, united):
@@ -80,8 +81,10 @@ def test_recheck_windows(iad, united):
         assert _flight(
             iad, united, flight_number="8", status=Flight.Status.UNAVAILABLE
         ).recheck_window == timedelta(hours=1)
-        live = _flight(iad, united, flight_number="7", flight_date=date(2026, 9, 2))
-        assert live.recheck_window == timedelta(minutes=5)
+        live = _flight(iad, united, flight_number="7", flight_date=date(2026, 9, 1))
+        assert live.recheck_window == timedelta(minutes=5)  # the day of travel only
+        tomorrow = _flight(iad, united, flight_number="6", flight_date=date(2026, 9, 2))
+        assert tomorrow.recheck_window == timedelta(hours=24)
 
 
 def test_best_at_and_effective_delay(iad, united):
@@ -268,7 +271,7 @@ def test_pill_not_found_copy_differs_by_phase(iad, united):
             iad,
             united,
             flight_number="7",
-            flight_date=date(2026, 9, 2),
+            flight_date=date(2026, 9, 1),
             status=Flight.Status.NOT_FOUND,
             scheduled_at=None,
         ).pill()
@@ -278,7 +281,7 @@ def test_pill_not_found_copy_differs_by_phase(iad, united):
         "Check the number, or the flight may use another airport."
     )
     assert live["detail"] == (
-        "No UA 7 arriving at IAD on Sep 2. Check the number, or the flight may use another airport."
+        "No UA 7 arriving at IAD on Sep 1. Check the number, or the flight may use another airport."
     )
 
 

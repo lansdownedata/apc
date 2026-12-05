@@ -15,7 +15,7 @@ pytestmark = pytest.mark.django_db
 
 NOW = datetime(2026, 9, 1, 15, 0, tzinfo=UTC)  # Sep 1, 11:00 EDT
 FAR = date(2026, 10, 15)
-NEAR = date(2026, 9, 3)  # days 1-7: no coverage on this plan, never a call
+NEAR = date(2026, 9, 3)  # 2 days out: flightsFuture answers it (re-probed 2026-12-05)
 DEPARTS = av.FlightResult(
     found=True,
     status="scheduled",
@@ -222,14 +222,12 @@ def test_a_refetched_stop_row_forgets_a_stale_opposite(iad, united, now):
     assert row.pill()["state"] == "not_found"
 
 
-def test_days_one_to_seven_still_make_no_call_and_warn_nothing(iad, united, now):
-    with _answers() as future:
+def test_days_one_to_seven_are_checked_both_ways_like_any_scheduled_day(iad, united, now):
+    """Two days out is a schedule lookup now, so the wrong-direction check runs there too."""
+    with _answers(av.NOT_FOUND, DEPARTS) as future:
         row = _verify(iad, united, flight_date=NEAR)
-    future.assert_not_called()
-    pill = row.pill(position="pickup")
-    assert pill["state"] == "unavailable" and pill["label"] == "UA 918 · Live on the day"
-    assert pill["warning"] == ""
-    assert Flight.objects.count() == 1
+    assert [c.kwargs["date"] for c in future.call_args_list] == [NEAR, NEAR]
+    assert row.pill(position="pickup")["state"] == "wrong_direction"
 
 
 def test_lookup_alone_still_asks_one_direction_only(iad, united, now):
