@@ -2117,6 +2117,7 @@ function adminCardPay(opts) {
         this.card = apcPay.cardFields({
           stripe: this.stripe,
           root: this.$refs.cardFields,
+          staff: true,
           appearanceMode: Alpine.store("theme").mode,
           onError: (message) => {
             this.error = message;
@@ -2305,6 +2306,7 @@ function cardVault(opts) {
           this.card = apcPay.cardFields({
             stripe: this.stripe,
             root: this.$refs.fields,
+            staff: true,
             appearanceMode: Alpine.store("theme").mode,
             onError: (message) => {
               this.error = message;
@@ -3118,7 +3120,7 @@ function reservationEditor(opts = {}) {
     /* Mirrors TripExtra.Kind and its labels (apps/reservations/models.py). Five kinds, no
      * "Wait time": on a transfer the Overtime line already is the wait. */
     extraKinds: ["cleaning", "tolls", "parking", "credit", "other"],
-    extraLabels: { cleaning: "Cleaning fee", tolls: "Tolls", parking: "Parking", credit: "Credit", other: "Other" },
+    extraLabels: { cleaning: "Cleaning fee", tolls: "Tolls", parking: "Parking", credit: "Credit", other: "Custom" },
     tripDefaults: opts.tripDefaults || {},
     reservations: opts.reservations || [],
     vehicles: opts.vehicles || [],
@@ -3306,6 +3308,10 @@ function reservationEditor(opts = {}) {
         if (!String(d.stops[0].address || "").trim()) return "pickup";
         if (!String(d.stops[d.stops.length - 1].address || "").trim()) return "dropoff";
       }
+      // A Custom extra with an amount needs a name; a blank-amount row is dropped on save.
+      if (n === 4 && (d.extras || []).some((x) => x.kind === "other" && Number(x.amount) > 0 && !String(x.label || "").trim())) {
+        return "extra-label";
+      }
       return "";
     },
     stepValid(n) { return !this.missingField(n); },
@@ -3401,7 +3407,7 @@ function reservationEditor(opts = {}) {
         ["flight number", 3], ["tail number", 3], ["choose an airline", 3],
         ["unknown airport", 3], ["choose arriving or departing", 3],
         ["drop-off must be after pickup", 2], ["invalid date", 2], ["invalid time", 2],
-        ["invalid passenger count", 2], ["invalid trip type", 1],
+        ["invalid passenger count", 2], ["invalid trip type", 1], ["name the custom extra", 4],
       ];
       const hit = owners.find(([text]) => message.startsWith(text));
       return hit ? hit[1] : null;
@@ -3877,11 +3883,19 @@ function reservationEditor(opts = {}) {
       return Math.max(this.resDiscountedBase(r) + this.resOvertime(r) + this.resGratuity(r) + this.resExtras(r), 0);
     },
     /* "+ Cleaning fee" pre-fills the fee of the vehicle type on the trip (APC-95); no
-     * vehicle, or one with no fee, starts the line at 0. */
+     * vehicle, or one with no fee, starts the line at 0. A preset carries its fixed name;
+     * "+ Custom" starts blank, focused, for the agent to name. */
     addExtra(kind) {
       const v = this.vehicles.find((x) => String(x.id) === String(this.draft.vehicle));
       const amount = kind === "cleaning" && v ? Number(v.cleaningFee) || 0 : 0;
-      this.draft.extras.push({ kind, label: this.extraLabels[kind] || "", amount });
+      const label = kind === "other" ? "" : this.extraLabels[kind] || "";
+      this.draft.extras.push({ kind, label, amount });
+      if (kind === "other" && this.$nextTick) {
+        this.$nextTick(() => {
+          const boxes = this.$root && this.$root.querySelectorAll("[data-extra-label]");
+          if (boxes && boxes.length) boxes[boxes.length - 1].focus();
+        });
+      }
     },
     removeExtra(i) { this.draft.extras.splice(i, 1); },
 
@@ -3962,6 +3976,11 @@ function reservationEditor(opts = {}) {
 
     /* Save, then either stay on the trip or hand the screen back. */
     async _save(close) {
+      const missing = this.missingField(4);
+      if (missing) {
+        this.showStep(4);
+        return this.markMissing(missing);
+      }
       if (!(await this.postReservation())) return;
       this.savedSomething = true;
       if (close) return this.closeEditor();

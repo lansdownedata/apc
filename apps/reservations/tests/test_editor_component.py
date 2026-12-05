@@ -162,7 +162,7 @@ def test_the_editor_offers_the_five_extra_buttons_and_an_overtime_box(agent, cli
 
     assert "data-overtime-hours" in body
     assert "addExtra(kind)" in body
-    for label in ("Cleaning fee", "Tolls", "Parking", "Credit", "Other"):
+    for label in ("Cleaning fee", "Tolls", "Parking", "Credit", "Custom"):
         assert label in APP_JS, label
     assert "cleaningFee" in body
 

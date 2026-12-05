@@ -1573,3 +1573,49 @@ def test_add_stop_is_a_real_button():
     src = EDITOR.read_text()
     assert '<button type="button" @click="addStop()" class="btn-ghost' in src
     assert "hover:underline" not in src[src.index('@click="addStop()"') - 40 :][:400]
+
+
+# --- preset extras are read-only; "Custom" is named by the agent (2026-12-05) ---------------
+
+
+def test_a_custom_extra_starts_blank_and_a_preset_one_carries_its_name():
+    out = _run(
+        """
+      const ed = make({ vehicles: [], reservations: ["""
+        + _trip(passengerList=_NAMED)
+        + """] });
+      ed.editReservation(7);
+      ed.addExtra("tolls"); ed.addExtra("other");
+      out.rows = ed.draft.extras.map((x) => [x.kind, x.label]);
+      out.chip = ed.extraLabels.other;
+    """
+    )
+    assert out["rows"] == [["tolls", "Tolls"], ["other", ""]]
+    assert out["chip"] == "Custom"
+
+
+def test_saving_with_an_unnamed_custom_extra_stops_on_the_price_step():
+    out = _run(
+        """
+      const ed = make({ vehicles: [], reservations: ["""
+        + _trip(passengerList=_NAMED)
+        + """] });
+      ed.editReservation(7);
+      ed.showStep(2);
+      ed.addExtra("other"); ed.draft.extras[0].amount = 15;
+      await ed._save(true);
+      out.stopped = [ed.step, ed.invalidField];
+      ed.draft.extras[0].amount = 0; out.zeroIsFine = ed.missingField(4);
+    """
+    )
+    assert out["stopped"] == [4, "extra-label"]
+    assert out["zeroIsFine"] == ""
+
+
+def test_preset_extra_names_are_text_and_only_custom_has_an_input():
+    src = EDITOR.read_text()
+    block = src[src.index('<template x-for="(x, i) in draft.extras"') :][:2500]
+    assert "x-if=\"x.kind === 'other'\"" in block
+    assert "x-if=\"x.kind !== 'other'\"" in block
+    assert 'placeholder="What is it for?"' in block
+    assert ":data-field=\"x.label.trim() ? null : 'extra-label'\"" in block

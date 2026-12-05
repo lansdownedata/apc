@@ -1066,3 +1066,41 @@ def test_a_draft_without_the_international_key_leaves_it_alone():
     save_reservation_from_draft(r.lead, _payload(), instance=r)
     r.refresh_from_db()
     assert r.international is True
+
+
+# --- preset extras keep their names; "Custom" is the one the agent names (2026-12-05) ------
+
+
+def test_a_new_preset_extra_takes_its_preset_name_whatever_was_posted():
+    data = drafts.parse_draft(
+        _payload(extras=[{"kind": "tolls", "label": "Bridge tolls", "amount": 9}])
+    )
+    assert data["extras"][0]["label"] == "Tolls"
+
+
+def test_a_custom_extra_needs_a_name():
+    with pytest.raises(DraftError, match="name the custom extra"):
+        drafts.parse_draft(_payload(extras=[{"kind": "other", "label": "  ", "amount": 9}]))
+
+
+def test_the_other_kind_reads_custom():
+    from apps.reservations.models import TripExtra
+
+    assert TripExtra.Kind.OTHER.label == "Custom"
+
+
+def test_a_saved_preset_extra_keeps_its_stored_name_when_the_trip_is_saved_again():
+    """A refund credit is a CREDIT row named "Refund: <reason>" (payments.trip_money). The
+    editor shows it read-only now, and saving the trip must not rename it to "Credit"."""
+    from apps.reservations.factories import ReservationFactory, TripExtraFactory
+
+    r = ReservationFactory()
+    TripExtraFactory(
+        reservation=r, kind="credit", label="Refund: late pickup", amount=Decimal("20")
+    )
+
+    d = reservation_draft(r)
+    d["extras"][0]["label"] = "Credit"
+    saved = save_reservation_from_draft(r.lead, d, r)
+
+    assert [(e.kind, e.label) for e in saved.extras.all()] == [("credit", "Refund: late pickup")]

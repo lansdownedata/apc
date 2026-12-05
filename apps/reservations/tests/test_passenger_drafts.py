@@ -142,14 +142,19 @@ def test_editor_html_escapes_the_booking_contact_name(staff):
     assert "bookingContactName: &quot;Dana \\&quot;DJ\\&quot;" in html
 
 
-def test_passenger_inputs_are_sized_by_wrappers_not_by_w_classes():
-    """.field is width:100% and beats w-* on an input, so sizing must sit on a wrapper.
+def test_each_passenger_is_a_card_two_across_from_sm():
+    """One card per passenger (two per row from sm, one below); the card is the only box, so the
+    inputs inside are borderless and the card's ring carries focus and the gold lead state.
     This only greps the markup (no layout engine in tests)."""
     html = (ROOT / "templates/leads/_reservation_editor.html").read_text()
+    assert '<div class="mt-2 grid gap-2 sm:grid-cols-2" data-passenger-cards>' in html
+    card = html[html.index("data-passenger-card\n") :].split(">", 1)[0]
+    assert "focus-within:ring-gold" in card and "p.lead ? 'ring-gold" in card
     for label in ("Passenger name", "Passenger mobile"):
         tag = html[html.index(f'aria-label="{label}"') :].split(">", 1)[0]
-        assert "sm:w-" not in tag and "flex-none" not in tag and "sm:flex-1" not in tag
-    assert 'class="min-w-0 flex-1 sm:w-36 sm:flex-none" data-passenger-mobile' in html
+        assert "field" not in tag.replace("input-class", "")
+        assert "focus:outline-none" in tag
+    assert "sm:w-36" not in html
 
 
 # --- the mobile is the shared phone field (feedback wave D) ----------------------------

@@ -916,7 +916,7 @@ class TripExtra(TimeStampedModel):
         TOLLS = "tolls", "Tolls"
         PARKING = "parking", "Parking"
         CREDIT = "credit", "Credit"
-        OTHER = "other", "Other"
+        OTHER = "other", "Custom"  # the one kind the agent names; the others are fixed
 
         @classmethod
         def default_label(cls, kind: str) -> str:

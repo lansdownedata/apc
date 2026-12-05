@@ -44,7 +44,9 @@ def _whole_hours(value) -> Decimal:
 
 def _extras(raw) -> list[dict]:
     """The editor posts the full list of a trip's extras; each row is a kind, a label and a
-    positive amount. Garbled input raises, never coerces."""
+    positive amount. Garbled input raises, never coerces. Only a Custom ("other") extra
+    carries the agent's name for it; a preset takes its kind's name (a saved one keeps its
+    stored name, see `pricing.replace_extras`)."""
     from .models import TripExtra
 
     rows = []
@@ -57,7 +59,12 @@ def _extras(raw) -> list[dict]:
         amount = _money(item.get("amount"))
         if amount <= 0:
             raise DraftError("extra amounts must be above zero")
-        label = str(item.get("label") or "").strip()[:80] or TripExtra.Kind.default_label(kind)
+        if kind == TripExtra.Kind.OTHER:
+            label = str(item.get("label") or "").strip()[:80]
+            if not label:
+                raise DraftError("name the custom extra")
+        else:
+            label = TripExtra.Kind.default_label(kind)
         rows.append({"id": _pk(item.get("id")), "kind": kind, "label": label, "amount": amount})
     return rows
 

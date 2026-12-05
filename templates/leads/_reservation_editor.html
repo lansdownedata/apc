@@ -238,31 +238,33 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
               <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Passenger list</label>
               <span class="text-[11.5px] text-muted num"><span x-text="namedPassengerCount()"></span> of <span x-text="draft.pax"></span> named</span>
             </div>
-            <div class="mt-2 space-y-2">
+            {% comment %} One card per passenger, two across from sm up, one per row below. The inputs inside are
+               borderless so the card is the only box; the card's ring shows focus (focus-within) and
+               turns gold for the lead passenger. {% endcomment %}
+            <div class="mt-2 grid gap-2 sm:grid-cols-2" data-passenger-cards>
               <template x-for="(p, i) in draft.passengerList" :key="i">
-                <div class="flex flex-col sm:flex-row sm:items-center gap-2">
-                  {% comment %} .field is width:100% and beats w-* on the input, so the sizing lives on these wrappers. {% endcomment %}
-                  <div class="min-w-0 sm:flex-1">
+                <div data-passenger-card
+                     class="min-w-0 rounded-xl ring-1 px-3 py-2 transition-colors focus-within:ring-2 focus-within:ring-gold"
+                     :class="p.lead ? 'ring-gold bg-goldl/50' : 'ring-line bg-surface hover:ring-slate-300'">
+                  <div class="flex items-center gap-2">
                     <input x-model="p.name" type="text" maxlength="120" placeholder="Name" aria-label="Passenger name"
-                           class="field text-[13px]">
-                  </div>
-                  <div class="flex items-center gap-2 min-w-0">
-                    <div class="min-w-0 flex-1 sm:w-36 sm:flex-none" data-passenger-mobile>
-                      <phone-input x-model="p.mobile" @input="onPassengerMobile(p)" placeholder="Mobile (optional)" aria-label="Passenger mobile"
-                                   input-class="field text-[13px] num"></phone-input>
-                    </div>
+                           class="min-w-0 flex-1 bg-transparent py-1 text-[13.5px] font-medium text-ink placeholder:font-normal placeholder:text-muted focus:outline-none">
                     {% comment %} The lead toggle: gold filled when this is the lead, a grey outline
                        when not, disabled without a mobile (texts need one). The box below names the lead. {% endcomment %}
                     <button type="button" data-lead-toggle @click="toggleLead(p)" :disabled="!p.mobile.trim()"
                             :aria-pressed="p.lead ? 'true' : 'false'"
                             :aria-label="p.mobile.trim() ? 'Lead passenger' : 'Add a mobile to make this passenger the lead'"
                             :title="!p.mobile.trim() ? 'Add a mobile to make this passenger the lead' : (p.lead ? 'Lead passenger: click to unmark' : 'Make lead passenger')"
-                            class="shrink-0 w-8 h-8 grid place-items-center rounded-full ring-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold disabled:opacity-40 disabled:cursor-not-allowed"
+                            class="shrink-0 w-7 h-7 grid place-items-center rounded-full ring-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold disabled:opacity-40 disabled:cursor-not-allowed"
                             :class="p.lead ? 'bg-gold text-ink ring-gold hover:bg-goldd' : 'text-muted ring-line enabled:hover:text-ink enabled:hover:ring-slate-300'">
-                      <i class="ti ti-check text-[16px]"></i>
+                      <i class="ti ti-check text-[15px]"></i>
                     </button>
                     <button type="button" @click="removePassenger(i)" aria-label="Remove passenger"
-                            class="shrink-0 text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 rounded"><i class="ti ti-x text-[16px]"></i></button>
+                            class="shrink-0 text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold rounded"><i class="ti ti-x text-[15px]"></i></button>
+                  </div>
+                  <div class="min-w-0" data-passenger-mobile>
+                    <phone-input x-model="p.mobile" @input="onPassengerMobile(p)" placeholder="Mobile" aria-label="Passenger mobile"
+                                 input-class="w-full bg-transparent py-1 text-[13px] num text-ink placeholder:text-muted focus:outline-none"></phone-input>
                   </div>
                 </div>
               </template>
@@ -630,8 +632,19 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
               <div class="text-[12px] font-semibold text-muted uppercase tracking-wide">Extras</div>
               <template x-for="(x, i) in draft.extras" :key="i">
                 <div class="mt-2 flex items-center gap-2">
-                  <input x-model="x.label" type="text" maxlength="80" aria-label="Extra description"
-                    class="field text-[13px] min-w-0 flex-1">
+                  {% comment %} A preset's name is fixed (a saved refund credit keeps its own); only Custom is typed. {% endcomment %}
+                  <template x-if="x.kind !== 'other'">
+                    <span class="min-w-0 flex-1 truncate text-[13px] font-medium text-ink" x-text="x.label"></span>
+                  </template>
+                  <template x-if="x.kind === 'other'">
+                    <div class="min-w-0 flex-1">
+                      <input x-model="x.label" type="text" maxlength="80" aria-label="Custom extra" placeholder="What is it for?"
+                        data-extra-label :data-field="x.label.trim() ? null : 'extra-label'"
+                        :aria-invalid="invalidField === 'extra-label' && !x.label.trim() ? 'true' : null"
+                        class="field text-[13px]">
+                      <p x-cloak x-show="invalidField === 'extra-label' && !x.label.trim()" role="alert" class="mt-1 text-[11.5px] text-rose-600">Say what this charge is for</p>
+                    </div>
+                  </template>
                   <div class="flex w-28 items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
                     <span class="text-muted text-[13px]" x-text="x.kind === 'credit' ? '-$' : '$'"></span>
                     <input x-model.number="x.amount" type="number" min="0" step="0.01" aria-label="Extra amount"
