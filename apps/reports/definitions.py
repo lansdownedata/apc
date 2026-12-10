@@ -103,3 +103,24 @@ register(
         status_pill=False,
     )
 )
+
+register(
+    Report(
+        key="sales-by-month",
+        title="Sales by month",
+        group="Sales",
+        question="How is each month doing against last year?",
+        description=(
+            "Booked trips by pickup month, beside the same month a year earlier. Months "
+            "still to come show what is already on the books."
+        ),
+        default_preset="ytd",
+        filters=(),
+        columns=revenue.MONTH_COLUMNS,
+        rows=revenue.month_rows,
+        card=revenue.month_card,
+        dates="year",
+        problems_toggle=False,
+        status_pill=False,
+    )
+)

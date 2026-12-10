@@ -12,7 +12,7 @@ from apps.accounts.factories import UserFactory
 from apps.accounts.models import User
 from apps.contacts.factories import CompanyFactory, ContactFactory
 from apps.reports import registry, revenue
-from apps.reports.ranges import resolve
+from apps.reports.ranges import resolve, year_range
 from apps.reports.tests.test_sales import booked_trip
 
 pytestmark = pytest.mark.django_db
@@ -130,3 +130,109 @@ def test_sales_page_and_export(client, admin):
     lines = export.content.decode("utf-8-sig").splitlines()
     assert lines[0] == "Customer,Trips,Revenue,Share,Revenue per trip"
     assert lines[1] == "Acme Events,1,$250.00,100%,$250.00"
+
+
+# --- Sales by month ---
+
+
+def test_sales_by_month_is_a_year_report():
+    report = registry.get("sales-by-month")
+    assert (report.dates, report.default_preset) == ("year", "ytd")
+    assert [c.label for c in report.columns if c.visible] == [
+        "Month",
+        "Sales",
+        "Year before",
+        "Change",
+    ]
+
+
+def test_month_rows_put_each_trip_in_its_local_month_beside_the_year_before():
+    booked_trip(date(2026, 1, 31), rate="300.00")
+    booked_trip(date(2026, 3, 5), rate="100.00")
+    booked_trip(date(2026, 3, 6), rate="50.00")
+    booked_trip(date(2025, 3, 9), rate="100.00")
+    booked_trip(date(2024, 3, 9), rate="777.00")  # two years back: not on this page
+    rows = revenue.month_rows(year_range(2026), NOW)
+    assert [r.cells["month"] for r in rows][:3] == ["January 2026", "February 2026", "March 2026"]
+    assert len(rows) == 12
+    march = rows[2]
+    assert (march.cells["sales"], march.cells["prior"], march.cells["change"]) == (
+        "$150.00",
+        "$100.00",
+        "+50%",
+    )
+    assert (march.cells["trips"], march.cells["prior_trips"]) == ("2", "1")
+    assert rows[0].cells["change"] == "New"
+    assert rows[1].cells["change"] == ""
+    assert rows[2].url == (
+        reverse("report_detail", args=["sales-to-date"]) + "?start=2026-03-01&end=2026-03-31"
+    )
+
+
+def test_month_rows_follow_the_range_year():
+    booked_trip(date(2025, 7, 4), rate="120.00")
+    rows = revenue.month_rows(year_range(2025), NOW)
+    assert rows[6].cells["month"] == "July 2025"
+    assert rows[6].cells["sales"] == "$120.00"
+
+
+def test_a_year_with_no_trips_is_empty():
+    assert revenue.month_rows(year_range(2019), NOW) == []
+    card = revenue.month_card([], year_range(2019), NOW)
+    assert card.big == "$0"
+    assert len(card.visual["groups"]) == 12
+
+
+def test_month_card_this_month_so_far_against_the_same_days_last_year():
+    booked_trip(date(2026, 12, 1), rate="300.00")
+    booked_trip(date(2026, 12, 20), rate="500.00")  # booked, still to come
+    booked_trip(date(2025, 12, 1), rate="200.00")
+    booked_trip(date(2025, 12, 5), rate="999.00")  # after Dec 2 last year
+    booked_trip(date(2026, 6, 1), rate="1000.00")
+    rng = resolve({"preset": "ytd"}, "ytd", TODAY)
+    card = revenue.month_card(revenue.month_rows(rng, NOW), rng, NOW)
+    assert (card.big, card.big_label) == ("$300", "sales so far in December")
+    assert (card.trend, card.trend_label, card.trend_tone) == (
+        "+50%",
+        "vs same days last year",
+        "ok",
+    )
+    assert (card.stat_value, card.stat_text) == ("$1,800", "on the books for 2026")
+    assert card.visual["series"] == ("2026", "2025")
+    december = card.visual["groups"][11]
+    assert (december["label"], december["a"], december["b"]) == (
+        "Dec",
+        Decimal("800.00"),
+        Decimal("1199.00"),
+    )
+
+
+def test_month_card_for_a_past_year_compares_whole_years():
+    booked_trip(date(2024, 5, 1), rate="100.00")
+    booked_trip(date(2023, 5, 1), rate="200.00")
+    rng = year_range(2024)
+    card = revenue.month_card(revenue.month_rows(rng, NOW), rng, NOW)
+    assert (card.big, card.big_label, card.trend, card.trend_label, card.trend_tone) == (
+        "$100",
+        "sales in 2024",
+        "−50%",
+        "vs 2023",
+        "danger",
+    )
+
+
+def test_month_rows_query_ceiling(django_assert_max_num_queries):
+    for n in range(12):
+        booked_trip(date(2026, n + 1, 3))
+        booked_trip(date(2025, n + 1, 3))
+    with django_assert_max_num_queries(5):
+        assert len(revenue.month_rows(year_range(2026), NOW)) == 12
+
+
+def test_month_page_steps_years(client, admin):
+    resp = client.get(reverse("report_detail", args=["sales-by-month"]), {"year": "2019"})
+    body = resp.content.decode()
+    assert resp.status_code == 200
+    assert "Nothing here." in body
+    assert 'aria-label="Previous year, 2018"' in body
+    assert '<table class="sr-only">' in body

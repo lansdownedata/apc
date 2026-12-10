@@ -3,9 +3,14 @@ three read `sales.sale_lines`, so their figures always agree with each other."""
 
 from __future__ import annotations
 
+import calendar
 from collections import defaultdict
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
+from urllib.parse import urlencode
+
+from django.urls import reverse
+from django.utils import timezone
 
 from .format import money
 from .ranges import DateRange
@@ -139,4 +144,113 @@ def sales_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
         trend=trend,
         trend_label=label,
         trend_tone=tone,
+    )
+
+
+# --- Sales by month ---
+
+MONTH_COLUMNS = (
+    Column("month", "Month", visible=True),
+    Column("sales", "Sales", visible=True, numeric=True),
+    Column("prior", "Year before", visible=True, numeric=True),
+    Column("change", "Change", visible=True, numeric=True),
+    Column("trips", "Trips"),
+    Column("prior_trips", "Trips, year before"),
+)
+
+
+def _sales_link(start: date, end: date) -> str:
+    """Sales to date for these dates: who the month's sales were to."""
+    path = reverse("report_detail", args=["sales-to-date"])
+    return f"{path}?{urlencode({'start': start.isoformat(), 'end': end.isoformat()})}"
+
+
+def _by_month(lines: list[SaleLine]) -> dict[tuple[int, int], list[SaleLine]]:
+    out: dict[tuple[int, int], list[SaleLine]] = defaultdict(list)
+    for line in lines:
+        out[(line.day.year, line.day.month)].append(line)
+    return out
+
+
+def month_rows(rng: DateRange, now: datetime) -> list[Row]:
+    """The range's year month by month beside the year before; nothing when neither year
+    has a sale."""
+    year = rng.end.year
+    lines = sale_lines(date(year - 1, 1, 1), date(year, 12, 31))
+    if not lines:
+        return []
+    months = _by_month(lines)
+    rows = []
+    for month in range(1, 13):
+        mine, before = months.get((year, month), []), months.get((year - 1, month), [])
+        sales, prior = total(mine), total(before)
+        start = date(year, month, 1)
+        end = date(year, month, calendar.monthrange(year, month)[1])
+        text = change_text(sales, prior)
+        rows.append(
+            Row(
+                id=f"{year}-{month:02d}",
+                cells={
+                    "month": f"{calendar.month_name[month]} {year}",
+                    "sales": money(sales, cents=True),
+                    "prior": money(prior, cents=True),
+                    "change": text,
+                    "trips": str(len(mine)),
+                    "prior_trips": str(len(before)),
+                },
+                sort={
+                    "month": month,
+                    "sales": sales,
+                    "prior": prior,
+                    "change": change(sales, prior),
+                },
+                tags=frozenset(),
+                problem=False,
+                tone="quiet",
+                status=text or "No sales",
+                pickup_date=start,
+                overdue=False,
+                url=_sales_link(start, end),
+            )
+        )
+    return rows
+
+
+def month_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
+    """This month so far against the same days last year (a past year: the whole year
+    against the one before), with the twelve months side by side."""
+    year, today = rng.end.year, timezone.localdate(now)
+    by_month = {r.sort["month"]: r for r in rows}
+    groups = [
+        {
+            "label": calendar.month_abbr[m],
+            "a": by_month[m].sort["sales"] if m in by_month else ZERO,
+            "b": by_month[m].sort["prior"] if m in by_month else ZERO,
+        }
+        for m in range(1, 13)
+    ]
+    year_total = sum((g["a"] for g in groups), ZERO)
+    if year == today.year:
+        start = today.replace(day=1)
+        lines = sale_lines(a_year_before(start), today)
+        current = total([line for line in lines if line.day >= start])
+        prior = total([line for line in lines if line.day <= a_year_before(today)])
+        big_label = f"sales so far in {calendar.month_name[today.month]}"
+        trend_label = "vs same days last year"
+    else:
+        current, prior = year_total, sum((g["b"] for g in groups), ZERO)
+        big_label, trend_label = f"sales in {year}", f"vs {year - 1}"
+    trend = change_text(current, prior)
+    return Card(
+        big=money(current),
+        big_label=big_label,
+        stat_value=money(year_total),
+        stat_text=f"on the books for {year}",
+        tone="ok",
+        next="",
+        visual={"kind": "pairs", "series": (str(year), str(year - 1)), "groups": groups},
+        rows=[],
+        trend=trend,
+        trend_label=trend_label if trend else "",
+        trend_tone=trend_tone(current, prior),
     )
