@@ -2151,3 +2151,48 @@ def test_each_folded_row_shows_its_time():
       out.clocks = [0, 1, 2, 3].map((i) => ed.stopClock(i));
     """)
     assert out["clocks"] == ["16:00", "", "19:00", "21:30"]
+
+
+def test_a_stop_error_from_the_server_opens_the_row_it_is_about():
+    """Follow-up: a refused flight number on a middle row opens that row, not just step 3."""
+    out = _run(
+        """
+      const ed = make({ reservations: ["""
+        + _trip(tripType="hourly", stops=_ROUTE)
+        + """] });
+      ed.editReservation(7);
+      Object.assign(ed.draft.stops[2], { airport: 5, airportCode: "IAD", flight: "UA9" });
+      ed.goTo(4);
+      nextResponse = { ok: false, status: 400, text: "flight number must be digits (up to 6)" };
+      await ed.postReservation();
+      out.flight = [ed.step, ed.openStop];
+      ed.openStop = -1;
+      ed.draft.stops[2].flight = "N12";
+      ed.draft.stops[1].address = "";
+      nextResponse = { ok: false, status: 400,
+                       text: "a reservation needs at least a pickup and a drop-off" };
+      await ed.postReservation();
+      out.address = ed.openStop;
+      ed.openStop = -1;
+      nextResponse = { ok: false, status: 400, text: "unknown airport" };
+      await ed.postReservation();
+      out.airport = ed.openStop;
+    """,
+        helpers=("formatAddressLine",),
+    )
+    assert out == {"flight": [3, 2], "address": 1, "airport": 2}
+
+
+def test_enter_with_results_and_none_highlighted_picks_the_first():
+    out = _route_run(
+        """
+      const street = (line1) => ({ landmark_name: "", line1, city: "Washington", state: "DC",
+                                    postal: "20006" });
+      ed._stopResults[1] = { open: true, list: [street("800 16th St NW"), street("1 Elm St")],
+                             active: -1 };
+      ed.chooseStop(1, ed.stopRow(1).active);
+      out.address = ed.draft.stops[1].address;
+    """,
+        stops=[{"address": "Dulles"}, {"address": ""}, {"address": "Home"}],
+    )
+    assert out["address"].startswith("800 16th St NW")

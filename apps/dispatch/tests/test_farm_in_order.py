@@ -287,3 +287,23 @@ def test_apply_update_gives_a_vehicleless_trip_the_travel_and_garage_time(sedan)
     farm_in_order.apply_update(res, req.lead, payload, summary=farm_in.summarize(payload))
     res.refresh_from_db()
     assert (res.travel_hours, res.garage_hours) == (Decimal("0.25"), Decimal("0.75"))
+
+
+def test_apply_update_keeps_a_middle_type_staff_set_on_an_unchanged_stop(sedan):
+    """APC-143 follow-up: a requester update rebuilds the stops, but a middle stop whose
+    address is unchanged at its place keeps the type staff gave it; a new one is a Stop."""
+    payload = sample_payload()
+    payload["locations"]["stops"] = [
+        {"address": "First stop", "stopNumber": "1"},
+        {"address": "Second stop", "stopNumber": "2"},
+    ]
+    req = _req(payload)
+    res = req.reservation
+    res.stops.filter(sequence__in=[1, 2]).update(stop_type="dropoff")
+    payload["locations"]["stops"] = [
+        {"address": "First stop", "stopNumber": "1"},
+        {"address": "A new second stop", "stopNumber": "2"},
+    ]
+    farm_in_order.apply_update(res, req.lead, payload, summary=farm_in.summarize(payload))
+    stops = res.stops.order_by("sequence")
+    assert [s.stop_type for s in stops] == ["pickup", "dropoff", "stop", "dropoff"]

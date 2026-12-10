@@ -1,5 +1,8 @@
 from django.contrib import admin
+from django.core.exceptions import ValidationError
+from django.forms.models import BaseInlineFormSet
 
+from .drafts import STOP_ENDS_MESSAGE
 from .models import (
     Flight,
     Passenger,
@@ -12,8 +15,27 @@ from .models import (
 )
 
 
+class StopInlineFormSet(BaseInlineFormSet):
+    """The same rule as the trip editor: the first stop is the Pickup, the last the Drop-off."""
+
+    def clean(self) -> None:
+        super().clean()
+        rows = [
+            form.cleaned_data
+            for form in self.forms
+            if form.cleaned_data and not form.cleaned_data.get("DELETE")
+        ]
+        rows.sort(key=lambda row: row.get("sequence") or 0)
+        if not rows:
+            return
+        last = rows[-1].get("stop_type") if len(rows) > 1 else Stop.StopType.DROPOFF
+        if rows[0].get("stop_type") != Stop.StopType.PICKUP or last != Stop.StopType.DROPOFF:
+            raise ValidationError(STOP_ENDS_MESSAGE)
+
+
 class StopInline(admin.TabularInline):
     model = Stop
+    formset = StopInlineFormSet
     extra = 0
 
 

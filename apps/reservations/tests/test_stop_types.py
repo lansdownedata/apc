@@ -6,7 +6,7 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 
 from apps.reservations.factories import ReservationFactory
-from apps.reservations.models import Stop, position_type
+from apps.reservations.models import Reservation, Stop, position_type
 
 pytestmark = pytest.mark.django_db
 
@@ -303,3 +303,62 @@ def test_a_type_change_is_a_trip_sheet_change():
     before = sheet_signature(trip)
     Stop.objects.filter(reservation=trip, sequence=1).update(stop_type="dropoff")
     assert sheet_signature(trip) != before
+
+
+# --- admin: the ends stay Pickup and Drop-off (follow-up) ------------------------------
+
+
+def _admin_stops(res, rows):
+    from django.forms import inlineformset_factory
+
+    from apps.reservations.admin import StopInlineFormSet
+
+    formset_class = inlineformset_factory(
+        Reservation,
+        Stop,
+        formset=StopInlineFormSet,
+        fields=["sequence", "stop_type", "address"],
+        extra=0,
+    )
+    data = {
+        "stops-TOTAL_FORMS": str(len(rows)),
+        "stops-INITIAL_FORMS": "0",
+        "stops-MIN_NUM_FORMS": "0",
+        "stops-MAX_NUM_FORMS": "1000",
+    }
+    for i, (seq, kind, address) in enumerate(rows):
+        data |= {f"stops-{i}-sequence": seq, f"stops-{i}-stop_type": kind}
+        data[f"stops-{i}-address"] = address
+    return formset_class(data, instance=res, prefix="stops")
+
+
+@pytest.mark.django_db
+def test_admin_refuses_stops_whose_ends_are_not_pickup_and_dropoff():
+    res = ReservationFactory(stops=[])
+    formset = _admin_stops(res, [(0, "pickup", "A"), (1, "stop", "B"), (2, "stop", "C")])
+    assert not formset.is_valid()
+    assert "A trip starts with a pickup and ends with a drop-off." in formset.non_form_errors()
+
+
+@pytest.mark.django_db
+def test_admin_accepts_typed_ends_in_any_row_order():
+    res = ReservationFactory(stops=[])
+    formset = _admin_stops(res, [(2, "dropoff", "C"), (0, "pickup", "A"), (1, "dropoff", "B")])
+    assert formset.is_valid(), formset.non_form_errors()
+
+
+def test_reverse_moves_a_middle_airport_stop_off_its_old_types_default_side():
+    """Follow-up: a middle drop-off at an airport catching a departure (its type's side)
+    becomes a pickup meeting an arrival; a side staff set against the type stays."""
+    from apps.addresses.factories import AirportFactory
+    from apps.reservations.routing import reverse_route
+
+    iad = AirportFactory(iata="IAD", timezone="America/New_York")
+    trip = _typed_trip("pickup", "dropoff", "pickup", "dropoff")
+    trip.stops.filter(sequence=1).update(airport=iad, flight_direction="departure")
+    trip.stops.filter(sequence=2).update(airport=iad, flight_direction="departure")
+    reverse_route(trip)
+    rows = list(
+        trip.stops.order_by("sequence").values_list("address", "stop_type", "flight_direction")
+    )
+    assert rows[1:3] == [("S2", "dropoff", "departure"), ("S1", "pickup", "arrival")]
