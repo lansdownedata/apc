@@ -262,6 +262,7 @@ DIRECTIONS_URL = "https://us1.locationiq.com/v1/directions/driving"
 # A route between two fixed points barely changes; the cost of a stale answer is a
 # drop-off estimate a few minutes out, so this is cached hard.
 DIRECTIONS_CACHE_SECONDS = 7 * 24 * 60 * 60
+NO_ANSWER_SECONDS = 60
 # ~11 m of precision. Enough that two stops at the same address share a cache entry
 # without ever merging genuinely different addresses.
 _COORD_PRECISION = 4
@@ -283,11 +284,14 @@ def remember_drive_seconds(from_lat, from_lon, to_lat, to_lon, seconds: int | No
     """Store a drive time looked up earlier, so `drive_seconds` answers it with no request.
 
     The trip import looks routes up while it previews and saves the trips later, maybe on
-    another worker with its own cache. None is stored as 0, which reads back as "no answer".
+    another worker with its own cache. None is stored as 0, which reads back as "no answer",
+    for a minute only: long enough for the save that follows, never long enough to blank the
+    editor's drop-off for that route.
     """
     found = _drive_key(from_lat, from_lon, to_lat, to_lon)
     if found is not None:
-        cache.set(found[0], seconds or 0, DIRECTIONS_CACHE_SECONDS)
+        ttl = DIRECTIONS_CACHE_SECONDS if seconds else NO_ANSWER_SECONDS
+        cache.set(found[0], seconds or 0, ttl)
 
 
 def drive_seconds(from_lat, from_lon, to_lat, to_lon, *, timeout: float = TIMEOUT) -> int | None:

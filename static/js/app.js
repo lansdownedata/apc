@@ -1121,6 +1121,8 @@ function tripImport(opts) {
             window.location.reload();
             return;
           }
+          // LocationIQ was busy: the server says when the next address may be asked again.
+          if (data.wait) await new Promise((r) => setTimeout(r, data.wait * 1000));
         }
       } catch (e) {
         this.failed = true;

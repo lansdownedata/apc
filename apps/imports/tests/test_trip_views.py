@@ -129,6 +129,7 @@ def test_resolve_and_apply_answer_json(client, agent, lead, sedan, lookups):
     assert client.post(reverse("import_resolve", args=[run.pk])).json() == {
         "pending": 0,
         "done": True,
+        "wait": 0,
     }
     result = client.post(reverse("import_apply", args=[run.pk])).json()
     assert result == {"done": True, "applied": 1, "remaining": 0}
@@ -198,7 +199,8 @@ const replies = input.replies.slice();
 global.window = { location: { reload: () => { reloads += 1; } } };
 global.getCookie = () => "token";
 global.uploadProblem = () => null;
-global.setTimeout = (fn) => fn();
+const waits = [];
+global.setTimeout = (fn, ms) => { if (ms) waits.push(ms); fn(); };
 global.Alpine = { store: () => ({ alert: (a) => alerts.push(a), confirm: () => {} }) };
 global.fetch = async (url) => {
   calls.push(url);
@@ -213,7 +215,7 @@ eval(input.source);
 const page = tripImport({ pending: 0, resolveUrl: "/resolve/", applyUrl: "/apply/" });
 const run = input.action === "apply" ? page.apply() : page.resolve();
 Promise.race([run, new Promise((r) => setImmediate(r))]).then(() => {
-  process.stdout.write(JSON.stringify({ calls, reloads, alerts, failed: page.failed }));
+  process.stdout.write(JSON.stringify({ calls, reloads, alerts, waits, failed: page.failed }));
 });
 """
 
@@ -254,4 +256,13 @@ def test_the_page_checks_addresses_until_none_are_pending():
         "resolve", [[200, {"pending": 3, "done": False}], [200, {"pending": 0, "done": True}]]
     )
     assert out["calls"] == ["/resolve/", "/resolve/"]
+    assert out["reloads"] == 1
+
+
+def test_the_page_waits_when_the_lookup_service_is_busy():
+    out = _trip_import(
+        "resolve",
+        [[200, {"pending": 1, "done": False, "wait": 5}], [200, {"pending": 0, "done": True}]],
+    )
+    assert out["waits"] == [5000]
     assert out["reloads"] == 1

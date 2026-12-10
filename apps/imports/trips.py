@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 import tablib
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models.functions import Lower
 from django.utils import timezone
 
@@ -66,6 +66,9 @@ TOO_MANY_TRIPS = (
 LOOKUP_SPACING = 1.1
 LOOKUP_TIMEOUT = 5
 MAX_ATTEMPTS = 5
+# After a busy answer an address waits this many seconds per attempt so far (5, 10, 15, 20)
+# before it is asked again, so back-to-back polls don't spend every attempt in a second.
+BACKOFF_SECONDS = 5
 BUDGET_SECONDS = 15.0
 CENTS = Decimal("0.01")
 ORDER_CLOSED = "Trips can't be added to this order: it is lost or a GNet request."
@@ -117,7 +120,8 @@ TRIP_COLUMNS: tuple[Column, ...] = (
     Column("Notes"),
     *_end_columns("Pickup"),
     *_end_columns("Drop-off"),
-    *(Column(name) for name in MONEY_COLUMNS),
+    # Percent columns are text in the template: typing 20% into a number cell stores 0.2.
+    *(Column(name, text=name.endswith("%")) for name in MONEY_COLUMNS),
     Column("Other charge label"),
 )
 COLUMN_NAMES = tuple(c.name for c in TRIP_COLUMNS)
@@ -245,8 +249,22 @@ def _time(text: str) -> clock:
     raise RowError("Pickup time must look like 14:30 or 2:30 PM")
 
 
+HOURS_MAX = Decimal("999.99")  # the hour fields are 5 digits, 2 after the point
+PERCENT_MAX = Decimal("100")
+MONEY_MAX = Decimal("99999999.99")  # MoneyField and an extra's amount: 10 digits, 2 after
+
+
+def _limit(column: str) -> tuple[Decimal, str]:
+    if column.endswith("%"):
+        return PERCENT_MAX, "100"
+    if column in ("Hours", "Travel time", "Garage time"):
+        return HOURS_MAX, "999.99"
+    return MONEY_MAX, "99,999,999.99"
+
+
 def _number(values: dict, column: str) -> Decimal | None:
-    """A money / hours / percent cell: blank is None; "$1,200" and "20%" read as numbers."""
+    """A money / hours / percent cell: blank is None; "$1,200" and "20%" read as numbers.
+    Anything the trip's column could not hold is refused here, not by the database later."""
     text = _cell(values, column).replace("$", "").replace(",", "").replace("%", "").strip()
     if not text:
         return None
@@ -258,6 +276,11 @@ def _number(values: dict, column: str) -> Decimal | None:
         raise RowError(f"{column} must be a number")
     if number < 0:
         raise RowError(f"{column} can't be negative")
+    top, shown = _limit(column)
+    if number > top:
+        raise RowError(f"{column} can't be more than {shown}")
+    if column.endswith("%") and 0 < number < 1:
+        raise RowError(f"Type {column} as a whole percent, like 20 for 20%")
     return number
 
 
@@ -472,8 +495,12 @@ def build_payload(trip: dict, ends: list[dict]) -> dict:
 
 
 def line_total(payload: dict) -> Decimal:
-    """What the trip will cost once saved: the editor's parse, priced on an unsaved trip."""
-    data = parse_draft(payload)
+    """What the trip will cost once saved: the editor's parse, priced on an unsaved trip.
+
+    Parsed without the stops' coordinates: the price never depends on where the trip ends,
+    and with them the parse would look the drive up again for the drop-off time."""
+    unplaced = [stop | {"lat": "", "lng": ""} for stop in payload["stops"]]
+    data = parse_draft(payload | {"stops": unplaced})
     extras = data.pop("extras")
     for key in ("stops", "passenger_list", "international"):
         data.pop(key)
@@ -611,24 +638,26 @@ class _Pacer:
     def __init__(self, budget: float) -> None:
         self.started = time.monotonic()
         self.budget = budget
-        self.last: float | None = None
+        # The previous poll may have called LocationIQ a moment ago: the first call waits too.
+        self.last = self.started
 
     @property
     def spent(self) -> bool:
         return time.monotonic() - self.started >= self.budget
 
     def wait(self) -> None:
-        if self.last is not None:
-            pause = LOOKUP_SPACING - (time.monotonic() - self.last)
-            if pause > 0:
-                time.sleep(pause)
+        pause = LOOKUP_SPACING - (time.monotonic() - self.last)
+        if pause > 0:
+            time.sleep(pause)
         self.last = time.monotonic()
 
 
 def _look_up(lookups: dict, pacer: _Pacer) -> None:
-    """Geocode pending addresses until the budget runs out or LocationIQ is busy."""
+    """Geocode pending addresses until the budget runs out or LocationIQ is busy. An address
+    that got a busy answer waits out its backoff before it is asked again."""
+    now = timezone.now().timestamp()
     for entry in lookups.values():
-        if entry["status"] != "pending":
+        if entry["status"] != "pending" or entry.get("retry_at", 0) > now:
             continue
         if pacer.spent:
             return
@@ -639,7 +668,9 @@ def _look_up(lookups: dict, pacer: _Pacer) -> None:
             entry["attempts"] += 1
             if entry["attempts"] >= MAX_ATTEMPTS:
                 entry["status"] = "failed"
-            return  # busy: the next poll tries again
+            else:
+                entry["retry_at"] = now + BACKOFF_SECONDS * entry["attempts"]
+            return  # busy: stop asking for now
         except geocoding.GeocodeError:
             entry["status"] = "missing"
         else:
@@ -722,7 +753,14 @@ def resolve_batch(run_pk: int, *, budget: float = BUDGET_SECONDS) -> dict:
             run.preview_counts = run.preview_counts | _tally(run)
             run.save(update_fields=["rows", "lookups", "preview_counts", "updated_at"])
         pending = sum(1 for row in run.rows if row["outcome"] == "pending")
-    return {"pending": pending, "done": pending == 0}
+        waits = [
+            entry["retry_at"] - timezone.now().timestamp()
+            for entry in run.lookups.values()
+            if entry["status"] == "pending" and "retry_at" in entry
+        ]
+    # How long the page should wait before asking again: until the next address may be retried.
+    wait = max(0, min(waits)) if pending and waits else 0
+    return {"pending": pending, "done": pending == 0, "wait": round(wait, 1)}
 
 
 # ---- applying -------------------------------------------------------------------------
@@ -747,9 +785,16 @@ def _add(lead: Lead, row: dict, user) -> None:
             first["lat"], first["lng"], last["lat"], last["lng"], row.get("drive")
         )
     try:
-        saved = save_reservation_from_draft(lead, row["payload"], user=user)
+        with transaction.atomic():
+            saved = save_reservation_from_draft(lead, row["payload"], user=user)
     except DraftError as error:
         row.update(outcome="error", reason=str(error).capitalize())
+        return
+    except DatabaseError:
+        # A value the parse let through but a column can't hold: this row only, never the
+        # batch, or every retry would stop on the same row.
+        logger.exception("Trip import: row %s could not be saved", row["row"])
+        row.update(outcome="error", reason="This trip couldn't be saved. Check its numbers.")
         return
     row.update(outcome="added", trip_id=saved.pk, total=_money(saved.line_total))
 
@@ -793,9 +838,12 @@ def apply_batch(run_pk: int, *, user, budget: float = BUDGET_SECONDS) -> dict:
                     break
                 _add(lead, row, user)
                 added += 1
+                # The first trip saved takes a draft order out of Draft, as by hand: a run
+                # left partway must not hide the trips it added. Once; it reads NEW after.
+                if row["outcome"] == "added" and lead.status == Lead.Status.DRAFT:
+                    leave_draft(lead)
             remaining = sum(1 for row in run.rows if row["outcome"] == "ready")
             if remaining == 0:
-                leave_draft(lead)
                 tally = _tally(run)
                 run.counts = run.counts | {
                     "added": tally["added"],

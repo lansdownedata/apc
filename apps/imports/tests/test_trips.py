@@ -139,6 +139,19 @@ def test_an_address_not_found_is_a_row_error(lead, sedan, lookups):
     assert run.rows[1]["outcome"] == "ready"
 
 
+class _Clock:
+    """`timezone.now` for the module under test, moved by hand."""
+
+    def __init__(self):
+        self.now = timezone.now()
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += timedelta(seconds=seconds)
+
+
 def test_a_busy_service_is_retried_then_given_up(lead, sedan, monkeypatch):
     calls = []
 
@@ -146,16 +159,93 @@ def test_a_busy_service_is_retried_then_given_up(lead, sedan, monkeypatch):
         calls.append(query)
         raise geocoding.GeocodeUnavailable("429")
 
+    clock = _Clock()
+    monkeypatch.setattr(trips.timezone, "now", clock)
     monkeypatch.setattr(trips.geocoding, "geocode_us", busy)
     run = _upload(lead, [_row()])
     progress = trips.resolve_batch(run.pk)
-    assert progress == {"pending": 1, "done": False}
+    assert progress["pending"] == 1
+    assert progress["wait"] > 0
     assert len(calls) == 1  # a busy answer ends the batch
     while trips.resolve_batch(run.pk)["pending"]:
-        pass
+        clock.advance(120)
     run.refresh_from_db()
     assert len(calls) == 2 * trips.MAX_ATTEMPTS  # both ends, each given up on
     assert _reasons(run) == ["Couldn't look up the Pickup address — upload the file again later"]
+
+
+def test_a_busy_answer_waits_before_the_next_try(lead, sedan, lookups, monkeypatch):
+    """Polls arrive back to back; a rate limit must not spend every attempt at once."""
+    busy_left = [trips.MAX_ATTEMPTS]
+    real = trips.geocoding.geocode_us
+
+    def flaky(query, *, timeout=None):
+        if busy_left[0]:
+            busy_left[0] -= 1
+            raise geocoding.GeocodeUnavailable("429")
+        return real(query, timeout=timeout)
+
+    clock = _Clock()
+    monkeypatch.setattr(trips.timezone, "now", clock)
+    monkeypatch.setattr(trips.geocoding, "geocode_us", flaky)
+    run = _upload(lead, [_row()])
+    for _ in range(10):
+        trips.resolve_batch(run.pk)
+    # One try per address (pickup, drop-off); the other polls waited out the backoff.
+    assert busy_left[0] == trips.MAX_ATTEMPTS - 2
+    while trips.resolve_batch(run.pk)["pending"]:
+        clock.advance(120)
+    run.refresh_from_db()
+    assert run.rows[0]["outcome"] == "ready"
+
+
+def test_each_poll_waits_its_spacing_before_its_first_lookup(lead, sedan, lookups, monkeypatch):
+    monkeypatch.setattr(trips, "LOOKUP_SPACING", 1.1)
+    pauses = []
+    monkeypatch.setattr(trips.time, "sleep", pauses.append)
+    run = _upload(lead, [_row()])
+    trips.resolve_batch(run.pk)
+    assert pauses[0] > 1  # the previous poll may have just called LocationIQ
+
+
+def test_a_transfer_asks_for_its_drive_once(lead, sedan, lookups, monkeypatch):
+    asked = []
+
+    def drive(*coords, timeout=None):
+        if None not in coords:
+            asked.append(coords)
+        return None  # busy: the price must not ask again (Heroku's 30 s)
+
+    monkeypatch.setattr(trips.geocoding, "drive_seconds", drive)
+    run = _resolved(lead, [_row()])
+    assert run.rows[0]["outcome"] == "ready"
+    assert len(asked) == 1
+
+
+@pytest.mark.parametrize(
+    "cells,reason",
+    [
+        ({"Trip type": "Hourly", "Hours": "1000"}, "Hours can't be more than 999.99"),
+        ({"Gratuity %": "150"}, "Gratuity % can't be more than 100"),
+        ({"Discount %": "101"}, "Discount % can't be more than 100"),
+        ({"Rate": "100000000"}, "Rate can't be more than 99,999,999.99"),
+        ({"Tolls": "100000000"}, "Tolls can't be more than 99,999,999.99"),
+    ],
+)
+def test_values_too_big_to_save_are_row_errors(lead, sedan, lookups, cells, reason):
+    run = _upload(lead, [_row(**cells)])
+    assert _reasons(run) == [reason]
+
+
+def test_a_percent_typed_as_an_excel_percentage_is_caught(lead, sedan, lookups):
+    """Typing 20% into a number cell stores 0.2; billing 0.2% would be silently wrong."""
+    run = _upload(lead, [_row(**{"Gratuity %": 0.2})])
+    assert _reasons(run) == ["Type Gratuity % as a whole percent, like 20 for 20%"]
+
+
+def test_percent_columns_are_text_in_the_template():
+    names = {c.name: c for c in trips.TRIP_COLUMNS}
+    assert names["Gratuity %"].text and names["Discount %"].text
 
 
 def test_the_budget_ends_a_batch_and_the_next_one_continues(lead, sedan, lookups):

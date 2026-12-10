@@ -117,13 +117,16 @@ def test_every_trip_is_in_the_audit_log_under_the_runs_id(lead, sedan, lookups, 
     assert {e.actor_id for e in entries} == {user.pk}
 
 
-def test_a_draft_order_leaves_draft_once_after_the_last_batch(sedan, lookups, user, monkeypatch):
+def test_a_draft_order_leaves_draft_once_with_its_first_batch(sedan, lookups, user, monkeypatch):
     lead = LeadFactory(status=Lead.Status.DRAFT)
     calls = []
     real = trips.leave_draft
     monkeypatch.setattr(trips, "leave_draft", lambda lead: calls.append(lead.pk) or real(lead))
     run = _resolved(lead, [_row(), _row(), _row()])
-    assert _apply_all(run, user, budget=0) == 3  # each batch adds at least one trip
+    trips.apply_batch(run.pk, user=user, budget=0)
+    lead.refresh_from_db()
+    assert lead.status == Lead.Status.NEW  # its first trip is saved: no longer hidden
+    assert _apply_all(run, user, budget=0) == 2  # each batch adds at least one trip
     assert calls == [lead.pk]
     lead.refresh_from_db()
     assert lead.status == Lead.Status.NEW
@@ -217,3 +220,52 @@ def test_a_row_the_editor_refuses_is_an_error_and_the_rest_still_save(lead, seda
     assert [r["outcome"] for r in run.rows] == ["error", "added"]
     assert run.rows[0]["reason"] == "Choose an airline from the list"
     assert lead.reservations.count() == 1
+
+
+def test_a_row_the_database_refuses_is_an_error_and_the_rest_still_save(
+    lead, sedan, lookups, user, monkeypatch
+):
+    from django.db import DataError
+
+    run = _resolved(lead, [_row(), _row()])
+    real = trips.save_reservation_from_draft
+    seen = []
+
+    def overflow_first(lead, payload, **kw):
+        seen.append(1)
+        if len(seen) == 1:
+            Reservation.objects.create(lead=lead)  # a write the savepoint must undo
+            raise DataError("Numeric value out of range")
+        return real(lead, payload, **kw)
+
+    monkeypatch.setattr(trips, "save_reservation_from_draft", overflow_first)
+    assert trips.apply_batch(run.pk, user=user)["done"]
+    run.refresh_from_db()
+    assert [r["outcome"] for r in run.rows] == ["error", "added"]
+    assert run.rows[0]["reason"] == "This trip couldn't be saved. Check its numbers."
+    assert lead.reservations.count() == 1
+
+
+def test_apply_after_a_busy_drive_lookup_still_makes_no_request(
+    lead, sedan, lookups, user, settings, monkeypatch
+):
+    monkeypatch.setattr(trips.geocoding, "drive_seconds", lambda *a, **k: None)
+    run = _resolved(lead, [_row()])
+    monkeypatch.undo()
+    monkeypatch.setattr(trips, "LOOKUP_SPACING", 0)
+    from django.core.cache import cache
+
+    cache.clear()
+    settings.LOCATIONIQ_API_KEY = "liq-key"
+    with patch.object(geocoding.requests, "get", side_effect=AssertionError("network")):
+        trips.apply_batch(run.pk, user=user)
+    assert lead.reservations.get().dropoff_time == time(15, 30)  # the 1-hour minimum
+
+
+def test_a_remembered_no_answer_expires_soon():
+    from django.core.cache import cache
+
+    with patch.object(cache, "set") as cache_set:
+        geocoding.remember_drive_seconds(38.9, -77.0, 38.95, -77.45, None)
+    assert cache_set.call_args.args[1] == 0
+    assert cache_set.call_args.args[2] <= 300
