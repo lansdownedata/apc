@@ -5,6 +5,7 @@ from apps.billing import reports as billing
 from apps.dispatch import reports as dispatch
 from apps.payments import reports as payments
 
+from . import revenue
 from .registry import Report, register
 
 register(
@@ -80,5 +81,25 @@ register(
         columns=dispatch.MISSING_DRIVER_COLUMNS,
         rows=dispatch.missing_driver_rows,
         card=dispatch.missing_driver_card,
+    )
+)
+
+register(
+    Report(
+        key="sales-to-date",
+        title="Sales to date",
+        group="Sales",
+        question="What have we sold, and who to?",
+        description=(
+            "Booked trips by pickup date, at the price on the order (overtime included; a "
+            "late cancel at the money kept). Customers with the most revenue come first."
+        ),
+        default_preset="ytd",
+        filters=(),
+        columns=revenue.SALES_COLUMNS,
+        rows=revenue.sales_rows,
+        card=revenue.sales_card,
+        problems_toggle=False,
+        status_pill=False,
     )
 )

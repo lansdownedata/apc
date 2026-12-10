@@ -139,7 +139,14 @@ def test_report_the_user_may_not_see_is_403(client, admin, fake):
 
 
 @pytest.mark.parametrize(
-    "key", ["unpaid-balances", "unpaid-deposits", "missing-po", "missing-driver-details"]
+    "key",
+    [
+        "unpaid-balances",
+        "unpaid-deposits",
+        "missing-po",
+        "missing-driver-details",
+        "sales-to-date",
+    ],
 )
 def test_every_registered_report_renders_empty(client, admin, key):
     resp = client.get(_url(key))

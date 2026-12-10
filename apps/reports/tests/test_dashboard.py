@@ -333,6 +333,7 @@ def test_dashboard_config_lists_layout_and_catalog(client, admin):
         "Money": ["unpaid-balances", "unpaid-deposits"],
         "Billing": ["missing-po"],
         "Dispatch": ["missing-driver-details"],
+        "Sales": ["sales-to-date"],
     }
     assert 'id="reports-dashboard"' in resp.content.decode()
 
