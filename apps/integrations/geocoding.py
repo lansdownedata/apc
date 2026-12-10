@@ -50,6 +50,44 @@ def geocode(address: str) -> tuple[Decimal, Decimal]:
     return Decimal(results[0]["lat"]), Decimal(results[0]["lon"])
 
 
+class GeocodeUnavailable(GeocodeError):
+    """LocationIQ did not answer (timeout, rate limit, server error): try again later."""
+
+
+def geocode_us(query: str, *, timeout: float = TIMEOUT) -> tuple[Decimal, Decimal]:
+    """The best US match for a typed address, for the trip import (APC-144).
+
+    `GeocodeError` when there is no match (or no key); `GeocodeUnavailable` when LocationIQ
+    could not be asked just now, so the caller retries instead of calling the address bad.
+    """
+    if not settings.LOCATIONIQ_API_KEY:
+        raise GeocodeError("Address lookup is not set up.")
+    query = (query or "").strip()
+    if not query:
+        raise GeocodeError("Empty address.")
+    params = {
+        "key": settings.LOCATIONIQ_API_KEY,
+        "q": query,
+        "format": "json",
+        "limit": 1,
+        "countrycodes": "us",
+    }
+    try:
+        resp = requests.get(SEARCH_URL, params=params, timeout=timeout)
+    except requests.RequestException as exc:
+        raise GeocodeUnavailable(type(exc).__name__) from exc
+    if resp.status_code == 429 or resp.status_code >= 500:
+        logger.warning("LocationIQ search %s: %s", resp.status_code, (resp.text or "")[:200])
+        raise GeocodeUnavailable(f"LocationIQ {resp.status_code}")
+    if resp.status_code >= 400:
+        raise GeocodeError(f"No US match for {query!r}.")
+    try:
+        results = resp.json()
+        return Decimal(str(results[0]["lat"])), Decimal(str(results[0]["lon"]))
+    except (ValueError, TypeError, KeyError, IndexError, ArithmeticError) as exc:
+        raise GeocodeError(f"No US match for {query!r}.") from exc
+
+
 def geocode_stop(stop: "Stop") -> tuple[Decimal, Decimal]:
     """Geocode a Stop, caching coordinates on the row (one LocationIQ hit per address)."""
     if stop.latitude is not None and stop.longitude is not None:
@@ -224,12 +262,39 @@ DIRECTIONS_URL = "https://us1.locationiq.com/v1/directions/driving"
 # A route between two fixed points barely changes; the cost of a stale answer is a
 # drop-off estimate a few minutes out, so this is cached hard.
 DIRECTIONS_CACHE_SECONDS = 7 * 24 * 60 * 60
+NO_ANSWER_SECONDS = 60
 # ~11 m of precision. Enough that two stops at the same address share a cache entry
 # without ever merging genuinely different addresses.
 _COORD_PRECISION = 4
 
 
-def drive_seconds(from_lat, from_lon, to_lat, to_lon) -> int | None:
+def _drive_key(from_lat, from_lon, to_lat, to_lon) -> tuple[str, str] | None:
+    """(cache key, LocationIQ path) for a route, or None when a coordinate is unusable."""
+    try:
+        coords = [round(float(v), _COORD_PRECISION) for v in (from_lat, from_lon, to_lat, to_lon)]
+    except (TypeError, ValueError):
+        return None
+    a_lat, a_lon, b_lat, b_lon = coords
+    # LocationIQ takes lon,lat — the reverse of every other coordinate in this file.
+    path = f"{a_lon},{a_lat};{b_lon},{b_lat}"
+    return f"liq-dir:{path}", path
+
+
+def remember_drive_seconds(from_lat, from_lon, to_lat, to_lon, seconds: int | None) -> None:
+    """Store a drive time looked up earlier, so `drive_seconds` answers it with no request.
+
+    The trip import looks routes up while it previews and saves the trips later, maybe on
+    another worker with its own cache. None is stored as 0, which reads back as "no answer",
+    for a minute only: long enough for the save that follows, never long enough to blank the
+    editor's drop-off for that route.
+    """
+    found = _drive_key(from_lat, from_lon, to_lat, to_lon)
+    if found is not None:
+        ttl = DIRECTIONS_CACHE_SECONDS if seconds else NO_ANSWER_SECONDS
+        cache.set(found[0], seconds or 0, ttl)
+
+
+def drive_seconds(from_lat, from_lon, to_lat, to_lon, *, timeout: float = TIMEOUT) -> int | None:
     """Driving time between two points in seconds, or None when we cannot say.
 
     None — not an exception and not a guess — for every failure mode: no API key, a stop
@@ -239,14 +304,10 @@ def drive_seconds(from_lat, from_lon, to_lat, to_lon) -> int | None:
     """
     if not settings.LOCATIONIQ_API_KEY:
         return None
-    try:
-        coords = [round(float(v), _COORD_PRECISION) for v in (from_lat, from_lon, to_lat, to_lon)]
-    except (TypeError, ValueError):
+    found = _drive_key(from_lat, from_lon, to_lat, to_lon)
+    if found is None:
         return None
-    a_lat, a_lon, b_lat, b_lon = coords
-    # LocationIQ takes lon,lat — the reverse of every other coordinate in this file.
-    path = f"{a_lon},{a_lat};{b_lon},{b_lat}"
-    key = f"liq-dir:{path}"
+    key, path = found
     hit = cache.get(key)
     if hit is not None:
         return hit or None
@@ -254,7 +315,7 @@ def drive_seconds(from_lat, from_lon, to_lat, to_lon) -> int | None:
         resp = requests.get(
             f"{DIRECTIONS_URL}/{path}",
             params={"key": settings.LOCATIONIQ_API_KEY, "overview": "false"},
-            timeout=TIMEOUT,
+            timeout=timeout,
         )
         if resp.status_code >= 400:
             # Not cached: a 429 is transient and caching it would blank every drop-off

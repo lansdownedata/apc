@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% load humanize time_filters %}
+{% block content %}
+{% comment %}
+Trips imported into one order (APC-144): the preview, then what was added. While addresses are
+being looked up the page polls in batches (tripImport() in static/js/app.js) and reloads when done.
+Exceptions first: Errors, then the trips. Times are the trip's own, with its zone. The action bar
+sticks to the bottom; Add runs in batches too and reloads on the last one.
+{% endcomment %}
+<div class="max-w-[1100px] mx-auto px-4 sm:px-6 pt-6"
+     x-data="tripImport({ pending: {{ pending }}, resolveUrl: '{% url 'import_resolve' run.pk %}', applyUrl: '{% url 'import_apply' run.pk %}', title: '{{ confirm_title|escapejs }}', message: '{{ confirm_message|escapejs }}' })">
+
+  {% if back %}
+  <a href="{{ back }}" class="inline-flex items-center gap-1.5 text-[12.5px] text-muted hover:text-ink focus-visible:text-ink focus-visible:outline-none mb-4 transition-colors"><i class="ti ti-arrow-left text-[15px]"></i> {{ lead.quote_no }}</a>
+  {% endif %}
+
+  {% if run.status == "failed" %}
+  <h1 class="font-display text-[22px] font-semibold text-ink tracking-tight">This file couldn't be imported</h1>
+  <p class="text-[13.5px] text-danger mt-2">{{ run.error }}</p>
+  <p class="text-[13.5px] text-ink mt-1">No trips were added.</p>
+  {% else %}
+  <h1 class="font-display text-[22px] font-semibold text-ink tracking-tight num">
+    {% if errors %}<span class="text-danger">{{ errors|length }} error{{ errors|length|pluralize }}</span><span class="text-muted font-normal"> · </span>{% endif %}
+    {% if run.status == "applied" %}{{ added|length }} trip{{ added|length|pluralize }} added{% else %}{{ ready|length }} trip{{ ready|length|pluralize }} ready{% if added %}<span class="text-muted font-normal"> · </span>{{ added|length }} added{% endif %}{% endif %}
+  </h1>
+  {% endif %}
+
+  <p class="text-[12.5px] text-muted mt-1.5">
+    {{ run.filename }} · {% if run.user %}{{ run.user.get_full_name|default:run.user.email }} · {% endif %}{{ run.created_at|staff_datetime:"M j, Y" }} {{ run.created_at|date:"T" }}{% if run.status == "previewed" and not expired %} · <span class="text-ink font-medium">Nothing has been saved yet.</span>{% endif %}
+  </p>
+  {% if run.preview_counts.examples or run.preview_counts.ignored_columns %}
+  <p class="text-[12.5px] text-muted mt-1">
+    {% if run.preview_counts.examples %}{{ run.preview_counts.examples }} example row{{ run.preview_counts.examples|pluralize }} ignored{% endif %}{% if run.preview_counts.examples and run.preview_counts.ignored_columns %} · {% endif %}{% if run.preview_counts.ignored_columns %}Columns not on the template were ignored: {{ run.preview_counts.ignored_columns|join:", " }}{% endif %}
+  </p>
+  {% endif %}
+
+  {% if pending and run.status == "previewed" %}
+  <div class="mt-6 flex items-center gap-2.5 text-[13px] text-ink" role="status" aria-live="polite">
+    <i class="ti ti-loader-2 animate-spin text-[16px] text-goldd" x-show="!failed"></i>
+    <span x-show="!failed">Checking addresses… <span class="num" x-text="pending">{{ pending }}</span> trip<span x-text="pending === 1 ? '' : 's'">{{ pending|pluralize }}</span> to go. Keep this page open.</span>
+    <span x-show="failed" x-cloak class="text-danger">Lost touch with the server.</span>
+    <button type="button" x-show="failed" x-cloak @click="resolve()"
+            class="text-[12.5px] font-semibold text-goldd rounded hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold">Try again</button>
+  </div>
+  {% endif %}
+
+  {% if errors %}
+  <section class="mt-8" data-section="errors">
+    <h2 class="text-[13px] font-semibold text-ink mb-1">Errors <span class="text-muted font-normal num">{{ errors|length }}</span></h2>
+    <table class="w-full text-[12.5px]">
+      <thead class="sticky top-0 z-10 bg-paper">
+        <tr class="text-left text-muted">
+          <th scope="col" class="font-medium py-2 pr-4 w-14">Row</th>
+          <th scope="col" class="font-medium py-2 pr-4 w-1/4">Trip</th>
+          <th scope="col" class="font-medium py-2">Reason</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in errors %}
+        <tr class="border-t border-line/60 align-top">
+          <td class="py-2.5 pr-4 num text-muted">{{ row.row }}</td>
+          <td class="py-2.5 pr-4 break-words text-ink">{{ row.when|default:"—" }}<span class="block text-[11.5px] text-muted">{{ row.values.Vehicle }}</span></td>
+          <td class="py-2.5 text-ink">{{ row.reason }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+
+  {% for title, lines in sections %}
+  {% if lines %}
+  <section class="mt-8" data-section="trips">
+    <h2 class="text-[13px] font-semibold text-ink mb-1">{{ title }} <span class="text-muted font-normal num">{{ lines|length }}</span></h2>
+    <table class="w-full text-[12.5px]">
+      <thead class="sticky top-0 z-10 bg-paper">
+        <tr class="text-left text-muted">
+          <th scope="col" class="font-medium py-2 pr-4 w-14">Row</th>
+          <th scope="col" class="font-medium py-2 pr-4">When</th>
+          <th scope="col" class="font-medium py-2 pr-4">Route</th>
+          <th scope="col" class="font-medium py-2 pr-4">Vehicle</th>
+          <th scope="col" class="font-medium py-2 text-right">Total</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in lines %}
+        <tr class="border-t border-line/60 align-top">
+          <td class="py-2.5 pr-4 num text-muted">{{ row.row }}</td>
+          <td class="py-2.5 pr-4 text-ink num whitespace-nowrap">{{ row.day|date:"D M j, Y" }}<span class="block text-[11.5px] text-muted">{{ row.clock }}</span></td>
+          <td class="py-2.5 pr-4 text-ink break-words">{{ row.route|first }}<span class="block text-[11.5px] text-muted">→ {{ row.route|last }}</span></td>
+          <td class="py-2.5 pr-4 text-ink">{{ row.vehicle }}<span class="block text-[11.5px] text-muted">{{ row.type }}</span></td>
+          <td class="py-2.5 text-right text-ink num">${{ row.total|floatformat:2|intcomma }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+  {% endfor %}
+
+  {% if run.status == "failed" %}
+  <div class="pb-6"></div>
+  {% else %}
+  <div class="sticky bottom-0 z-20 mt-8 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 bg-paper/95 backdrop-blur border-t border-line flex flex-wrap items-center gap-x-4 gap-y-2">
+    {% if run.status == "applied" %}
+    <p class="text-[12.5px] text-muted">Added {{ run.applied_at|staff_datetime:"M j, Y" }} {{ run.applied_at|date:"T" }}{% if run.applied_by %} by {{ run.applied_by.get_full_name|default:run.applied_by.email }}{% endif %} · order total ${{ run.counts.before|floatformat:2|intcomma }} → ${{ run.counts.after|floatformat:2|intcomma }}</p>
+    {% else %}
+    <button type="button" data-apply @click="confirm()"
+            {% if not ready or pending or closed or expired and run.status == "previewed" %}disabled{% endif %}
+            class="btn-gold text-[12.5px] font-semibold rounded-full px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold focus-visible:ring-offset-2">
+      {% if run.status == "applying" %}Finish adding {{ ready|length }} trip{{ ready|length|pluralize }}{% else %}Add {{ ready|length }} trip{{ ready|length|pluralize }}{% endif %}
+    </button>
+    <p class="text-[12.5px] text-muted">{{ confirm_message }}</p>
+    {% if expired and run.status == "previewed" %}<p class="text-[12.5px] text-ink">This preview has expired. Upload the file again.</p>{% endif %}
+    {% if closed %}<p class="text-[12.5px] text-ink">This order is lost or a GNet request, so trips can't be added.</p>{% endif %}
+    {% endif %}
+    {% if errors %}
+    <a href="{% url 'import_errors' run.pk %}"
+       class="flex items-center gap-1.5 text-[12.5px] font-semibold rounded-full px-3.5 py-2 ring-1 ring-line bg-surface hover:bg-surface2 text-ink focus-gold">
+      <i class="ti ti-download text-[15px]"></i> Download error rows
+    </a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

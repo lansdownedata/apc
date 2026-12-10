@@ -257,3 +257,50 @@ def test_control_characters_excel_refuses_are_dropped():
 
 def test_spec_with_accepted_values_keeps_its_second_sheet():
     assert write([]).sheetnames == [SPEC.sheet, "Accepted values"]
+
+
+TRIP_COLS = (Column("Date", required=True), Column("Notes"), Column("Pickup ZIP", text=True))
+
+
+def test_required_column_is_configurable():
+    with pytest.raises(FileError, match="This file has no Date column"):
+        read_rows(
+            make_xlsx(["Notes"], [["x"]], sheet="Trips"),
+            sheet="Trips",
+            columns=TRIP_COLS,
+            required="Date",
+        )
+    parsed = read_rows(
+        make_xlsx(["Date*", "Notes"], [["2026-12-31", "x"]], sheet="Trips"),
+        sheet="Trips",
+        columns=TRIP_COLS,
+        required="Date",
+    )
+    assert parsed.dataset["Date"] == ["2026-12-31"]
+
+
+def test_custom_example_rule_skips_rows():
+    parsed = read_rows(
+        make_xlsx(["Date", "Notes"], [["2026-12-31", "Example row"], ["2027-01-01", ""]]),
+        sheet="Trips",
+        columns=TRIP_COLS,
+        required="Date",
+        is_example=lambda texts: texts.get("Notes", "").startswith("Example"),
+    )
+    assert parsed.examples == 1
+    assert parsed.dataset["Date"] == ["2027-01-01"]
+
+
+def test_date_cell_error_names_its_column():
+    parsed = read(make_xlsx(["Name", "Phone"], [["Jo", datetime.datetime(2026, 1, 2)]]))
+    assert parsed.row_errors[0]["column"] == "Phone"
+
+
+def test_any_zip_column_is_zero_padded():
+    parsed = read_rows(
+        make_xlsx(["Date", "Pickup ZIP"], [["2026-12-31", 2134]]),
+        sheet="Trips",
+        columns=TRIP_COLS,
+        required="Date",
+    )
+    assert parsed.dataset["Pickup ZIP"] == ["02134"]

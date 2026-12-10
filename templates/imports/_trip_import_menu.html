@@ -1,0 +1,26 @@
+{% comment %}
+"Import trips" in the trips header of the quote workspace and the order page (APC-144): download
+the template, or upload a filled one for this order. Same access as adding a trip by hand; the caller
+leaves it out on lost and GNet orders. Include with lead. Reuses excelMenu() and the upload modal body.
+{% endcomment %}
+<div class="relative ml-2" x-data="excelMenu({ screen: 'trips', noun: 'trips', uploadUrl: '{% url 'import_trips_upload' lead.pk %}' })"
+     @click.outside="close()" @keydown.escape.window="open && close(true)">
+  <button type="button" x-ref="button" @click="toggle()"
+          aria-haspopup="menu" :aria-expanded="open.toString()" aria-controls="excel-menu-trips"
+          class="btn-ghost inline-flex items-center gap-1.5 text-[12px] font-medium text-ink rounded-lg px-3 py-1.5 ring-1 ring-line bg-surface hover:bg-black/5 focus-gold">
+    <i class="ti ti-file-spreadsheet text-[14px]"></i> Import trips
+  </button>
+  <div x-show="open" x-cloak x-transition x-ref="menu" id="excel-menu-trips" role="menu" aria-label="Import trips"
+       @keydown.arrow-down.prevent="move(1)" @keydown.arrow-up.prevent="move(-1)"
+       class="absolute right-0 mt-2 w-56 bg-surface rounded-xl shadow-2xl ring-1 ring-line py-1.5 z-40 text-left">
+    <a role="menuitem" href="{% url 'import_trips_template' %}" @click="close()"
+       class="flex items-center gap-2.5 px-3.5 py-2 text-[12.5px] text-ink hover:bg-surface2 focus-visible:bg-surface2 focus-visible:outline-none">
+      <i class="ti ti-table-down text-[15px] text-muted"></i> Download template
+    </a>
+    <button type="button" role="menuitem" @click="openImport()"
+            class="w-full flex items-center gap-2.5 px-3.5 py-2 text-[12.5px] text-ink hover:bg-surface2 focus-visible:bg-surface2 focus-visible:outline-none">
+      <i class="ti ti-upload text-[15px] text-muted"></i> Import from Excel…
+    </button>
+  </div>
+  {% url 'import_trips_template' as template_url %}{% include "imports/_upload_body.html" with screen="trips" template_url=template_url %}
+</div>

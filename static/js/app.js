@@ -1086,6 +1086,76 @@ async function uploadWorkbook(url) {
   return new Promise(() => {});
 }
 
+/* -------------------------------------------------- trip import (APC-144) */
+/* The trip import's run page. Address lookups and adding trips both run in batches on the
+   server (Heroku's 30 s limit), so the page calls each endpoint until it says done, then
+   reloads to show the result. A lookup that loses the server shows "Try again"; a refused
+   add (already added, expired, order lost) shows the server's sentence. */
+function tripImport(opts) {
+  return {
+    pending: opts.pending,
+    failed: false,
+    init() {
+      if (this.pending) this.resolve();
+    },
+    async post(url) {
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "X-CSRFToken": getCookie("csrftoken") },
+      });
+      const isJson = (resp.headers.get("content-type") || "").includes("application/json");
+      const data = isJson ? await resp.json() : null;
+      if (!resp.ok || !data) {
+        const problem = uploadProblem(resp);
+        throw new Error((data && data.error) || (problem && problem.title) || "Something went wrong. Try again.");
+      }
+      return data;
+    },
+    async resolve() {
+      this.failed = false;
+      try {
+        for (;;) {
+          const data = await this.post(opts.resolveUrl);
+          this.pending = data.pending;
+          if (data.done) {
+            window.location.reload();
+            return;
+          }
+          // LocationIQ was busy: the server says when the next address may be asked again.
+          if (data.wait) await new Promise((r) => setTimeout(r, data.wait * 1000));
+        }
+      } catch (e) {
+        this.failed = true;
+      }
+    },
+    confirm() {
+      Alpine.store("modal").confirm({
+        variant: "gold",
+        title: opts.title,
+        message: opts.message,
+        confirmText: "Add trips",
+        onConfirm: () => this.apply(),
+      });
+    },
+    async apply() {
+      try {
+        for (;;) {
+          const data = await this.post(opts.applyUrl);
+          if (data.done) {
+            window.location.reload();
+            return new Promise(() => {});
+          }
+        }
+      } catch (e) {
+        setTimeout(() => Alpine.store("modal").alert({
+          variant: "danger", title: "Couldn't add the trips", message: e.message,
+        }), 0);
+      }
+    },
+  };
+}
+window.tripImport = tripImport;
+
 /* -------------------------------------------------- cancel & refund (APC-127) */
 /* "Cancel & refund" on the money card, and Cancelled in the dispatch drawer (which ticks
    its own trip, `preselect`): pick the trips to cancel; each shows what comes back to the
