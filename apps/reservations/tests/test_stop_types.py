@@ -243,3 +243,63 @@ def test_a_customer_request_types_its_stops_by_position():
         },
     )
     assert _types(lead.reservations.get()) == ["pickup", "stop", "dropoff"]
+
+
+# --- the read side --------------------------------------------------------------------
+
+
+def test_route_position_is_the_type_without_reading_the_route(django_assert_num_queries):
+    trip = _typed_trip("pickup", "dropoff", "stop", "dropoff")
+    stops = list(Stop.objects.filter(reservation=trip).order_by("sequence"))
+    with django_assert_num_queries(0):
+        assert [s.route_position for s in stops] == ["pickup", "dropoff", "stop", "dropoff"]
+
+
+def _wrong_way(direction):
+    """A not-found row told the flight moves the other way at this airport."""
+    from apps.reservations.factories import FlightFactory
+    from apps.reservations.models import Flight
+
+    return FlightFactory(
+        direction=direction,
+        status=Flight.Status.NOT_FOUND,
+        raw={Flight.OPPOSITE_KEY: {"flight_id": None, "at": ""}},
+    )
+
+
+def test_a_pickup_meeting_its_arrival_is_worded_as_a_pickup():
+    pill = _wrong_way("arrival").pill(position="pickup")
+    assert pill["warning"].endswith("This stop is a pickup, which expects an arriving flight.")
+
+
+def test_a_middle_pickup_set_to_departing_is_worded_by_its_direction():
+    """Staff flipped the side on a middle row: its type no longer says what it expects."""
+    pill = _wrong_way("departure").pill(position="pickup")
+    assert pill["warning"].endswith("This stop is set to Departing.")
+
+
+def test_a_dropoff_set_to_arriving_is_worded_by_its_direction():
+    pill = _wrong_way("arrival").pill(position="dropoff")
+    assert pill["warning"].endswith("This stop is set to Arriving.")
+
+
+def test_the_editor_draft_carries_each_type():
+    from apps.reservations.editor import reservation_draft
+
+    trip = _typed_trip("pickup", "dropoff", "stop", "dropoff")
+    assert [s["type"] for s in reservation_draft(trip)["stops"]] == [
+        "pickup",
+        "dropoff",
+        "stop",
+        "dropoff",
+    ]
+
+
+def test_a_type_change_is_a_trip_sheet_change():
+    """The affiliate and the customer confirm the route; a new drop-off is part of it."""
+    from apps.reservations.services import sheet_signature
+
+    trip = _typed_trip("pickup", "stop", "dropoff")
+    before = sheet_signature(trip)
+    Stop.objects.filter(reservation=trip, sequence=1).update(stop_type="dropoff")
+    assert sheet_signature(trip) != before

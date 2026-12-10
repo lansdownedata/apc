@@ -706,3 +706,8 @@ def test_an_entry_that_fails_to_render_is_logged_with_its_pk_and_keys(monkeypatc
 def test_a_profile_subjects_own_create_reads_created_the_subject(model, sentence):
     line = _one({"name": ["None", "Theo Nakamura"]}, model=model, action=CREATE)
     assert line.sentence == sentence
+
+
+def test_a_stop_type_change_reads_by_its_labels():
+    line = _one({"route.3.stop_type": ["stop", "dropoff"]})
+    assert (line.label, line.old, line.new) == ("Stop 3 type", "Stop", "Drop-off")

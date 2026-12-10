@@ -252,7 +252,7 @@ def trip_sheet_text(reservation: Reservation) -> str:
 
 def sheet_signature(reservation: Reservation) -> tuple:
     """What the customer and the affiliate confirm about a trip (MSG-05): its pickup, its
-    route (stop addresses in order, the middle stops' times, each stop's flight), its
+    route (stop types and addresses in order, the middle stops' times, each stop's flight), its
     vehicle and its head count. A change to any of it re-sends the trip's messages and asks
     both to confirm again (`messaging.events.reschedule_trip`). Price, extras, notes and the
     named passengers are not part of it. The two end stops' times are left out: they mirror
@@ -260,6 +260,7 @@ def sheet_signature(reservation: Reservation) -> tuple:
     trip saved without them, which is no change. One query."""
     stops = list(
         reservation.stops.order_by("sequence").values_list(
+            "stop_type",
             "address",
             "scheduled_time",
             "airport_id",
@@ -269,8 +270,8 @@ def sheet_signature(reservation: Reservation) -> tuple:
         )
     )
     route = tuple(
-        (address, at if 0 < i < len(stops) - 1 else None, *flight)
-        for i, (address, at, *flight) in enumerate(stops)
+        (kind, address, at if 0 < i < len(stops) - 1 else None, *flight)
+        for i, (kind, address, at, *flight) in enumerate(stops)
     )
     return (
         reservation.pickup_date,
