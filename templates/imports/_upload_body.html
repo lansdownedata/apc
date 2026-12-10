@@ -1,0 +1,24 @@
+{% comment %}
+The upload modal's body for an Excel menu (APC-141, APC-144). excelMenu() (static/js/app.js) copies
+this <template> into $store.modal. Include with screen and template_url.
+{% endcomment %}
+<template id="import-modal-body-{{ screen }}">
+    <div class="mt-3 grid gap-3 text-left" x-data="{ name: '', dragging: false }">
+      <label class="group relative flex items-center gap-3 rounded-2xl border border-dashed border-line bg-surface2/40 px-4 py-3 cursor-pointer transition-colors hover:border-gold/60 hover:bg-surface2/70 focus-within:border-gold focus-within:ring-4 focus-within:ring-gold/25"
+             :class="dragging && 'border-gold ring-4 ring-gold/25 bg-surface2/70'"
+             @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false"
+             @drop.prevent="dragging = false; $refs.file.files = $event.dataTransfer.files; name = $refs.file.files[0]?.name || ''">
+        <input type="file" id="import-file" name="file" accept=".xlsx" class="sr-only" x-ref="file"
+               @change="name = $event.target.files[0]?.name || ''">
+        <span class="shrink-0 grid place-items-center w-9 h-9 rounded-full bg-goldl text-goldd ring-1 ring-gold/25">
+          <i class="ti text-[18px]" :class="name ? 'ti-file-check' : 'ti-upload'"></i>
+        </span>
+        <span class="min-w-0 flex-1">
+          <span x-show="!name" class="block text-[13px] text-ink">Drop a .xlsx file, or <span class="text-goldd font-medium group-hover:underline">browse</span></span>
+          <span x-show="name" x-cloak class="block text-[13px] font-medium text-ink truncate" x-text="name"></span>
+          <span class="block text-[11.5px] text-muted">Nothing is saved until you apply the preview.</span>
+        </span>
+      </label>
+      <a href="{{ template_url }}" class="justify-self-start text-[12.5px] font-medium text-goldd hover:underline focus-visible:underline focus-visible:outline-none">Download the template</a>
+    </div>
+</template>

@@ -345,6 +345,7 @@
               class="ml-auto btn-gold flex items-center gap-1.5 text-[12px] font-semibold rounded-lg px-3 py-1.5">
         <i class="ti ti-plus text-[14px]"></i> Add reservation
       </button>
+      {% if lead.status != 'lost' %}{% include "imports/_trip_import_menu.html" with lead=lead %}{% endif %}
       {% endif %}
     </div>
     <div class="divide-y divide-line/70">

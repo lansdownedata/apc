@@ -54,6 +54,7 @@
               class="btn-ghost inline-flex items-center gap-1.5 text-[12px] font-medium text-ink rounded-lg px-3 py-1.5 ring-1 ring-line bg-surface hover:bg-black/5">
         <i class="ti ti-plus text-[14px]"></i> Add reservation
       </button>
+      {% if not lead.farm_in %}{% include "imports/_trip_import_menu.html" with lead=lead %}{% endif %}
     </div>
     <div class="divide-y divide-line/70">
       {% for line in reservation_lines %}
