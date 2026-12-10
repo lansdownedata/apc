@@ -168,7 +168,8 @@ class Reservation(TimeStampedModel):
     pickup_timezone = models.CharField(max_length=64, blank=True)
     passengers = models.PositiveIntegerField(default=1)
 
-    # pricing: rate × billed_hours (override hours, else the rate-card minimum) + gratuity
+    # pricing: rate × (billed_hours + travel/garage hours) + gratuity; billed_hours is the
+    # override, else the rate-card minimum
     rate = MoneyField()  # per-hour
     # override; 0 = none → min_hours bills
     hours = models.DecimalField(max_digits=5, decimal_places=2, default=0)
@@ -342,8 +343,36 @@ class Reservation(TimeStampedModel):
         return Decimal(self.hours or 0) <= 0 < Decimal(self.min_hours or 0)
 
     @property
+    def positioning_hours(self) -> Decimal:
+        """Travel plus garage time (APC-142): charged hours that are not service time."""
+        return Decimal(self.travel_hours or 0) + Decimal(self.garage_hours or 0)
+
+    def _at_rate(self, hours) -> Decimal:
+        return (Decimal(self.rate or 0) * Decimal(hours or 0)).quantize(self._CENTS)
+
+    @property
+    def service_amount(self) -> Decimal:
+        """Rate x billed hours: the customer's "Base fare"."""
+        return self._at_rate(self.billed_hours)
+
+    @property
+    def travel_amount(self) -> Decimal:
+        return self._at_rate(self.travel_hours)
+
+    @property
+    def garage_amount(self) -> Decimal:
+        return self._at_rate(self.garage_hours)
+
+    @property
+    def positioning_amount(self) -> Decimal:
+        return self.travel_amount + self.garage_amount
+
+    @property
     def subtotal(self) -> Decimal:
-        return (Decimal(self.rate or 0) * self.billed_hours).quantize(self._CENTS)
+        """Base fare plus travel and garage time. The sum of three cent-rounded parts, so
+        the price lines always add up to it. A percent discount, a percent gratuity and the
+        factor vendor pay all read this, so all of them include travel and garage time."""
+        return self.service_amount + self.positioning_amount
 
     @property
     def discount(self) -> Decimal:
@@ -366,10 +395,14 @@ class Reservation(TimeStampedModel):
     def discounted_rate(self) -> Decimal:
         """The hourly rate the customer actually pays: `discounted_base` spread over the
         billed hours. Overtime bills at this rate, so a discount carries into it (client
-        decision 2026-10-18); a flat discount is spread evenly over the hours."""
-        hours = self.billed_hours
-        if hours <= 0:
+        decision 2026-10-18); a flat discount is spread evenly over the hours.
+
+        Divided over the billed AND travel/garage hours, since `discounted_base` carries
+        both: the result is the discounted hourly rate, never inflated by positioning
+        (APC-142)."""
+        if self.billed_hours <= 0:
             return Decimal("0.00")
+        hours = self.billed_hours + self.positioning_hours
         return (self.discounted_base / hours).quantize(self._CENTS)
 
     @property
@@ -428,7 +461,8 @@ class Reservation(TimeStampedModel):
         """True when the price is more than a base fare — the client's rule for whether the
         customer copy itemises or shows a single total."""
         return (
-            self.discount > 0
+            self.positioning_amount > 0
+            or self.discount > 0
             or self.gratuity > 0
             or Decimal(self.overtime_hours or 0) > 0
             or Decimal(self.extras_total or 0) != 0
@@ -442,6 +476,12 @@ class Reservation(TimeStampedModel):
         unit = "hr" if hours == 1 else "hrs"
         return f"{what} ({_trim_pct(hours)} {unit})"
 
+    @staticmethod
+    def _hours_label(what: str, hours) -> str:
+        """ "Travel time (0.5 hrs)", "Garage time (1 hr)" - the `overtime_label` unit rule."""
+        hours = Decimal(hours or 0)
+        return f"{what} ({_trim_pct(hours)} {'hr' if hours == 1 else 'hrs'})"
+
     def price_lines(self) -> list["PriceLine"]:
         """The customer-facing composition, in reading order.
 
@@ -454,7 +494,15 @@ class Reservation(TimeStampedModel):
         """
         if not self.has_extras:
             return []
-        lines = [PriceLine("Base fare", self.subtotal)]
+        lines = [PriceLine("Base fare", self.service_amount)]
+        if self.travel_amount > 0:
+            lines.append(
+                PriceLine(self._hours_label("Travel time", self.travel_hours), self.travel_amount)
+            )
+        if self.garage_amount > 0:
+            lines.append(
+                PriceLine(self._hours_label("Garage time", self.garage_hours), self.garage_amount)
+            )
         if self.discount > 0:
             lines.append(PriceLine("Discount", -self.discount))
         if Decimal(self.overtime_hours or 0) > 0:
@@ -502,7 +550,7 @@ class Reservation(TimeStampedModel):
     def vendor_pay(self) -> Decimal:
         """What this trip pays its vendor: the flat rate, else their share of the price.
 
-        The share is of `subtotal` — rate × billed hours — which is the "price" the factor
+        The share is of `subtotal` — rate × (billed + travel/garage hours) — the "price" the factor
         has always related cost to (`target_price` solves the rate from it). So a discount
         comes out of our side, not the vendor's, and gratuity is a pass-through that pays
         nobody a share.
