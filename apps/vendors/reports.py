@@ -70,9 +70,11 @@ def _row(t: _Tally) -> Row:
             "margin": money(margin, cents=True),
             "margin_pct": percent(share(margin, t.charged)) if t.charged else "",
             "email": vendor.email,
+            # Not a column: the plain name for the card.
+            "name": vendor.name,
         },
         sort={
-            "affiliate": vendor.name,
+            "affiliate": vendor.name.casefold(),
             "trips": t.trips,
             "charged": t.charged,
             "paid": t.paid,
@@ -114,7 +116,7 @@ def affiliate_rows(rng: DateRange, now: datetime) -> list[Row]:
         else:
             tally.owed += _bill(payable)
     rows = [_row(t) for t in tallies.values()]
-    rows.sort(key=lambda r: (-r.sort["charged"], r.sort["affiliate"].casefold()))
+    rows.sort(key=lambda r: (-r.sort["charged"], r.sort["affiliate"]))
     return rows
 
 
@@ -132,13 +134,13 @@ def affiliate_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
         stat_value=money(totals["paid"]),
         stat_text=f"paid out, {money(owed)} still owed" if owed else "paid out, nothing owed",
         tone="warn" if owed else "ok",
-        next=f"{most_owed.sort['affiliate']} · {most_owed.status}" if most_owed else "",
+        next=f"{most_owed.cells['name']} · {most_owed.status}" if most_owed else "",
         visual={
             "kind": "ranked",
             "empty": "No affiliate trips in these dates.",
             "items": [
                 {
-                    "label": r.sort["affiliate"],
+                    "label": r.cells["name"],
                     "value": r.sort["charged"],
                     "note": f"paid {money(r.sort['paid'])}",
                     "url": r.url,

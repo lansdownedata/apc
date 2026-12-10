@@ -42,7 +42,7 @@ def farmed(vendor, *, rate="500.00", payout="300.00", day=date(2026, 5, 1), **pa
 
 
 def _by_name(rows):
-    return {r.sort["affiliate"]: r for r in rows}
+    return {r.cells["name"]: r for r in rows}
 
 
 def test_registered_with_an_owed_only_filter():
@@ -109,10 +109,10 @@ def test_rows_sort_by_charged_and_owed_only_filters():
     farmed(small, rate="200.00", expected_amount=Decimal("100"), status=P.PAID)
     farmed(big, rate="900.00")
     rows = reports.affiliate_rows(YTD, NOW)
-    assert [r.sort["affiliate"] for r in rows] == ["Big Fleet", "Small Fleet"]
+    assert [r.cells["name"] for r in rows] == ["Big Fleet", "Small Fleet"]
     report = registry.get("affiliate-revenue")
     owed = ReportQuery.from_params(report, {"show": "problem"}, TODAY).apply(rows)
-    assert [r.sort["affiliate"] for r in owed] == ["Big Fleet"]
+    assert [r.cells["name"] for r in owed] == ["Big Fleet"]
 
 
 def test_card_charged_against_paid():
@@ -196,3 +196,18 @@ def test_a_plain_cancellation_owes_the_affiliate_nothing():
         "$0.00",
         "$0.00",
     )
+
+
+def test_affiliate_names_sort_without_regard_to_case():
+    farmed(VendorFactory(name="zeta Cars"), rate="100.00")
+    farmed(VendorFactory(name="Alpha Limo"), rate="100.00")
+    farmed(VendorFactory(name="beta Coaches"), rate="100.00")
+    rows = reports.affiliate_rows(YTD, NOW)
+    assert [r.cells["name"] for r in rows] == ["Alpha Limo", "beta Coaches", "zeta Cars"]
+    report = registry.get("affiliate-revenue")
+    by_name = ReportQuery.from_params(report, {"sort": "affiliate", "desc": "1"}, TODAY)
+    assert [r.cells["name"] for r in by_name.apply(rows)] == [
+        "zeta Cars",
+        "beta Coaches",
+        "Alpha Limo",
+    ]

@@ -15,7 +15,7 @@ and the top rows. Both bodies render so a resize in edit mode previews right awa
     {% if c.report.dates == "range" %}
     {% include "reports/_range_picker.html" with picker=c.picker label=c.range.label %}
     {% elif c.report.dates == "year" %}
-    <span class="text-[12.5px] font-medium text-muted num">{{ c.range.label }}</span>
+    <span data-part="year" class="text-[12.5px] font-medium text-muted num">{{ c.range.end.year }}</span>
     {% endif %}
   </div>
 

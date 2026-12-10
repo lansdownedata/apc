@@ -324,3 +324,16 @@ def test_year_page_has_no_date_control(client, admin):
     assert resp.status_code == 200
     assert 'data-picker="range"' not in body and "Previous year" not in body
     assert "$250.00" in body
+
+
+def test_percent_uses_the_true_minus_sign_like_change_text():
+    assert revenue.percent(Decimal("-12.5")) == "−12.5%"
+    assert revenue.percent(Decimal("40.0")) == "40%"
+
+
+def test_month_card_is_labelled_with_its_year(client, admin):
+    body = client.get(reverse("reports_dashboard")).content.decode()
+    year = timezone.localdate().year
+    label = 'class="text-[12.5px] font-medium text-muted num">'
+    assert f'<span data-part="year" {label}{year}</span>' in body
+    assert "Year to date</span>" not in body

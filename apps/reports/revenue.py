@@ -25,9 +25,10 @@ def plural(n: int, unit: str) -> str:
 
 
 def percent(value: Decimal) -> str:
-    """ "31.2%", "60%": one decimal, a trailing .0 dropped."""
-    text = f"{value.quantize(Decimal('0.1'), rounding=ROUND_HALF_UP):f}"
-    return f"{text.removesuffix('.0')}%"
+    """ "31.2%", "60%", "−12.5%": one decimal, a trailing .0 dropped."""
+    text = f"{abs(value).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP):f}"
+    sign = "−" if value < 0 else ""  # the true minus sign, as `change_text` and `money`
+    return f"{sign}{text.removesuffix('.0')}%"
 
 
 def share(part: Decimal, whole: Decimal) -> Decimal:
