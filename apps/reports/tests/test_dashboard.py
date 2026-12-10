@@ -37,7 +37,14 @@ DEFAULT = [
     ("missing-po", "L"),
     ("missing-driver-details", "L"),
     ("unpaid-deposits", "L"),
+    # Revenue (APC-145, migration 0003): after the first four.
+    ("sales-to-date", "L"),
+    ("sales-by-month", "L"),
+    ("sales-by-year", "L"),
+    ("affiliate-revenue", "L"),
 ]
+# The cards whose large body lists rows (the revenue cards draw a chart instead).
+ROW_CARDS = ["unpaid-balances", "missing-po", "missing-driver-details", "unpaid-deposits"]
 # 2:14 PM EST on Dec 2.
 NOW = datetime(2026, 12, 2, 19, 14, tzinfo=UTC)
 FAKE = "test-card"
@@ -152,12 +159,11 @@ def test_cards_follow_the_saved_order_with_spans():
 
 def test_spans_per_size():
     user = UserFactory(role=User.Role.OWNER_ADMIN)
-    for card, size in zip(
-        DashboardCard.objects.order_by("position"), ["S", "M", "L", "XL"], strict=True
-    ):
+    sizes = ["S", "M", "L", "XL"] * 2
+    for card, size in zip(DashboardCard.objects.order_by("position"), sizes, strict=True):
         card.size = size
         card.save(update_fields=["size"])
-    assert [c["span"] for c in dashboard.cards_for(user, NOW)] == [3, 4, 6, 12]
+    assert [c["span"] for c in dashboard.cards_for(user, NOW)] == [3, 4, 6, 12] * 2
 
 
 def test_card_range_is_preset_then_custom_then_report_default():
@@ -179,12 +185,13 @@ def test_card_range_is_preset_then_custom_then_report_default():
     )
     assert by_key["missing-driver-details"].preset == "n7"  # the report's default
     assert by_key["unpaid-deposits"].preset == "n30"
+    assert by_key["sales-to-date"].preset == "ytd"
 
 
 def test_unknown_saved_key_is_skipped(client, admin):
     DashboardCard.objects.create(report_key="retired-report", position=9, size="L")
     keys = [c["report"].key for c in dashboard.cards_for(admin, NOW)]
-    assert "retired-report" not in keys and len(keys) == 4
+    assert "retired-report" not in keys and len(keys) == len(DEFAULT)
     assert client.get(reverse("reports_dashboard")).status_code == 200
 
 
@@ -390,7 +397,7 @@ def test_query_count_is_constant(client, admin):
             resp = client.get(reverse("reports_dashboard"))
         assert resp.status_code == 200
         assert {c["report"].key: len(c["card"].rows) for c in resp.context["cards"]} == {
-            key: 3 for key, _ in DEFAULT
+            key: 3 if key in ROW_CARDS else 0 for key, _ in DEFAULT
         }
         return len(ctx.captured_queries)
 
@@ -739,3 +746,24 @@ def test_card_shows_its_trend(client, admin, fake):
     registry._REPORTS[FAKE] = replace(report, card=lambda r, rng, now: monkeypatched)
     body = client.get(reverse("reports_dashboard")).content.decode()
     assert "−8%" in body and "vs same days last year" in body
+
+
+def test_revenue_cards_follow_an_edited_layout():
+    """0003 appends after whatever is there, keeping an admin's own order and sizes."""
+    import importlib
+
+    from django.apps import apps as django_apps
+
+    migration = importlib.import_module("apps.reports.migrations.0003_revenue_cards")
+    DashboardCard.objects.filter(report_key__in=migration.REVENUE).delete()
+    DashboardCard.objects.filter(report_key="missing-po").update(position=7, size="S")
+    migration.seed(django_apps, None)
+    assert _layout()[-5:] == [
+        ("missing-po", "S"),
+        ("sales-to-date", "L"),
+        ("sales-by-month", "L"),
+        ("sales-by-year", "L"),
+        ("affiliate-revenue", "L"),
+    ]
+    migration.seed(django_apps, None)
+    assert DashboardCard.objects.count() == len(DEFAULT)
