@@ -345,3 +345,20 @@ def test_admin_accepts_typed_ends_in_any_row_order():
     res = ReservationFactory(stops=[])
     formset = _admin_stops(res, [(2, "dropoff", "C"), (0, "pickup", "A"), (1, "dropoff", "B")])
     assert formset.is_valid(), formset.non_form_errors()
+
+
+def test_reverse_moves_a_middle_airport_stop_off_its_old_types_default_side():
+    """Follow-up: a middle drop-off at an airport catching a departure (its type's side)
+    becomes a pickup meeting an arrival; a side staff set against the type stays."""
+    from apps.addresses.factories import AirportFactory
+    from apps.reservations.routing import reverse_route
+
+    iad = AirportFactory(iata="IAD", timezone="America/New_York")
+    trip = _typed_trip("pickup", "dropoff", "pickup", "dropoff")
+    trip.stops.filter(sequence=1).update(airport=iad, flight_direction="departure")
+    trip.stops.filter(sequence=2).update(airport=iad, flight_direction="departure")
+    reverse_route(trip)
+    rows = list(
+        trip.stops.order_by("sequence").values_list("address", "stop_type", "flight_direction")
+    )
+    assert rows[1:3] == [("S2", "dropoff", "departure"), ("S1", "pickup", "arrival")]
