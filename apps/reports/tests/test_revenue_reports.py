@@ -269,6 +269,13 @@ def test_year_rows_run_to_a_future_year_already_booked():
     assert [r.cells["year"] for r in revenue.year_rows(ALL, NOW)] == ["2027", "2026"]
 
 
+def test_a_stray_far_future_year_adds_one_row_not_a_run_of_zeros():
+    """A mistyped 2099 pickup shows as its own year, never 2027 to 2098 at $0."""
+    booked_trip(date(2025, 3, 1))
+    booked_trip(date(2099, 3, 1))
+    assert [r.cells["year"] for r in revenue.year_rows(ALL, NOW)] == ["2099", "2026", "2025"]
+
+
 def test_year_rows_empty():
     assert revenue.year_rows(ALL, NOW) == []
     card = revenue.year_card([], ALL, NOW)

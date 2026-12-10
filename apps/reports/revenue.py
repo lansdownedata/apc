@@ -271,9 +271,9 @@ LAST_DAY = date(9999, 12, 31)
 
 
 def year_rows(rng: DateRange, now: datetime) -> list[Row]:
-    """Every year from the first sale to this year (or a later year already booked), newest
-    first, each against the whole year before; this year always shows. A year with no
-    sales is a $0 row."""
+    """Every year from the first sale to this year, plus any later year already booked,
+    newest first, each against the whole year before; this year always shows. A year up to
+    this one with no sales is a $0 row."""
     lines = sale_lines(ALL_TIME_START, LAST_DAY)
     if not lines:
         return []
@@ -281,9 +281,12 @@ def year_rows(rng: DateRange, now: datetime) -> list[Row]:
     for line in lines:
         by_year[line.day.year].append(line)
     this_year = timezone.localdate(now).year
-    first, last = min(min(by_year), this_year), max(max(by_year), this_year)
+    first = min(min(by_year), this_year)
+    # Every year from the first sale to this one; a later year only when it has sales, so
+    # a mistyped far-future pickup is one row, not a run of empty years.
+    later = sorted((y for y in by_year if y > this_year), reverse=True)
     rows = []
-    for year in range(last, first - 1, -1):
+    for year in [*later, *range(this_year, first - 1, -1)]:
         mine = by_year.get(year, [])
         sales, prior = total(mine), total(by_year.get(year - 1, []))
         text = change_text(sales, prior)
