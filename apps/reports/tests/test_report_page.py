@@ -148,6 +148,7 @@ def test_report_the_user_may_not_see_is_403(client, admin, fake):
         "sales-to-date",
         "sales-by-month",
         "sales-by-year",
+        "affiliate-revenue",
     ],
 )
 def test_every_registered_report_renders_empty(client, admin, key):

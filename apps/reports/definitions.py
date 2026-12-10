@@ -4,6 +4,7 @@ wires them into the registry (spec 2026-12-02 §5)."""
 from apps.billing import reports as billing
 from apps.dispatch import reports as dispatch
 from apps.payments import reports as payments
+from apps.vendors import reports as vendors
 
 from . import revenue
 from .registry import Report, register
@@ -141,6 +142,27 @@ register(
         rows=revenue.year_rows,
         card=revenue.year_card,
         dates="none",
+        problems_toggle=False,
+        status_pill=False,
+    )
+)
+
+register(
+    Report(
+        key="affiliate-revenue",
+        title="Affiliate revenue vs paid out",
+        group="Sales",
+        question="What did each affiliate's trips bring in, and what did we pay them?",
+        description=(
+            "Sold trips covered by a farm-out affiliate: what the customers were charged "
+            "against what the affiliate was paid and is still owed. Margin is in each row's "
+            "details and the export."
+        ),
+        default_preset="ytd",
+        filters=(("problem", "Owed only"),),
+        columns=vendors.AFFILIATE_COLUMNS,
+        rows=vendors.affiliate_rows,
+        card=vendors.affiliate_card,
         problems_toggle=False,
         status_pill=False,
     )
