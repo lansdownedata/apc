@@ -8,6 +8,7 @@ the portal can't drift back to native controls or to a different version.
 """
 
 import re
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -1706,3 +1707,156 @@ def test_the_landing_warning_offers_match_landing_time():
     src = EDITOR.read_text()
     assert "pickupBeforeLanding()" in src and '@click="matchLanding()"' in src
     assert "Match landing time" in src
+
+
+# --- travel and garage time (APC-142) --------------------------------------------------
+
+_POSITIONED = [
+    {"id": 3, "rate": 100, "hourlyMin": 4, "transferMin": 1, "travelHours": 0.5, "garageHours": 1}
+]
+
+
+def test_the_rate_card_fills_travel_and_garage_time():
+    out = _run(f"""
+      const ed = make({{ vehicles: {_POSITIONED!r} }});
+      ed.newReservation();
+      out.fresh = [ed.draft.travelHours, ed.draft.garageHours];
+      ed.draft.travelHours = 2;
+      ed.setDraftType("hourly");
+      out.hourly = [ed.draft.travelHours, ed.draft.garageHours, ed.draft.minHours];
+      ed.draft.vehicle = ""; ed.applyVehicleRateCard();
+      out.none = [ed.draft.travelHours, ed.draft.garageHours];
+    """)
+    assert out["fresh"] == [0.5, 1]
+    assert out["hourly"] == [0.5, 1, 4], "the type switch reapplies the whole rate card"
+    assert out["none"] == [0, 0]
+
+
+_PRICE_CASES = [
+    dict(
+        rate=100,
+        hours=0,
+        minHours=4,
+        travelHours=0.5,
+        garageHours=0.5,
+        discountPct=10,
+        discountFlat=0,
+        gratuityPct=20,
+        gratuityFlat=0,
+        overtimeHours=2,
+        costRatioPct=65,
+    ),
+    dict(
+        rate=100,
+        hours=0,
+        minHours=4,
+        travelHours=0,
+        garageHours=0,
+        discountPct=10,
+        discountFlat=0,
+        gratuityPct=20,
+        gratuityFlat=0,
+        overtimeHours=2,
+        costRatioPct=65,
+    ),
+    dict(
+        rate=185,
+        hours=3,
+        minHours=2,
+        travelHours=1,
+        garageHours=0.25,
+        discountPct=0,
+        discountFlat=40,
+        gratuityPct=0,
+        gratuityFlat=30,
+        overtimeHours=1,
+        costRatioPct=70,
+    ),
+    dict(
+        rate=99.99,
+        hours=0,
+        minHours=3,
+        travelHours=0.25,
+        garageHours=0,
+        discountPct=0,
+        discountFlat=0,
+        gratuityPct=18,
+        gratuityFlat=0,
+        overtimeHours=0,
+        costRatioPct=65,
+    ),
+]
+
+
+def test_the_js_price_chain_matches_python_with_travel_and_garage():
+    """The editor quotes what the model charges, travel and garage time included."""
+    import json
+
+    from apps.reservations.models import Reservation
+
+    out = _run(f"""
+      const ed = make({{}});
+      out.cases = {json.dumps(_PRICE_CASES)}.map((c) => {{
+        const r = Object.assign({{ extras: [], vendorPayMode: "factor", affiliateCost: 0 }}, c);
+        return [ed.resSubtotal(r), ed.resDiscount(r), ed.resDiscountedRate(r),
+                ed.resOvertime(r), ed.resGratuity(r), ed.resTotal(r), ed.vendorPay(r),
+                ed.resTravel(r), ed.resGarage(r)];
+      }});
+    """)
+    for case, js in zip(_PRICE_CASES, out["cases"], strict=True):
+        trip = Reservation(
+            rate=Decimal(str(case["rate"])),
+            hours=Decimal(str(case["hours"])),
+            min_hours=Decimal(str(case["minHours"])),
+            travel_hours=Decimal(str(case["travelHours"])),
+            garage_hours=Decimal(str(case["garageHours"])),
+            discount_pct=Decimal(str(case["discountPct"])),
+            discount_flat=Decimal(str(case["discountFlat"])),
+            gratuity_pct=Decimal(str(case["gratuityPct"])),
+            gratuity_flat=Decimal(str(case["gratuityFlat"])),
+            overtime_hours=Decimal(str(case["overtimeHours"])),
+            cost_ratio_pct=Decimal(str(case["costRatioPct"])),
+        )
+        python = [
+            trip.subtotal,
+            trip.discount,
+            trip.discounted_rate,
+            trip.overtime_amount,
+            trip.gratuity,
+            trip.line_total,
+            trip.vendor_pay,
+            trip.travel_amount,
+            trip.garage_amount,
+        ]
+        assert [round(x, 2) for x in js] == [float(x) for x in python], case
+
+
+def test_apply_to_rate_spreads_the_cost_price_over_travel_and_garage():
+    out = _run("""
+      const ed = make({});
+      ed.draft = { rate: 0, hours: "", minHours: 4, travelHours: 0.5, garageHours: 0.5,
+                   affiliateCost: 650, costRatioPct: 65, vendorPayMode: "flat" };
+      out.preview = ed.costPreview(ed.draft);
+      ed.applyCostPrice();
+      out.rate = ed.draft.rate;
+    """)
+    assert out["rate"] == 200
+    assert out["preview"] == 1000
+
+
+def test_the_price_step_has_travel_and_garage_boxes_and_lines():
+    src = EDITOR.read_text()
+    step = src[src.index('data-step="4"') :]
+    assert 'x-model.number="draft.travelHours"' in step
+    assert 'x-model.number="draft.garageHours"' in step
+    breakdown = step[: step.index(">Subtotal<")]
+    assert "'Travel time ' + " in breakdown and "'Garage time ' + " in breakdown
+    assert "resTravel(draft) > 0" in breakdown and "resGarage(draft) > 0" in breakdown
+
+
+def test_a_travel_time_error_opens_the_price_step():
+    out = _run("""
+      const ed = make({});
+      out.step = ed.stepForError("travel and garage time must be between 0 and 24 hours");
+    """)
+    assert out["step"] == 4

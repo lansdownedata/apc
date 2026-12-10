@@ -3162,6 +3162,7 @@ function reservationEditor(opts = {}) {
         vehicle: v ? v.id : "",
         pax: 1, quantity: 1, passengerList: [],
         rate: v ? v.rate : 0, hours: "", minHours: v ? v.transferMin : 0,
+        travelHours: v ? v.travelHours : 0, garageHours: v ? v.garageHours : 0,
         gratuityPct: 0, gratuityFlat: 0,
         discountPct: 0, discountFlat: 0, discountMode: "flat",
         overtimeHours: 0, extras: [],
@@ -3408,6 +3409,7 @@ function reservationEditor(opts = {}) {
         ["unknown airport", 3], ["choose arriving or departing", 3],
         ["drop-off must be after pickup", 2], ["invalid date", 2], ["invalid time", 2],
         ["invalid passenger count", 2], ["invalid trip type", 1], ["name the custom extra", 4],
+        ["travel and garage time", 4],
       ];
       const hit = owners.find(([text]) => message.startsWith(text));
       return hit ? hit[1] : null;
@@ -3527,6 +3529,9 @@ function reservationEditor(opts = {}) {
       // No (active) vehicle → no rate card → no minimum. Min hours is read-only, so a
       // stale number here would be billed with no way to correct it.
       this.draft.minHours = v ? (this.draft.tripType === "hourly" ? v.hourlyMin : v.transferMin) : 0;
+      // Travel and garage time come with the rate card and stay editable (APC-142).
+      this.draft.travelHours = v ? v.travelHours : 0;
+      this.draft.garageHours = v ? v.garageHours : 0;
       if (v) this.draft.rate = v.rate;
       this.onHoursChanged();   // the minimum is what's billed until overridden → end time moves
       this.clearFilledError();
@@ -3890,7 +3895,13 @@ function reservationEditor(opts = {}) {
      * if they drift from the Python, the agent is quoted one number and the customer is
      * charged another. Change both or neither. */
     cents(n) { return Math.round((Number(n) || 0) * 100) / 100; },
-    resSubtotal(r) { return (Number(r.rate) || 0) * this.billedHours(r); },
+    /* Travel and garage time (APC-142): charged at the rate, never billed hours. Each part
+     * is cent-rounded and the subtotal is their sum, as in Python. */
+    positioningHours(r) { return (Number(r.travelHours) || 0) + (Number(r.garageHours) || 0); },
+    resServiceAmount(r) { return this.cents((Number(r.rate) || 0) * this.billedHours(r)); },
+    resTravel(r) { return this.cents((Number(r.rate) || 0) * (Number(r.travelHours) || 0)); },
+    resGarage(r) { return this.cents((Number(r.rate) || 0) * (Number(r.garageHours) || 0)); },
+    resSubtotal(r) { return this.cents(this.resServiceAmount(r) + this.resTravel(r) + this.resGarage(r)); },
     resDiscount(r) {
       const flat = Number(r.discountFlat) || 0;               // flat wins over percent
       if (flat > 0) return flat;
@@ -3901,8 +3912,9 @@ function reservationEditor(opts = {}) {
     /* The hourly rate the customer actually pays, rounded to the cent BEFORE it is
      * multiplied — Python quantizes `discounted_rate` first, so 1100/6 × 2 is 366.66. */
     resDiscountedRate(r) {
-      const hours = this.billedHours(r);
-      return hours > 0 ? this.cents(this.resDiscountedBase(r) / hours) : 0;
+      const billed = this.billedHours(r);
+      const hours = billed + this.positioningHours(r);  // the base carries travel + garage
+      return billed > 0 ? this.cents(this.resDiscountedBase(r) / hours) : 0;
     },
     resOvertime(r) { return this.cents((Number(r.overtimeHours) || 0) * this.resDiscountedRate(r)); },
     /* Two cent-rounded parts, like Python: the base's share plus the overtime's share. */
@@ -3954,10 +3966,10 @@ function reservationEditor(opts = {}) {
     },
     /* The price actually reachable: solve the rate, round it, multiply back. */
     costPreview(r) {
-      const hours = this.billedHours(r);
       const target = this.costTarget(r);
       if (target <= 0) return 0;
-      if (hours <= 0) return target;                  // shown, but Apply stays disabled
+      if (this.billedHours(r) <= 0) return target;    // shown, but Apply stays disabled
+      const hours = this.billedHours(r) + this.positioningHours(r);  // all charged at the rate
       return this.roundToDime(target / hours) * hours;
     },
     /* What this trip pays its vendor, and what we keep — mirrors Reservation.vendor_pay /
@@ -3983,10 +3995,10 @@ function reservationEditor(opts = {}) {
       if (mode !== "flat") this.draft.affiliateCost = 0;
     },
     applyCostPrice() {
-      const hours = this.billedHours(this.draft);
+      const billed = this.billedHours(this.draft);
       const target = this.costTarget(this.draft);
-      if (target <= 0 || hours <= 0) return;
-      this.draft.rate = this.roundToDime(target / hours);
+      if (target <= 0 || billed <= 0) return;
+      this.draft.rate = this.roundToDime(target / (billed + this.positioningHours(this.draft)));
     },
     /* The $/% toggle writes one field and zeroes the other, so the two existing columns
      * carry the mode with no third field on the model. */
