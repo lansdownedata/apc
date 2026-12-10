@@ -426,3 +426,21 @@ def test_a_thank_you_not_yet_sent_does_not_count():
         status=TouchPoint.Status.SCHEDULED,
     )
     assert load_facts([lead])[lead.pk].thank_you_sent is False
+
+
+def test_travel_and_garage_time_never_move_the_scheduled_end():
+    """APC-142: an hourly trip with no drop-off ends pickup + billed hours, positioning aside."""
+    from datetime import date, datetime, time
+
+    from apps.tasks.post_trip import scheduled_end
+
+    trip = ReservationFactory(
+        trip_type=Reservation.TripType.HOURLY,
+        hours=4,
+        travel_hours=Decimal("1"),
+        garage_hours=Decimal("2"),
+        pickup_date=date(2026, 7, 4),
+        pickup_time=time(10, 0),
+        pickup_timezone="America/New_York",
+    )
+    assert scheduled_end(trip) == datetime(2026, 7, 4, 14, 0, tzinfo=NY)

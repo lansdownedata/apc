@@ -25,6 +25,13 @@
         {% include "components/form_field.html" with field=form.hourly_min_hours %}
         {% include "components/form_field.html" with field=form.transfer_min_hours %}
       </div>
+      <div>
+        <div class="grid grid-cols-2 gap-3">
+          {% include "components/form_field.html" with field=form.travel_hours %}
+          {% include "components/form_field.html" with field=form.garage_hours %}
+        </div>
+        <p class="text-[11.5px] text-muted mt-1">Charged at the hourly rate. Does not change trip times.</p>
+      </div>
       {% include "components/form_field.html" with field=form.overtime_class %}
       {% include "components/form_field.html" with field=form.cleaning_fee %}
 

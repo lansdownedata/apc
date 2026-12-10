@@ -28,6 +28,9 @@ def _money(value) -> Decimal:
         amount = Decimal(str(value if value not in (None, "") else 0))
     except (InvalidOperation, TypeError) as exc:
         raise DraftError(f"invalid number: {value!r}") from exc
+    # JSON allows a bare NaN, and comparing a NaN raises: refuse it before the sign check.
+    if not amount.is_finite():
+        raise DraftError(f"invalid number: {value!r}")
     if amount < 0:
         raise DraftError("amounts cannot be negative")
     return amount
@@ -40,6 +43,17 @@ def _whole_hours(value) -> Decimal:
     if hours != hours.to_integral_value():
         raise DraftError("overtime is billed in whole hours")
     return hours
+
+
+POSITIONING_RANGE = "travel and garage time must be between 0 and 24 hours"
+
+
+def _positioning_hours(value) -> Decimal:
+    """Travel or garage time (APC-142): 0 to 24 hours, the Settings range."""
+    hours = _money(value)
+    if hours > 24:
+        raise DraftError(POSITIONING_RANGE)
+    return hours.quantize(Decimal("0.01"))
 
 
 def _extras(raw) -> list[dict]:
@@ -279,6 +293,9 @@ def parse_draft(payload: dict, *, grandfathered_airline_ids: frozenset[int] = fr
         "rate": _money(payload.get("rate")),
         "hours": _money(payload.get("hours")),
         "min_hours": _money(payload.get("minHours")),
+        # Priced at the rate, never part of the billed hours the drop-off is derived from.
+        "travel_hours": _positioning_hours(payload.get("travelHours")),
+        "garage_hours": _positioning_hours(payload.get("garageHours")),
         "gratuity_pct": _money(payload.get("gratuityPct")),
         "gratuity_flat": _money(payload.get("gratuityFlat")),
         "discount_pct": _money(payload.get("discountPct")),

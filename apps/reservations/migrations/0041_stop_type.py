@@ -19,7 +19,7 @@ def backfill(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-    dependencies = [("reservations", "0039_extra_custom_label")]
+    dependencies = [("reservations", "0040_travel_garage_hours")]
 
     operations = [
         migrations.AddField(

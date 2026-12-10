@@ -193,3 +193,14 @@ def test_booking_notes_name_each_middle_stops_type():
     notes = la_sync.build_booking_payload(res, 1)["notes"]
     assert "Drop-off: B st" in notes
     assert "Stop: C st" in notes
+
+
+def test_travel_and_garage_time_never_reach_the_la_duration():
+    """APC-142: positioning is charged, not service time."""
+    res = _geocoded_reservation(
+        trip_type=Reservation.TripType.HOURLY,
+        hours=Decimal("3"),
+        travel_hours=Decimal("1"),
+        garage_hours=Decimal("1"),
+    )
+    assert la_sync.build_rate_lookup_payload(res)["scheduled_duration_in_minutes"] == 180

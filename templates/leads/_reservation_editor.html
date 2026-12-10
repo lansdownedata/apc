@@ -526,6 +526,19 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
                   class="field text-[13px] num read-only:bg-surface2 read-only:text-muted">
               </div>
             </div>
+            {# Travel and garage time (APC-142): from the vehicle, charged at the rate, never a trip time. #}
+            <div class="mt-3 grid grid-cols-2 gap-3">
+              <div>
+                <div class="text-[12px] text-muted mb-1">Travel time (h)</div>
+                <input x-model.number="draft.travelHours" type="number" min="0" max="24" step="0.25"
+                  title="Charged at the hourly rate. Does not change trip times." class="field text-[13px] num">
+              </div>
+              <div>
+                <div class="text-[12px] text-muted mb-1">Garage time (h)</div>
+                <input x-model.number="draft.garageHours" type="number" min="0" max="24" step="0.25"
+                  title="Charged at the hourly rate. Does not change trip times." class="field text-[13px] num">
+              </div>
+            </div>
             <div x-show="minApplied(draft)"
                  class="mt-2 flex items-center gap-1.5 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
               <i class="ti ti-info-circle text-[14px]"></i> Minimum applies — billing <span class="font-semibold" x-text="billedHours(draft)"></span> hrs
@@ -673,9 +686,19 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
               </div>
             </div>
 
-            <div class="mt-3 pt-3 border-t border-line flex items-center justify-between">
-              <span class="text-[12px] text-muted">Subtotal</span>
-              <span class="text-[13px] font-medium text-ink num" x-text="money(resSubtotal(draft))"></span>
+            <div class="mt-3 pt-3 border-t border-line">
+              <div x-show="resTravel(draft) > 0" x-cloak class="mb-1 flex items-center justify-between">
+                <span class="text-[12px] text-muted num" x-text="'Travel time ' + Number(draft.travelHours) + ' h'"></span>
+                <span class="text-[13px] font-medium text-ink num" x-text="money2(resTravel(draft))"></span>
+              </div>
+              <div x-show="resGarage(draft) > 0" x-cloak class="mb-1 flex items-center justify-between">
+                <span class="text-[12px] text-muted num" x-text="'Garage time ' + Number(draft.garageHours) + ' h'"></span>
+                <span class="text-[13px] font-medium text-ink num" x-text="money2(resGarage(draft))"></span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="text-[12px] text-muted">Subtotal</span>
+                <span class="text-[13px] font-medium text-ink num" x-text="money(resSubtotal(draft))"></span>
+              </div>
             </div>
             <div x-show="resDiscount(draft) > 0" class="mt-1 flex items-center justify-between">
               <span class="text-[12px] text-muted">Discount</span>

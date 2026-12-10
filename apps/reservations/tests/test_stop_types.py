@@ -36,7 +36,7 @@ def test_factory_trips_get_types_by_position():
     assert _types(ReservationFactory(stops=["A", "B", "C"])) == ["pickup", "stop", "dropoff"]
 
 
-BEFORE = [("reservations", "0039_extra_custom_label")]
+BEFORE = [("reservations", "0040_travel_garage_hours")]
 
 
 @pytest.mark.django_db(transaction=True, serialized_rollback=True)

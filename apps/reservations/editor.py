@@ -30,6 +30,8 @@ def reservation_draft(r, *, quantity: int = 1) -> dict:
         "rate": float(r.rate),
         "hours": float(r.hours),
         "minHours": float(r.min_hours),
+        "travelHours": float(r.travel_hours),
+        "garageHours": float(r.garage_hours),
         "gratuityPct": float(r.gratuity_pct),
         "gratuityFlat": float(r.gratuity_flat),
         "discountPct": float(r.discount_pct),
@@ -102,7 +104,14 @@ def editor_context(request, lead: Lead | None, reservations, *, trip_defaults=No
 
     vehicles = list(
         VehicleType.objects.filter(active=True).values(
-            "id", "name", "rate", "hourly_min_hours", "transfer_min_hours", "cleaning_fee"
+            "id",
+            "name",
+            "rate",
+            "hourly_min_hours",
+            "transfer_min_hours",
+            "travel_hours",
+            "garage_hours",
+            "cleaning_fee",
         )
     )
     sizes = {m.pk: line.size for line in groups.as_lines(reservations) for m in line.members}
@@ -123,6 +132,9 @@ def editor_context(request, lead: Lead | None, reservations, *, trip_defaults=No
                 "rate": float(v["rate"]),
                 "hourlyMin": float(v["hourly_min_hours"]),
                 "transferMin": float(v["transfer_min_hours"]),
+                # Copied onto a trip with the rate and minimum (APC-142).
+                "travelHours": float(v["travel_hours"]),
+                "garageHours": float(v["garage_hours"]),
                 # "+ Cleaning fee" pre-fills the trip's vehicle type fee (APC-95).
                 "cleaningFee": float(v["cleaning_fee"]),
             }

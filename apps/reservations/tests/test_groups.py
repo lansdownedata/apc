@@ -255,6 +255,9 @@ def test_propagated_fields_are_pinned():
         "rate",
         "hours",
         "min_hours",
+        # A set of identical coaches positions identically (APC-142).
+        "travel_hours",
+        "garage_hours",
         "gratuity_pct",
         "gratuity_flat",
         "discount_pct",
