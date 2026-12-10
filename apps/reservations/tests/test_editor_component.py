@@ -274,3 +274,47 @@ def test_ticking_international_reruns_the_open_stop_search_worldwide():
     ]
     assert out["open"]["open"] is True
     assert out["open"]["list"] == [{"display_name": "Heathrow (world)"}]
+
+
+# --- the route step (APC-143, option D) ----------------------------------------------
+
+
+def _route_step() -> str:
+    start = EDITOR.index('data-step="3"')
+    return EDITOR[start : EDITOR.index('data-step="4"')]
+
+
+def test_the_route_step_is_one_folding_row_per_stop():
+    step = _route_step()
+    assert "data-stop-row" in step
+    assert 'x-show="openStop === i"' in step, "fields stay in the DOM: Tom Select, flatpickr"
+    assert '@focusout="stopFocusOut(i, $event)"' in step
+    assert "toggleStop(i)" in step
+    assert "Address missing" in step and "stopMissing(i)" in step
+    assert "stopLabel(" not in step
+
+
+def test_a_middle_rows_label_is_its_type_menu_and_the_ends_are_locked():
+    step = _route_step()
+    assert 'aria-haspopup="menu"' in step and "toggleTypeMenu(i)" in step
+    assert "ti-lock" in step
+    menu = step[step.index("data-stop-type-menu") :]
+    assert step.rindex('<template x-teleport="body">') < step.index("data-stop-type-menu")
+    assert 'role="menuitemradio"' in menu and "setStopType(typeMenu, t)" in menu
+    assert "closeTypeMenu(true)" in menu
+    assert "<select" not in step.replace('include "components/searchable_select.html"', "")
+
+
+def test_the_open_row_footer_moves_adds_and_removes():
+    step = _route_step()
+    for hook in ("moveStop(i, -1)", "moveStop(i, 1)", "insertStopAt(", "removeStop(i)"):
+        assert hook in step
+    assert "'Add stop before' : 'Add stop after'" in step
+    assert ':data-stop-flight="i"' in step
+
+
+def test_the_type_menu_sits_above_the_editor():
+    css = (ROOT / "static" / "css" / "app.css").read_text()
+    assert ".stop-menu" in css
+    rule = css[css.index("body > .stop-menu") :]
+    assert "position: fixed" in rule[: rule.index("}")]

@@ -484,3 +484,14 @@ def test_reverse_with_propagate_logs_once_on_source_and_each_sibling():
             "route.1.address": ["Pickup", "Drop-off"],
             "route.2.address": ["Drop-off", "Pickup"],
         }
+
+
+def test_a_type_change_is_logged_on_its_stop():
+    res = TransferReservationFactory(stops=["A", "B", "C"])
+    seen = {e.pk for e in _child_entries(res)}
+
+    with track_children(res):
+        Stop.objects.filter(reservation=res, sequence=1).update(stop_type="dropoff")
+
+    (entry,) = [e for e in _child_entries(res) if e.pk not in seen]
+    assert entry.changes == {"route.2.stop_type": ["stop", "dropoff"]}

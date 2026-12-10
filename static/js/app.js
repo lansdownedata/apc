@@ -3088,6 +3088,14 @@ function reservationEditor(opts = {}) {
   // The server's transfer stop rule, word for word (apps/reservations/drafts.py).
   const TRANSFER_STOP_LIMIT = "Transfers allow one extra stop. Switch the trip to Hourly to add more.";
   const HOURLY_TO_TRANSFER_STOPS = "Remove extra stops first: a transfer allows one.";
+  /* Stop types (APC-143), mirroring Stop.StopType and drafts.STOP_ENDS_MESSAGE. The first
+   * stop is always the Pickup and the last the Drop-off; a row between is any of the three. */
+  const STOP_ENDS_MESSAGE = "A trip starts with a pickup and ends with a drop-off.";
+  const STOP_TYPE_LABELS = { pickup: "Pickup", dropoff: "Drop-off", stop: "Stop" };
+  /* A stop's flight side when nobody chose one (models.STOP_DIRECTION_DEFAULT). */
+  const STOP_DIRECTION_DEFAULT = { pickup: "arrival", dropoff: "departure", stop: "" };
+  const positionType = (i, n) => (i === 0 ? "pickup" : i === n - 1 ? "dropoff" : "stop");
+  const newStop = (type) => ({ type, address: "", note: "", name: "", time: "", lat: "", lng: "", airport: "", airportCode: "", hasScheduledService: false, airline: "", flight: "", direction: "", verify: null, verifying: false });
   return {
     leadId: opts.leadId ?? null,
     saveUrl: opts.saveUrl,
@@ -3152,6 +3160,11 @@ function reservationEditor(opts = {}) {
     /* A new trip as it opened, so dismissing can tell an untouched one from one with work in it. */
     pristineDraft: "",
     _stopResults: {},
+    /* The route step (option D): one row open at a time (-1 = all folded), and the middle
+     * row whose type menu is showing (null = none). Never part of the posted draft. */
+    openStop: -1,
+    typeMenu: null,
+    stopTypes: ["pickup", "dropoff", "stop"],
 
     blankReservation() {
       const v = this.vehicles.length ? this.vehicles[0] : null;
@@ -3168,10 +3181,7 @@ function reservationEditor(opts = {}) {
         overtimeHours: 0, extras: [],
         affiliateCost: 0, costRatioPct: this.defaultCostRatio, vendorPayMode: "factor",
         international: false,
-        stops: [
-          { address: "", note: "", name: "", time: "", lat: "", lng: "", airport: "", airportCode: "", hasScheduledService: false, airline: "", flight: "", direction: "", verify: null, verifying: false },
-          { address: "", note: "", name: "", time: "", lat: "", lng: "", airport: "", airportCode: "", hasScheduledService: false, airline: "", flight: "", direction: "", verify: null, verifying: false },
-        ],
+        stops: [newStop("pickup"), newStop("dropoff")],
       };
     },
     money(n) { return "$" + Math.round(n || 0).toLocaleString(); },
@@ -3214,6 +3224,7 @@ function reservationEditor(opts = {}) {
       this.draftIsNew = true;
       this.openedType = "";
       this.stopsAtOpen = 0;
+      this.resetRoute();
       this.resetSteps(1);
       this.editorOpen = true;
       this.syncVehicleSelect();
@@ -3248,6 +3259,11 @@ function reservationEditor(opts = {}) {
       if (!(Number(this.draft.hours) > 0)) this.draft.hours = "";  // a stored 0 is "no override" — show an empty box, not "0"
       // A stop already linked to a cached flight opens with its pill shown. `pill` comes
       // from the server draft; `verify` is client-only and keyed so any edit reverts it.
+      // A draft from before stop types (an open tab, a fetched one) takes them by place.
+      const count = this.draft.stops.length;
+      this.draft.stops.forEach((s, i) => {
+        if (!STOP_TYPE_LABELS[s.type]) s.type = positionType(i, count);
+      });
       this.draft.stops.forEach((s, i) => {
         s.verify = s.pill ? { key: this.flightKey(i), pill: s.pill } : null;
         s.verifying = false;
@@ -3271,6 +3287,7 @@ function reservationEditor(opts = {}) {
         !!this.draft.dropoffTime && this.draft.dropoffTime !== this.derivedDropoffTime();
       this.openedType = this.draft.tripType;
       this.stopsAtOpen = this.draft.stops.length;
+      this.resetRoute();
       this.resetSteps(Number(step) >= 1 && Number(step) <= this.steps.length ? Number(step) : 2);
       this.editorOpen = true;
       // Older rows can predate the derived drop-off — fill it so the hourly
@@ -3390,6 +3407,9 @@ function reservationEditor(opts = {}) {
     },
     markMissing(field) {
       this.invalidField = field;
+      // A route end's address lives in its row: open it so the box can take focus.
+      if (field === "pickup") this.openStop = 0;
+      if (field === "dropoff") this.openStop = this.draft.stops.length - 1;
       if (!this.$nextTick) return;
       this.$nextTick(() => {
         const el = this.$root && this.$root.querySelector(`[data-field="${field}"]`);
@@ -3405,6 +3425,7 @@ function reservationEditor(opts = {}) {
       const owners = [
         [TRANSFER_STOP_LIMIT, 3], [HOURLY_TO_TRANSFER_STOPS, 3],
         ["a reservation needs at least a pickup and a drop-off", 3],
+        [STOP_ENDS_MESSAGE, 3], ["unknown stop type", 3],
         ["flight number", 3], ["tail number", 3], ["choose an airline", 3],
         ["unknown airport", 3], ["choose arriving or departing", 3],
         ["drop-off must be after pickup", 2], ["invalid date", 2], ["invalid time", 2],
@@ -3504,7 +3525,8 @@ function reservationEditor(opts = {}) {
     /* The draft as text, less the flight check's client-only state. */
     draftSnapshot() {
       return JSON.stringify(this.draft, (key, value) =>
-        key === "verify" || key === "verifying" || key === "autoName" ? undefined : value);
+        key === "verify" || key === "verifying" || key === "autoName" || key === "visited"
+          ? undefined : value);
     },
     /* Escape, the backdrop and the header X. A new trip with anything entered asks first: one
      * stray click used to throw the whole walk-through away. A saved trip and an untouched new
@@ -3614,7 +3636,9 @@ function reservationEditor(opts = {}) {
       this.draft.tripType = t;
       this.applyVehicleRateCard();
     },
-    addStop() {
+    /* Add a stop at any gap: `at` is the index the new row takes, between the Pickup and
+     * the Drop-off. A transfer allows one extra stop; past that, offer Hourly first. */
+    insertStopAt(at) {
       if (this.draft.tripType === "transfer" && this.extraStops() >= 1) {
         Alpine.store("modal").confirm({
           title: "Switch to Hourly?",
@@ -3623,22 +3647,156 @@ function reservationEditor(opts = {}) {
           confirmText: "Switch to Hourly",
           onConfirm: () => {
             this.setDraftType("hourly");
-            this.insertStop();
+            this._insertStop(at);
           },
         });
         return;
       }
-      this.insertStop();
+      this._insertStop(at);
     },
-    insertStop() { this.draft.stops.splice(this.draft.stops.length - 1, 0, { address: "", note: "", name: "", time: "", lat: "", lng: "", airport: "", airportCode: "", hasScheduledService: false, airline: "", flight: "", direction: "", verify: null, verifying: false }); },
-    removeStop(i) { if (this.draft.stops.length > 2) this.draft.stops.splice(i, 1); },
-    stopLabel(i, len) { return i === 0 ? "Pickup" : i === len - 1 ? "Drop-off" : "Stop " + i; },
+    /* The route's own "Add stop": a Stop just before the final Drop-off. */
+    addStop() { this.insertStopAt(this.draft.stops.length - 1); },
+    _insertStop(at) {
+      const i = Math.min(Math.max(1, at), this.draft.stops.length - 1);
+      if (this.openStop !== -1) this.draft.stops[this.openStop].visited = true;
+      this.draft.stops.splice(i, 0, newStop("stop"));
+      this._stopResults = {};
+      this.typeMenu = null;
+      this.openStop = i;
+      this.focusStopField(i, "data-stop-input");
+    },
+    removeStop(i) {
+      if (this.isEndStop(i)) return;
+      this.draft.stops.splice(i, 1);
+      this._stopResults = {};
+      this.typeMenu = null;
+      this.openStop = -1;
+    },
+    /* Reorder among the middle rows only: the Pickup stays first and the Drop-off last. */
+    moveStop(i, delta) {
+      const j = i + delta, last = this.draft.stops.length - 1;
+      if (i < 1 || i >= last || j < 1 || j >= last) return;
+      const [row] = this.draft.stops.splice(i, 1);
+      this.draft.stops.splice(j, 0, row);
+      this._stopResults = {};
+      if (this.openStop === i) this.openStop = j;
+    },
+    isEndStop(i) { return i === 0 || i === this.draft.stops.length - 1; },
+    stopTypeLabel(t) { return STOP_TYPE_LABELS[t] || ""; },
+    /* A middle row's type, from its label's menu. An airport row takes the new type's
+     * flight side, as the server would for a row with none (staff can still flip it). */
+    setStopType(i, t) {
+      this.typeMenu = null;
+      if (this.isEndStop(i) || !STOP_TYPE_LABELS[t]) return;
+      const s = this.draft.stops[i];
+      s.type = t;
+      if (s.airport && STOP_DIRECTION_DEFAULT[t]) s.direction = STOP_DIRECTION_DEFAULT[t];
+      this.focusStopField(i, "data-stop-type-btn");
+    },
+    toggleTypeMenu(i) {
+      if (this.isEndStop(i)) return;
+      this.typeMenu = this.typeMenu === i ? null : i;
+      if (this.typeMenu !== null && this.$nextTick) {
+        this.$nextTick(() => {
+          const menu = document.querySelector && document.querySelector("[data-stop-type-menu]");
+          if (!menu) return;
+          const item = menu.querySelector('[aria-checked="true"]') || menu.querySelector("button");
+          if (item) item.focus();
+        });
+      }
+    },
+    /* Escape or a click elsewhere: the menu goes, the row stays as it was. */
+    closeTypeMenu(refocus = false) {
+      const i = this.typeMenu;
+      this.typeMenu = null;
+      if (refocus && i !== null) this.focusStopField(i, "data-stop-type-btn");
+    },
+    /* The menu opens on <body> (the step body scrolls and would cut it off), under its
+     * label, or above it when there is no room below. */
+    placeTypeMenu(el) {
+      if (this.typeMenu === null) return;
+      const btn = this.$root && this.$root.querySelector(`[data-stop-type-btn="${this.typeMenu}"]`);
+      if (!btn) return;
+      const r = btn.getBoundingClientRect();
+      const GAP = 4, HEIGHT = el.offsetHeight || 132;
+      const up = window.innerHeight - r.bottom - GAP < HEIGHT && r.top > HEIGHT;
+      Object.assign(el.style, {
+        left: Math.max(8, r.left) + "px",
+        top: up ? "" : r.bottom + GAP + "px",
+        bottom: up ? window.innerHeight - r.top + GAP + "px" : "",
+      });
+    },
+    /* Arrow keys walk the menu's three items. */
+    moveTypeFocus(event, delta) {
+      const items = Array.from(event.currentTarget.querySelectorAll("button"));
+      const at = items.indexOf(document.activeElement);
+      const next = items[(at + delta + items.length) % items.length];
+      if (next) next.focus();
+    },
+    toggleStop(i) {
+      this.typeMenu = null;
+      if (this.openStop === i) return this.foldStop(i, false);
+      if (this.openStop !== -1) this.draft.stops[this.openStop].visited = true;
+      this.openStop = i;
+    },
+    /* Close the open row. With `advance` (the default), open the next row still missing an
+     * address, looking below first and then from the top, and put the cursor in it. */
+    foldStop(i, advance = true) {
+      if (this.openStop !== i) return;
+      const stops = this.draft.stops;
+      stops[i].visited = true;
+      this.closeStopRow(i);
+      this.openStop = -1;
+      if (!advance) return;
+      for (let k = 1; k < stops.length; k++) {
+        const j = (i + k) % stops.length;
+        if (!String(stops[j].address || "").trim()) {
+          this.openStop = j;
+          this.focusStopField(j, "data-stop-input");
+          return;
+        }
+      }
+    },
+    /* Focus left the open row for somewhere else on the page: the row is done. Its own
+     * pop-ups (the suggestions, a time picker, the airline list, the type menu) sit on
+     * <body> and do not count as leaving; neither does focus going nowhere (a click on
+     * plain text, a row being removed). */
+    stopFocusOut(i, event) {
+      if (this.openStop !== i) return;
+      const to = event.relatedTarget;
+      if (!to || (event.currentTarget && event.currentTarget.contains(to))) return;
+      if (to.closest && to.closest("[data-stop-list], [data-stop-type-menu], .flatpickr-calendar, .ts-dropdown")) return;
+      this.foldStop(i, false);
+    },
+    /* A folded row whose address was left empty. */
+    stopMissing(i) {
+      const s = this.draft.stops[i];
+      return this.openStop !== i && !!s.visited && !String(s.address || "").trim();
+    },
+    /* The row a trip opens on: the first missing an address, else none. */
+    resetRoute() {
+      this.typeMenu = null;
+      this.openStop = this.draft.stops.findIndex((s) => !String(s.address || "").trim());
+    },
+    focusStopField(i, attr) {
+      if (!this.$nextTick) return;
+      this.$nextTick(() => {
+        const el = this.$root && this.$root.querySelector(`[${attr}="${i}"]`);
+        if (el) el.focus();
+      });
+    },
     /* The first and last stop happen at the trip's own times — shown against the row
        instead of asking for them twice. The server mirrors them onto the stops. */
     stopTime(i, len) {
       if (i === 0) return staffClock(this.draft.time);
       if (i === len - 1) return staffClock(this.draft.dropoffTime);
       return "";
+    },
+    /* The time a folded row shows: the trip's own at the ends, a middle stop's own. */
+    stopClock(i) {
+      const n = this.draft.stops.length, s = this.draft.stops[i];
+      if (i === 0 || i === n - 1) return this.stopTime(i, n);
+      return s.time ? staffClock(s.time) : "";
     },
     /** Hourly drop-off is derived from hours — read out rather than edited. */
     dropoffLabel() {
@@ -3706,6 +3864,14 @@ function reservationEditor(opts = {}) {
       // isn't enough; Andrews/Manassas-style fields have one with no flights to look up.
       s.hasScheduledService = r.is_airport ? !!r.has_scheduled_service : false;
       this._stopResults[i] = { open: false, list: [], active: -1 };
+      // An airport still needs its flight: stay open on the flight number. A street is
+      // done: fold, and move on to the next row missing an address.
+      if (r.is_airport) {
+        if (!this.isEndStop(i) && !s.direction) s.direction = STOP_DIRECTION_DEFAULT[s.type] || "";
+        this.focusStopField(i, "data-stop-flight");
+      } else {
+        this.foldStop(i);
+      }
     },
     closeStopRow(i) { this._stopResults[i] = { open: false, list: [], active: -1 }; },
     /* The suggestion list opens on <body> (x-teleport), so the step body's overflow can't cut
@@ -3739,12 +3905,14 @@ function reservationEditor(opts = {}) {
     },
 
     /* ---- flight verification (spec 2026-08-29 §7.3) ---- */
-    /* The ends are fixed by position — a pickup meets an arrival, a drop-off catches a
-       departure; a middle stop is whatever the user toggled. Mirrors drafts.parse_draft. */
+    /* The ends are fixed — the Pickup meets an arrival, the Drop-off catches a departure; a
+       middle stop is whatever the user toggled, else its type's side. Mirrors
+       drafts.parse_draft. */
     stopDirection(i) {
       if (i === 0) return "arrival";
       if (i === this.draft.stops.length - 1) return "departure";
-      return this.draft.stops[i].direction || "";
+      const s = this.draft.stops[i];
+      return s.direction || STOP_DIRECTION_DEFAULT[s.type] || "";
     },
     /* The time a stop's flight is looked up near: its own for a middle stop, else the
        pickup time. Part of the key, so changing it clears the pill and its warning. */
@@ -3757,11 +3925,8 @@ function reservationEditor(opts = {}) {
       return [s.airport, s.airline, s.flight, this.stopDirection(i), this.draft.date,
               this.verifyTime(i)].join("|");
     },
-    /* Words the warning under a flight that doesn't fit the stop (Flight.pill). */
-    stopPosition(i) {
-      if (i === 0) return "pickup";
-      return i === this.draft.stops.length - 1 ? "dropoff" : "";
-    },
+    /* Words the warning under a flight that doesn't fit the stop (Flight.pill): its type. */
+    stopPosition(i) { return this.draft.stops[i].type; },
     /* A verified arriving flight on the pickup that lands after the pickup time (owner
      * feedback 2026-12-05). Both are in the airport's clock: the pickup is local to the
      * pickup address, and the pill's `date_local`/`time_local` are local to the airport.
@@ -4053,7 +4218,7 @@ function reservationEditor(opts = {}) {
     postReservation() {
       const d = JSON.parse(JSON.stringify(this.draft));
       d.stops.forEach((s) => {  // client-only
-        delete s.verify; delete s.verifying; delete s.pill; delete s.autoName;
+        delete s.verify; delete s.verifying; delete s.pill; delete s.autoName; delete s.visited;
       });
       // A "+ Tolls" row left blank is not an extra; the server refuses a zero amount.
       d.extras = (d.extras || []).filter((x) => Number(x.amount) > 0);

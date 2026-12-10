@@ -120,7 +120,7 @@ def build_booking_payload(reservation: Reservation, search_result_id: int | None
     note_lines = [
         f"APC quote #{reservation.lead_id} · {reservation.get_trip_type_display()}",
         f"Service: {reservation.service_type.name}" if reservation.service_type else "",
-        *(f"Stop: {s.address}" for s in mid_stops),
+        *(f"{s.get_stop_type_display()}: {s.address}" for s in mid_stops),
         f"Quoted line total: ${reservation.line_total}",
     ]
     payload = {

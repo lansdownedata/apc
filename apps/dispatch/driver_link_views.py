@@ -121,13 +121,12 @@ def _stop_dicts(trip: Reservation, stops: list, user_agent: str) -> list[dict]:
     """Each stop as the page draws it. `navigate_url` rides on every stop so the page can
     swap the next-stop card from pickup to drop-off without a reload."""
     zone = trip.pickup_tz_label
-    last = len(stops)
     rows = []
     for n, stop in enumerate(stops, start=1):
         clock = stop.scheduled_time or (trip.pickup_time if n == 1 else None)
         row = {
             "n": n,
-            "kind": "Pickup" if n == 1 else "Drop-off" if n == last else "Stop",
+            "kind": stop.get_stop_type_display(),
             "time_label": f"{clock:%-I:%M %p} {zone}" if clock else "",
             "name": stop.name,
             "address": stop.address,

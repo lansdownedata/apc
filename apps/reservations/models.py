@@ -804,8 +804,20 @@ class Passenger(TimeStampedModel):
 
 
 class Stop(TimeStampedModel):
+    class StopType(models.TextChoices):
+        """What happens at a stop (APC-143). The first stop of a trip is always a Pickup and
+        the last always a Drop-off (`drafts.parse_draft`); the ones between are any of the
+        three."""
+
+        PICKUP = "pickup", "Pickup"
+        DROPOFF = "dropoff", "Drop-off"
+        STOP = "stop", "Stop"
+
     reservation = models.ForeignKey(Reservation, related_name="stops", on_delete=models.CASCADE)
     sequence = models.PositiveIntegerField(default=0)
+    stop_type = models.CharField(
+        "type", max_length=8, choices=StopType.choices, default=StopType.STOP
+    )
     address = models.CharField(max_length=255, blank=True)
     note = models.CharField(max_length=255, blank=True)
     name = models.CharField(max_length=160, blank=True)
@@ -871,15 +883,9 @@ class Stop(TimeStampedModel):
 
     @property
     def route_position(self) -> str:
-        """Where this stop sits on its trip's route: "pickup", "dropoff", or "" for a stop
-        between. It words a mismatched flight's warning (fix wave C, I-2). Read from
-        `reservation.stops.all()`, which every surface drawing a pill prefetches (the trip
-        card, the board selector, the drawer), so there it costs no query."""
-        stops = list(self.reservation.stops.all())
-        for index, stop in enumerate(stops):
-            if stop.pk == self.pk:
-                return stop_position(index, len(stops))
-        return ""
+        """What this stop is on its route: its type, "pickup", "dropoff" or "stop"
+        (APC-143). It words a mismatched flight's warning (fix wave C, I-2)."""
+        return self.stop_type
 
     @property
     def flight_pill(self) -> dict | None:
@@ -944,17 +950,27 @@ _PILL_ICON = {
     "wrong_direction": "ti-alert-triangle",
     "unavailable": "ti-plane",
 }
-# Where a stop sits on the route, for the pill's warning (feedback A7). Anything else is a
-# middle stop, which says the direction staff set on it.
+# The stop types a pill's warning words by (feedback A7). A plain stop says the direction
+# staff set on it.
 PILL_POSITIONS = ("pickup", "dropoff")
 
 
-def stop_position(index: int, count: int) -> str:
-    """The pill position of the stop at `index` of `count`: the route's ends by place (as
-    `drafts._apply_flight_directions` fixes their direction), "" for a stop between."""
+def position_type(index: int, count: int) -> str:
+    """The type a stop takes from its place alone: the first is the Pickup, the last the
+    Drop-off, the rest are Stops. For writers that send untyped stops (the public widget,
+    the customer request form, GNet farm-in) and for rows saved before types existed."""
     if index == 0:
-        return "pickup"
-    return "dropoff" if index == count - 1 else ""
+        return Stop.StopType.PICKUP
+    return Stop.StopType.DROPOFF if index == count - 1 else Stop.StopType.STOP
+
+
+# A stop's flight side when nobody chose one: a pickup meets an arrival, a drop-off catches
+# a departure, a plain stop has no side of its own.
+STOP_DIRECTION_DEFAULT = {
+    "pickup": FlightDirection.ARRIVAL,
+    "dropoff": FlightDirection.DEPARTURE,
+    "stop": "",
+}
 
 
 DELAY_THRESHOLD_MINUTES = 10  # at or under this a live flight still reads "On time"
@@ -1210,9 +1226,11 @@ class Flight(TimeStampedModel):
         lands = self.direction != FlightDirection.ARRIVAL  # the flight does the opposite
         label = f"{code} · {'Lands' if lands else 'Departs'} {iata} {when}".strip()
         movement = f"{code} lands at {iata}" if lands else f"{code} departs from {iata}"
-        if position == "pickup":
+        # A pickup or drop-off is worded by its type only while it looks for its type's
+        # side; a middle row staff flipped says the direction it is set to.
+        if position == "pickup" and self.direction == FlightDirection.ARRIVAL:
             stop = "This stop is a pickup, which expects an arriving flight."
-        elif position == "dropoff":
+        elif position == "dropoff" and self.direction == FlightDirection.DEPARTURE:
             stop = "This stop is a drop-off, which expects a departing flight."
         else:
             stop = f"This stop is set to {FlightDirection(self.direction).label}."

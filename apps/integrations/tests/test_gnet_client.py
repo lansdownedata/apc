@@ -580,3 +580,21 @@ def test_vehicle_type_for_unknown_or_inactive_code_is_none():
 def test_every_outbound_code_maps_back_to_its_name():
     for name, code in gnet.VEHICLE_TYPE_MAP.items():
         assert gnet.INBOUND_VEHICLE_TYPES[code] == name
+
+
+def test_payload_middle_stops_carry_their_type_in_their_instructions():
+    """GNet has no stop type field (APC-143): each stop between says what it is in the
+    stop's own instructions, so the affiliate's driver sees "Drop-off: The Hay-Adams"."""
+    assignment = _assignment_with_stops(
+        {"address": "Dulles", "stop_type": "pickup"},
+        {"address": "800 16th St NW", "name": "The Hay-Adams", "stop_type": "dropoff"},
+        {"address": "1601 14th St NW", "stop_type": "stop"},
+        {"address": "Home", "stop_type": "dropoff"},
+    )
+    payload = gnet.build_send_payload(assignment)
+    assert [s["specialInstructions"] for s in payload["locations"]["stops"]] == [
+        "Drop-off: The Hay-Adams",
+        "Stop: 1601 14th St NW",
+    ]
+    assert "specialInstructions" not in payload["locations"]["pickup"]
+    assert "specialInstructions" not in payload["locations"]["dropOff"]

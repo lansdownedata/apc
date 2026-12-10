@@ -28,7 +28,13 @@ from apps.payments.services import open_trip_link
 from apps.planners.selectors import DISPATCHED_STATUSES
 from apps.planners.selectors import _driver as planner_driver
 from apps.public.wedding import format_clock
-from apps.reservations.models import FlightDirection, Reservation, Stop, TripStatusEvent
+from apps.reservations.models import (
+    STOP_DIRECTION_DEFAULT,
+    FlightDirection,
+    Reservation,
+    Stop,
+    TripStatusEvent,
+)
 
 from . import receipts, requests, selectors
 from .models import CustomerAccount
@@ -209,16 +215,14 @@ def _title(stop: Stop) -> str:
     return stop.name.strip() or stop.address.strip() or "Location to be confirmed"
 
 
-def _flight(stop: Stop, trip: Reservation, first: bool, last: bool) -> str:
+def _flight(stop: Stop, trip: Reservation) -> str:
     """ "American Airlines 2114, arriving 8:52 AM EST": the customer's rendering of the
     flight (`Stop.flight_label_long`), with the cached time while the flight is still
     expected, in the airport's own zone and always with its abbreviation."""
     label = stop.flight_label_long if (stop.airline_id or stop.flight_number) else ""
     if not label:
         return ""
-    direction = stop.flight_direction or (
-        FlightDirection.ARRIVAL if first else FlightDirection.DEPARTURE if last else ""
-    )
+    direction = stop.flight_direction or STOP_DIRECTION_DEFAULT[stop.stop_type]
     verb = {FlightDirection.ARRIVAL: "arriving", FlightDirection.DEPARTURE: "departing"}.get(
         direction, ""
     )
@@ -240,22 +244,22 @@ def _stops(trip: Reservation) -> list[Stop]:
 
 
 def _itinerary(trip: Reservation, stops: list[Stop], zone_label: str) -> list[dict]:
-    """`{"title", "address", "detail"}` per stop. Pickup carries the pickup time with the
-    trip's zone, a middle stop its own scheduled time, the last stop reads "Drop-off"; a
-    flight line follows where the stop has one. `address` is set only when the title is a
-    place's name rather than its address."""
+    """`{"title", "address", "detail"}` per stop, each led by its type (APC-143). The first
+    stop carries the pickup time with the trip's zone, a middle stop its own scheduled time,
+    the last none; a flight line follows where the stop has one. `address` is set only
+    when the title is a place's name rather than its address."""
     out = []
     for i, stop in enumerate(stops):
         first, last = i == 0, i == len(stops) - 1 and i > 0
+        role = stop.get_stop_type_display()
         if first:
-            role = "Pickup"
             clock = trip.pickup_time
         elif last:
-            role, clock = "Drop-off", None
+            clock = None
         else:
-            role, clock = "Stop", stop.scheduled_time
+            clock = stop.scheduled_time
         parts = [f"{role} {format_clock(clock)} {zone_label}".strip() if clock else role]
-        flight = _flight(stop, trip, first, last)
+        flight = _flight(stop, trip)
         if flight:
             parts.append(flight)
         title = _title(stop)

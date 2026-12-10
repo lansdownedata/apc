@@ -581,6 +581,7 @@ def test_itinerary_names_the_airport_and_meets_the_flight(account, client_as, ma
     StopFactory(
         reservation=trip,
         sequence=0,
+        stop_type="pickup",
         address="2401 Smith Blvd, Arlington, VA 22202",
         airport=airport,
         airline=airline,
@@ -588,7 +589,12 @@ def test_itinerary_names_the_airport_and_meets_the_flight(account, client_as, ma
         flight_direction=FlightDirection.ARRIVAL,
         flight=flight,
     )
-    StopFactory(reservation=trip, sequence=1, address="1100 Pennsylvania Ave NW, Washington, DC")
+    StopFactory(
+        reservation=trip,
+        sequence=1,
+        stop_type="dropoff",
+        address="1100 Pennsylvania Ave NW, Washington, DC",
+    )
     trip.pickup_timezone = "America/New_York"
     trip.save(update_fields=["pickup_timezone"])
 
@@ -670,10 +676,13 @@ def test_a_flight_time_always_carries_its_own_zone(account, make_trip):
         direction=FlightDirection.DEPARTURE,
         scheduled_at=datetime.combine(day, time(20, 5), tzinfo=UTC),
     )
-    StopFactory(reservation=trip, sequence=0, address="1 Main St, Pasadena, CA 91101")
+    StopFactory(
+        reservation=trip, sequence=0, stop_type="pickup", address="1 Main St, Pasadena, CA 91101"
+    )
     StopFactory(
         reservation=trip,
         sequence=1,
+        stop_type="dropoff",
         airport=ohare,
         airline=airline,
         flight_number="88",
@@ -690,9 +699,13 @@ def test_a_flight_time_always_carries_its_own_zone(account, make_trip):
 
 def test_a_middle_stops_time_carries_the_zone_while_the_pickup_time_is_open(account, make_trip):
     trip = make_trip(account, stops=[], pickup_date=_day(30), pickup_time=None, pickup_timezone=LA)
-    StopFactory(reservation=trip, sequence=0, address="1 Main St, Pasadena, CA 91101")
+    StopFactory(
+        reservation=trip, sequence=0, stop_type="pickup", address="1 Main St, Pasadena, CA 91101"
+    )
     StopFactory(reservation=trip, sequence=1, name="Griffith Observatory", scheduled_time=time(14))
-    StopFactory(reservation=trip, sequence=2, address="9 Elm St, Burbank, CA 91501")
+    StopFactory(
+        reservation=trip, sequence=2, stop_type="dropoff", address="9 Elm St, Burbank, CA 91501"
+    )
 
     stops = _detail(account, trip)["stops"]
 

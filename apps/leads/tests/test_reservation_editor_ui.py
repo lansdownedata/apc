@@ -181,10 +181,12 @@ const ctx = {
   getCookie: () => "token",
   localDate: (d) => d.toISOString().slice(0, 10),
   staffClock: (t) => t,
-  fetch: () => Promise.resolve({
+  fetch: (url, init) => {
+    calls.posted = init && init.body ? JSON.parse(init.body) : null;
+    return Promise.resolve({
     ok: nextResponse.ok, status: nextResponse.status, redirected: false,
     text: () => Promise.resolve(nextResponse.text),
-  }),
+  }); },
   Alpine: { store: (name) => ({
     confirm: (o) => calls.confirm.push(o),
     alert: (o) => calls.alert.push(o),
@@ -882,7 +884,8 @@ def test_a_verified_flight_warning_follows_the_pill():
       gone(() => {{ ed.draft.date = "2027-01-11"; }});
       out.cleared = cleared;
     """)
-    assert out["positions"] == ["pickup", "", "dropoff"]
+    # Each stop's type (APC-143); the endpoint words only a pickup or drop-off by it.
+    assert out["positions"] == ["pickup", "stop", "dropoff"]
     assert out["times"] == ["09:00", "11:00", "09:00"]
     assert out["warnings"] == ["W1", "W2", "W3"]
     assert out["cleared"] == [
@@ -1559,17 +1562,6 @@ def test_the_pickup_pickers_hand_their_value_over_on_close(client, agent):
         assert f"onPickerClose($el, () => {field})" in tag, field
 
 
-def test_the_route_line_reaches_the_next_stop():
-    """Each stop draws the line down to the next dot: the gap between stops sits inside
-    the row (pb-2 on its content, not space-y on the list) and the line runs into the
-    next row's top."""
-    src = EDITOR.read_text()
-    stops = src.index('<template x-for="(s, i) in draft.stops"')
-    assert "space-y" not in src[stops - 60 : stops]
-    assert '<div class="flex-1 min-w-0 pb-2">' in src
-    assert "route-line w-[2px] flex-1 min-h-[1rem] mt-1 -mb-1" in src
-
-
 def test_add_stop_is_a_real_button():
     src = EDITOR.read_text()
     assert '<button type="button" @click="addStop()" class="btn-ghost' in src
@@ -1707,6 +1699,256 @@ def test_the_landing_warning_offers_match_landing_time():
     src = EDITOR.read_text()
     assert "pickupBeforeLanding()" in src and '@click="matchLanding()"' in src
     assert "Match landing time" in src
+
+
+# --- stop types and the folding route step (APC-143, option D) -----------------------
+
+_ROUTE = [{"address": a} for a in ("Dulles", "Hay-Adams", "Le Diplomate", "Home")]
+
+
+def _route_run(scenario: str, **trip) -> dict:
+    trip.setdefault("tripType", "hourly")
+    trip.setdefault("stops", _ROUTE)
+    return _run(
+        f"""
+      const ed = make({{ reservations: [{_trip(**trip)}] }});
+      ed.editReservation(7);
+      const types = () => ed.draft.stops.map((s) => s.type);
+      const places = () => ed.draft.stops.map((s) => s.address);
+      {scenario}
+    """,
+        helpers=("formatAddressLine",),
+    )
+
+
+def test_a_new_trip_starts_with_a_pickup_and_a_drop_off_and_opens_the_pickup():
+    out = _run("""
+      const ed = make({ vehicles: [] });
+      ed.newReservation();
+      out.types = ed.draft.stops.map((s) => s.type);
+      out.open = ed.openStop;
+    """)
+    assert out == {"types": ["pickup", "dropoff"], "open": 0}
+
+
+def test_a_saved_trip_without_types_takes_them_by_position_and_opens_folded():
+    out = _route_run("out.types = types(); out.open = ed.openStop; out.menu = ed.typeMenu;")
+    assert out == {"types": ["pickup", "stop", "stop", "dropoff"], "open": -1, "menu": None}
+
+
+def test_a_saved_trip_keeps_its_types():
+    stops = [
+        dict(s, type=t)
+        for s, t in zip(_ROUTE, ("pickup", "dropoff", "stop", "dropoff"), strict=True)
+    ]
+    out = _route_run("out.types = types();", stops=stops)
+    assert out["types"] == ["pickup", "dropoff", "stop", "dropoff"]
+
+
+def test_a_stop_can_be_added_at_any_gap_and_opens():
+    out = _route_run("""
+      ed.insertStopAt(1);
+      out.after = [places(), types(), ed.openStop];
+      ed.addStop();
+      out.end = [places(), types(), ed.openStop];
+    """)
+    assert out["after"] == [
+        ["Dulles", "", "Hay-Adams", "Le Diplomate", "Home"],
+        ["pickup", "stop", "stop", "stop", "dropoff"],
+        1,
+    ]
+    assert out["end"][0] == ["Dulles", "", "Hay-Adams", "Le Diplomate", "", "Home"]
+    assert out["end"][1][-2:] == ["stop", "dropoff"]
+    assert out["end"][2] == 4
+
+
+def test_add_stop_on_a_transfer_still_asks_to_switch_to_hourly():
+    out = _route_run(
+        """
+      ed.insertStopAt(1);
+      out.asked = [calls.confirm.length, ed.draft.stops.length];
+      calls.confirm[0].onConfirm();
+      out.confirmed = [ed.draft.tripType, places(), ed.openStop];
+    """,
+        tripType="transfer",
+        stops=[{"address": "A"}, {"address": "B"}, {"address": "C"}],
+    )
+    assert out["asked"] == [1, 3]
+    assert out["confirmed"] == ["hourly", ["A", "", "B", "C"], 1]
+
+
+def test_a_middle_stop_changes_type_and_the_ends_stay_locked():
+    out = _route_run("""
+      ed.setStopType(1, "dropoff"); ed.setStopType(2, "pickup");
+      ed.setStopType(0, "stop"); ed.setStopType(3, "pickup"); ed.setStopType(1, "lunch");
+      out.types = types();
+    """)
+    assert out["types"] == ["pickup", "dropoff", "pickup", "dropoff"]
+
+
+def test_a_type_change_sets_an_airport_rows_flight_side():
+    out = _route_run("""
+      const s = ed.draft.stops[1];
+      s.airport = "9"; s.direction = "";
+      ed.setStopType(1, "dropoff"); out.dropoff = [s.direction, ed.stopDirection(1)];
+      ed.setStopType(1, "pickup"); out.pickup = [s.direction, ed.stopDirection(1)];
+      ed.setStopType(1, "stop"); out.stop = s.direction;
+      out.ends = [ed.stopDirection(0), ed.stopDirection(3)];
+      out.positions = [0, 1, 2, 3].map((i) => ed.stopPosition(i));
+    """)
+    assert out["dropoff"] == ["departure", "departure"]
+    assert out["pickup"] == ["arrival", "arrival"]
+    assert out["stop"] == "arrival", "a plain stop keeps the side already chosen"
+    assert out["ends"] == ["arrival", "departure"]
+    assert out["positions"] == ["pickup", "stop", "stop", "dropoff"]
+
+
+def test_type_menu_never_toggles_the_row():
+    out = _route_run("""
+      ed.toggleTypeMenu(1); out.opened = [ed.typeMenu, ed.openStop];
+      ed.setStopType(1, "dropoff"); out.picked = [ed.typeMenu, ed.openStop];
+      ed.toggleStop(2); ed.toggleTypeMenu(1); ed.closeTypeMenu();
+      out.escaped = [ed.typeMenu, ed.openStop];
+      ed.toggleTypeMenu(0); out.end = ed.typeMenu;
+    """)
+    assert out["opened"] == [1, -1]
+    assert out["picked"] == [None, -1]
+    assert out["escaped"] == [None, 2]
+    assert out["end"] is None, "the first and last rows have no menu"
+
+
+def test_one_row_is_open_at_a_time():
+    out = _route_run("""
+      ed.toggleStop(1); out.one = ed.openStop;
+      ed.toggleStop(2); out.two = ed.openStop;
+      ed.toggleStop(2); out.none = ed.openStop;
+    """)
+    assert out == {"one": 1, "two": 2, "none": -1}
+
+
+def test_reorder_moves_middle_rows_among_middle_positions_only():
+    out = _route_run("""
+      ed.moveStop(1, -1); out.top = places();
+      ed.moveStop(2, 1); out.bottom = places();
+      ed.moveStop(0, 1); ed.moveStop(3, -1); out.ends = places();
+      ed.toggleStop(1); ed.moveStop(1, 1); out.moved = [places(), ed.openStop];
+    """)
+    route = ["Dulles", "Hay-Adams", "Le Diplomate", "Home"]
+    assert out["top"] == route and out["bottom"] == route and out["ends"] == route
+    assert out["moved"] == [["Dulles", "Le Diplomate", "Hay-Adams", "Home"], 2]
+
+
+def test_remove_takes_middle_rows_only():
+    out = _route_run("""
+      ed.removeStop(0); ed.removeStop(3); out.ends = places();
+      ed.toggleStop(1); ed.removeStop(1); out.middle = [places(), ed.openStop];
+    """)
+    assert out["ends"] == ["Dulles", "Hay-Adams", "Le Diplomate", "Home"]
+    assert out["middle"] == [["Dulles", "Le Diplomate", "Home"], -1]
+
+
+def test_folding_opens_the_next_row_missing_an_address_below_then_from_the_top():
+    out = _route_run(
+        """
+      ed.toggleStop(2); ed.foldStop(2); out.below = ed.openStop;
+      ed.foldStop(3); out.wrapped = ed.openStop;
+      out.missing = [0, 1, 2, 3].map((i) => ed.stopMissing(i));
+      ed.draft.stops[1].address = "Hay-Adams"; ed.draft.stops[3].address = "Home";
+      ed.foldStop(1); out.done = ed.openStop;
+      out.after = [0, 1, 2, 3].map((i) => ed.stopMissing(i));
+    """,
+        stops=[
+            {"address": "Dulles"},
+            {"address": ""},
+            {"address": "Le Diplomate"},
+            {"address": ""},
+        ],
+    )
+    assert out["below"] == 3
+    assert out["wrapped"] == 1
+    assert out["missing"] == [False, False, False, True], "a folded row left empty reads missing"
+    assert out["done"] == -1
+    assert out["after"] == [False, False, False, False]
+
+
+def test_picking_a_street_folds_the_row_and_an_airport_keeps_it_open():
+    out = _route_run(
+        """
+      const pick = (i, r) => { ed._stopResults[i] = { open: true, list: [r], active: 0 };
+                               ed.chooseStop(i, 0); };
+      out.opened = ed.openStop;  // the first row missing an address opens with the trip
+      pick(1, { landmark_name: "", line1: "800 16th St NW", city: "Washington", state: "DC",
+                postal: "20006" });
+      out.street = ed.openStop;
+      ed.toggleStop(1); ed.setStopType(1, "dropoff");
+      pick(1, { is_airport: true, airport_id: 9, airport_code: "IAD", has_scheduled_service: true,
+                landmark_name: "Washington Dulles International Airport", line1: "",
+                city: "Dulles", state: "VA", postal: "" });
+      out.airport = [ed.openStop, ed.draft.stops[1].direction];
+    """,
+        stops=[
+            {"address": "Dulles"},
+            {"address": ""},
+            {"address": "Le Diplomate"},
+            {"address": ""},
+        ],
+    )
+    assert out["opened"] == 1
+    assert out["street"] == 3, "folds, then opens the next row still missing an address"
+    assert out["airport"] == [1, "departure"]
+
+
+def test_focus_leaving_the_open_row_folds_it():
+    out = _route_run("""
+      const row = { contains: (el) => el === "inside" };
+      const away = (to) => ({ currentTarget: row, relatedTarget: to });
+      ed.toggleStop(1);
+      ed.stopFocusOut(1, away("inside")); out.inside = ed.openStop;
+      ed.stopFocusOut(1, away(null)); out.nowhere = ed.openStop;
+      ed.stopFocusOut(1, away({ closest: (sel) => sel.includes("flatpickr") ? {} : null }));
+      out.picker = ed.openStop;
+      ed.stopFocusOut(2, away({ closest: () => null })); out.otherRow = ed.openStop;
+      ed.stopFocusOut(1, away({ closest: () => null })); out.left = ed.openStop;
+    """)
+    assert out == {"inside": 1, "nowhere": 1, "picker": 1, "otherRow": 1, "left": -1}
+
+
+def test_a_missing_end_opens_its_row():
+    out = _route_run(
+        """
+      out.before = ed.openStop;
+      ed.draft.stops[3].address = "";
+      ed.markMissing("dropoff"); out.open = ed.openStop; out.missing = ed.stopMissing(3);
+    """
+    )
+    assert out == {"before": -1, "open": 3, "missing": False}
+
+
+def test_the_saved_payload_carries_types_and_no_row_state():
+    out = _route_run(
+        """
+      ed.setStopType(1, "dropoff"); ed.toggleStop(2); ed.foldStop(2);
+      await ed.postReservation();
+      out.stops = calls.posted.stops.map((s) => [s.type, "visited" in s]);
+      out.keys = Object.keys(calls.posted).filter((k) => ["openStop", "typeMenu"].includes(k));
+    """,
+        passengerList=_NAMED,
+    )
+    assert out["stops"] == [
+        ["pickup", False],
+        ["dropoff", False],
+        ["stop", False],
+        ["dropoff", False],
+    ]
+    assert out["keys"] == []
+
+
+def test_a_refused_stop_type_save_goes_to_the_route_step():
+    out = _route_run("""
+      out.ends = ed.stepForError("A trip starts with a pickup and ends with a drop-off.");
+      out.unknown = ed.stepForError("unknown stop type");
+    """)
+    assert out == {"ends": 3, "unknown": 3}
 
 
 # --- travel and garage time (APC-142) --------------------------------------------------
@@ -1900,3 +2142,12 @@ def test_a_travel_time_error_opens_the_price_step():
       out.step = ed.stepForError("travel and garage time must be between 0 and 24 hours");
     """)
     assert out["step"] == 4
+
+
+def test_each_folded_row_shows_its_time():
+    out = _route_run("""
+      ed.draft.time = "16:00"; ed.draft.dropoffTime = "21:30";
+      ed.draft.stops[2].time = "19:00";
+      out.clocks = [0, 1, 2, 3].map((i) => ed.stopClock(i));
+    """)
+    assert out["clocks"] == ["16:00", "", "19:00", "21:30"]

@@ -12,7 +12,6 @@ from apps.core.templatetags.phone_filters import phone_display
 from apps.leads.models import Lead, VehicleType
 
 from . import groups
-from .models import stop_position
 
 
 def reservation_draft(r, *, quantity: int = 1) -> dict:
@@ -55,6 +54,7 @@ def reservation_draft(r, *, quantity: int = 1) -> dict:
         ],
         "stops": [
             {
+                "type": s.stop_type,
                 "address": s.address,
                 "note": s.note,
                 "name": s.name,
@@ -73,13 +73,11 @@ def reservation_draft(r, *, quantity: int = 1) -> dict:
                 "flight": s.flight_number,
                 "direction": s.flight_direction,
                 # Pre-rendered pill for a stop already linked to a cached flight, so the
-                # editor opens with the check shown, warning included, worded for where
-                # the stop sits on the route. Client-only; the parser ignores it.
-                "pill": s.flight.pill(position=stop_position(i, len(stops)))
-                if s.flight_id
-                else None,
+                # editor opens with the check shown, warning included, worded for what
+                # the stop is. Client-only; the parser ignores it.
+                "pill": s.flight.pill(position=s.stop_type) if s.flight_id else None,
             }
-            for i, s in enumerate(stops)
+            for s in stops
         ],
     }
 

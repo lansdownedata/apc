@@ -48,7 +48,7 @@
            rule messaging.touchpoint_templates already follows. {% endcomment %}
         {% for stop in res.stops.all %}
         <div class="flex items-center gap-2">
-          <span class="w-1.5 h-1.5 rounded-full shrink-0 {% if forloop.first %}bg-emerald-500{% elif forloop.last %}bg-rose-500{% else %}bg-gold{% endif %}"></span>
+          <span data-route-dot="{{ stop.stop_type }}" class="w-1.5 h-1.5 rounded-full shrink-0 {% if stop.stop_type == 'pickup' %}bg-emerald-500{% elif stop.stop_type == 'dropoff' %}bg-rose-500{% else %}bg-gold{% endif %}"></span>
           {% comment %} name first: a legacy wedding-builder stop ("2 hotels — Hampton Inn, …")
              is a place we name, not one with a street line of its own. {% endcomment %}
           <span class="truncate">{{ stop.name|default:stop.address|default:"—" }}</span>

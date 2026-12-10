@@ -11,7 +11,7 @@
   {% for stop in stops %}
   <tr><td style="padding:{% if forloop.first %}10{% else %}4{% endif %}px 26px 0;">
     <div class="dm-muted" style="font-size:14px;color:#4b5563;line-height:1.5;">
-      {{ forloop.counter }}. {{ stop.address }}{% if stop.name %} <span class="dm-soft" style="color:#a59e90;">({{ stop.name }})</span>{% endif %}
+      {{ forloop.counter }}. {{ stop.get_stop_type_display }}: {{ stop.address }}{% if stop.name %} <span class="dm-soft" style="color:#a59e90;">({{ stop.name }})</span>{% endif %}
     </div>
   </td></tr>
   {% endfor %}

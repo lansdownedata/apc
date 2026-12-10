@@ -195,6 +195,18 @@ def confirm_trip_day(trips) -> int:
     return stamped
 
 
+def route_text(stops: list[Stop]) -> list[str]:
+    """The route as text, one entry per stop with an address: the two ends read as their
+    address (the arrows already say where the trip starts and ends), a stop between says
+    what it is first, "Drop-off: 1200 K St" (APC-143)."""
+    last = len(stops) - 1
+    return [
+        s.address if i in (0, last) else f"{s.get_stop_type_display()}: {s.address}"
+        for i, s in enumerate(stops)
+        if s.address
+    ]
+
+
 def trip_sheet_context(reservation: Reservation, *, affiliate: bool = False) -> dict:
     """The one trip-sheet shape. Times render in the trip's own timezone with its
     abbreviation (CLAUDE.md rules), never the viewer's. ``affiliate`` adds the payout row.
@@ -215,7 +227,7 @@ def trip_sheet_context(reservation: Reservation, *, affiliate: bool = False) -> 
             if pickup_at and reservation.pickup_time is not None
             else ""
         ),
-        "routing": [s.address for s in stops if s.address],
+        "routing": route_text(stops),
         "passengers": reservation.passengers,
         "vehicle": (
             (reservation.vehicle.name if reservation.vehicle else "")
@@ -254,7 +266,7 @@ def trip_sheet_text(reservation: Reservation) -> str:
 
 def sheet_signature(reservation: Reservation) -> tuple:
     """What the customer and the affiliate confirm about a trip (MSG-05): its pickup, its
-    route (stop addresses in order, the middle stops' times, each stop's flight), its
+    route (stop types and addresses in order, the middle stops' times, each stop's flight), its
     vehicle and its head count. A change to any of it re-sends the trip's messages and asks
     both to confirm again (`messaging.events.reschedule_trip`). Price, extras, notes and the
     named passengers are not part of it. The two end stops' times are left out: they mirror
@@ -262,6 +274,7 @@ def sheet_signature(reservation: Reservation) -> tuple:
     trip saved without them, which is no change. One query."""
     stops = list(
         reservation.stops.order_by("sequence").values_list(
+            "stop_type",
             "address",
             "scheduled_time",
             "airport_id",
@@ -271,8 +284,8 @@ def sheet_signature(reservation: Reservation) -> tuple:
         )
     )
     route = tuple(
-        (address, at if 0 < i < len(stops) - 1 else None, *flight)
-        for i, (address, at, *flight) in enumerate(stops)
+        (kind, address, at if 0 < i < len(stops) - 1 else None, *flight)
+        for i, (kind, address, at, *flight) in enumerate(stops)
     )
     return (
         reservation.pickup_date,

@@ -723,3 +723,20 @@ def test_panel_draws_no_warning_line_and_words_a_mismatch_by_the_stops_place(log
     detail = re.search(r'<p x-show="([^"]*)"[^>]*x-text="pill \? pill\.detail', body)
     assert detail, "the drawer's detail line"
     assert "pill.state !== 'wrong_direction'" in detail.group(1)
+
+
+def test_panel_labels_each_stop_by_its_type(logged_in_client):
+    """APC-143: a drop-off in the middle of the route reads Drop-off, not "Stop 1"."""
+    from apps.reservations.models import Stop
+
+    trip = _trip(stops=["Dulles", "Hay-Adams", "Le Diplomate", "Home"])
+    Stop.objects.filter(reservation=trip, sequence=1).update(stop_type="dropoff")
+    body = logged_in_client.get(reverse("dispatch_assign_panel", args=[trip.pk])).content.decode()
+    labels = re.findall(r'data-stop-type="(\w+)"[^>]*>\s*([\w-]+)\s*<', body)
+    assert labels == [
+        ("pickup", "Pickup"),
+        ("dropoff", "Drop-off"),
+        ("stop", "Stop"),
+        ("dropoff", "Drop-off"),
+    ]
+    assert "Stop 1" not in body

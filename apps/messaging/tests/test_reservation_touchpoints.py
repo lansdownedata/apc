@@ -777,7 +777,15 @@ def _new_vehicle(draft):
 _SHEET_CHANGES = {
     "pickup time": lambda d: d.update(time="08:15"),
     "stop address": lambda d: d["stops"][-1].update(address="Union Station"),
-    "stop order": lambda d: d.update(stops=[d["stops"][1], d["stops"][0], d["stops"][2]]),
+    # The first stop is always the pickup (APC-143): the moved rows keep the ends' types.
+    "stop order": lambda d: d.update(
+        stops=[
+            {**d["stops"][1], "type": "pickup"},
+            {**d["stops"][0], "type": "stop"},
+            d["stops"][2],
+        ]
+    ),
+    "stop type": lambda d: d["stops"][1].update(type="dropoff"),
     "stop time": lambda d: d["stops"][1].update(time="10:30"),
     "vehicle": _new_vehicle,
     "passenger count": lambda d: d.update(pax=7),
