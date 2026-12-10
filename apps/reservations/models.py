@@ -749,8 +749,20 @@ class Passenger(TimeStampedModel):
 
 
 class Stop(TimeStampedModel):
+    class StopType(models.TextChoices):
+        """What happens at a stop (APC-143). The first stop of a trip is always a Pickup and
+        the last always a Drop-off (`drafts.parse_draft`); the ones between are any of the
+        three."""
+
+        PICKUP = "pickup", "Pickup"
+        DROPOFF = "dropoff", "Drop-off"
+        STOP = "stop", "Stop"
+
     reservation = models.ForeignKey(Reservation, related_name="stops", on_delete=models.CASCADE)
     sequence = models.PositiveIntegerField(default=0)
+    stop_type = models.CharField(
+        "type", max_length=8, choices=StopType.choices, default=StopType.STOP
+    )
     address = models.CharField(max_length=255, blank=True)
     note = models.CharField(max_length=255, blank=True)
     name = models.CharField(max_length=160, blank=True)
@@ -900,6 +912,24 @@ def stop_position(index: int, count: int) -> str:
     if index == 0:
         return "pickup"
     return "dropoff" if index == count - 1 else ""
+
+
+def position_type(index: int, count: int) -> str:
+    """The type a stop takes from its place alone: the first is the Pickup, the last the
+    Drop-off, the rest are Stops. For writers that send untyped stops (the public widget,
+    the customer request form, GNet farm-in) and for rows saved before types existed."""
+    if index == 0:
+        return Stop.StopType.PICKUP
+    return Stop.StopType.DROPOFF if index == count - 1 else Stop.StopType.STOP
+
+
+# A stop's flight side when nobody chose one: a pickup meets an arrival, a drop-off catches
+# a departure, a plain stop has no side of its own.
+STOP_DIRECTION_DEFAULT = {
+    "pickup": FlightDirection.ARRIVAL,
+    "dropoff": FlightDirection.DEPARTURE,
+    "stop": "",
+}
 
 
 DELAY_THRESHOLD_MINUTES = 10  # at or under this a live flight still reads "On time"
