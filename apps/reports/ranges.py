@@ -1,5 +1,5 @@
 import calendar
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -16,13 +16,17 @@ PRESETS: dict[str, str] = {
     "last_year": "Last year",
     "all": "All time",
 }
-# Backward presets end today or earlier, so nothing overdue rides along with them.
-BACKWARD = frozenset({"ytd", "p365", "last_year", "all"})
+# What a report's picker offers (Report.presets): the operational reports look ahead, the
+# revenue reports look back. Backward presets end today or earlier, so nothing overdue
+# rides along with them.
+FORWARD = ("n7", "n30", "n60", "p30n60", "this_month", "next_month")
+BACKWARD = ("ytd", "p365", "last_year", "all")
 # "All time" starts here: before any trip the portal (or a LimoAnywhere backfill) holds.
 ALL_TIME_START = date(2000, 1, 1)
 
 CUSTOM = "custom"
-# One calendar year, from `?year=` (Sales by month's year stepper).
+# One calendar year, from `?year=` (Sales by month's year stepper). A report reads `?year=`
+# only when YEAR is among its presets.
 YEAR = "year"
 MIN_YEAR, MAX_YEAR = 1900, 3000
 
@@ -77,7 +81,7 @@ def _preset(preset: str, today: date) -> DateRange:
         start, end = date(today.year - 1, 1, 1), date(today.year - 1, 12, 31)
     else:  # all
         start, end = ALL_TIME_START, today
-    return DateRange(start, end, preset, preset not in BACKWARD)
+    return DateRange(start, end, preset, preset in FORWARD)
 
 
 def year_range(year: int) -> DateRange:
@@ -92,12 +96,18 @@ def _year(value: str | None) -> int | None:
     return year if MIN_YEAR < year < MAX_YEAR else None
 
 
-def resolve(params: Mapping[str, str], default: str, today: date) -> DateRange:
-    """Turn query params into a range; anything unusable falls back to `default`."""
+def resolve(
+    params: Mapping[str, str],
+    default: str,
+    today: date,
+    presets: Collection[str] = (*PRESETS, YEAR),
+) -> DateRange:
+    """Turn query params into a range; anything unusable, or a preset (or `?year=`) the
+    report doesn't offer, falls back to `default`."""
     preset = params.get("preset")
-    if preset in PRESETS:
+    if preset in PRESETS and preset in presets:
         return _preset(preset, today)
-    if "year" in params:
+    if "year" in params and YEAR in presets:
         year = _year(params.get("year"))
         return year_range(year) if year else _preset(default, today)
     try:
@@ -119,7 +129,12 @@ def query_params(rng: DateRange) -> dict[str, str]:
 
 
 def picker_config(
-    rng: DateRange, today: date, picker_id: str, mode: str = "navigate", url: str = ""
+    rng: DateRange,
+    today: date,
+    picker_id: str,
+    mode: str = "navigate",
+    url: str = "",
+    presets: Collection[str] = FORWARD,
 ) -> dict:
     """What the shared range picker (`templates/reports/_range_picker.html`) needs: its
     json_script id (`range-<picker_id>`, unique on the page), the current range, every
@@ -141,6 +156,7 @@ def picker_config(
                 "end": span.end.isoformat(),
             }
             for key, label in PRESETS.items()
+            if key in presets
             for span in [_preset(key, today)]
         ],
     }

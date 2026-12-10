@@ -64,3 +64,10 @@ def test_visible_to_honours_custom_allowed():
     registry.register(make("x-open", allowed=lambda u: True))
     agent = UserFactory(role=User.Role.AGENT)
     assert [r.key for r in registry.visible_to(agent)] == ["x-open"]
+
+
+def test_register_rejects_a_default_outside_the_reports_presets():
+    with pytest.raises(ValueError, match="ytd"):
+        registry.register(make("x-outside", default_preset="ytd"))
+    registry.register(make("x-inside", default_preset="ytd", presets=("ytd", "all")))
+    assert registry.get("x-inside").presets == ("ytd", "all")

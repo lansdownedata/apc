@@ -7,6 +7,7 @@ from apps.payments import reports as payments
 from apps.vendors import reports as vendors
 
 from . import revenue
+from .ranges import BACKWARD, YEAR
 from .registry import Report, register
 
 register(
@@ -100,6 +101,7 @@ register(
         columns=revenue.SALES_COLUMNS,
         rows=revenue.sales_rows,
         card=revenue.sales_card,
+        presets=BACKWARD,
         problems_toggle=False,
         status_pill=False,
     )
@@ -120,6 +122,7 @@ register(
         columns=revenue.MONTH_COLUMNS,
         rows=revenue.month_rows,
         card=revenue.month_card,
+        presets=(*BACKWARD, YEAR),
         dates="year",
         problems_toggle=False,
         status_pill=False,
@@ -141,6 +144,7 @@ register(
         columns=revenue.YEAR_COLUMNS,
         rows=revenue.year_rows,
         card=revenue.year_card,
+        presets=BACKWARD,
         dates="none",
         problems_toggle=False,
         status_pill=False,
@@ -163,6 +167,7 @@ register(
         columns=vendors.AFFILIATE_COLUMNS,
         rows=vendors.affiliate_rows,
         card=vendors.affiliate_card,
+        presets=BACKWARD,
         problems_toggle=False,
         status_pill=False,
     )

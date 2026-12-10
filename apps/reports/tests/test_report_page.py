@@ -461,7 +461,7 @@ def test_problems_toggle_can_be_hidden(client, admin, fake):
 
 
 def test_year_reports_step_by_year_instead_of_a_range_picker(client, admin, fake):
-    fake([], dates="year", default_preset="ytd")
+    fake([], dates="year", default_preset="ytd", presets=("ytd", "year"))
     resp = client.get(_url(year="2025"))
     body = resp.content.decode()
     assert resp.context["query"].range.label == "2025"
@@ -475,7 +475,7 @@ def test_year_reports_step_by_year_instead_of_a_range_picker(client, admin, fake
 
 
 def test_reports_without_dates_show_no_date_control(client, admin, fake):
-    fake([], dates="none", default_preset="all")
+    fake([], dates="none", default_preset="all", presets=("all",))
     resp = client.get(_url())
     body = resp.content.decode()
     assert 'data-picker="range"' not in body
@@ -560,3 +560,18 @@ def test_page_draws_paired_and_bar_charts(client, admin, fake):
     assert resp.context["visual"]["kind"] == "bars"
     body = resp.content.decode()
     assert '<table class="sr-only">' in body
+
+
+def test_existing_reports_keep_their_forward_presets_and_sales_reports_look_back(client, admin):
+    def offered(key: str) -> list[str]:
+        resp = client.get(_url(key))
+        return [p["id"] for p in resp.context["range_picker"]["presets"]]
+
+    for key in ("unpaid-balances", "unpaid-deposits", "missing-po", "missing-driver-details"):
+        assert offered(key) == ["n7", "n30", "n60", "p30n60", "this_month", "next_month"]
+    for key in ("sales-to-date", "affiliate-revenue"):
+        assert offered(key) == ["ytd", "p365", "last_year", "all"]
+    assert client.get(_url("unpaid-balances", preset="ytd")).context["query"].range.preset == (
+        "n60"
+    )
+    assert client.get(_url("sales-to-date", preset="n7")).context["query"].range.preset == "ytd"

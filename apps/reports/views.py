@@ -86,7 +86,7 @@ def reports_card_range(request: HttpRequest, key: str) -> JsonResponse:
         raise PermissionDenied
     preset = request.POST.get("preset", "")
     if preset:
-        if preset not in ranges.PRESETS:
+        if preset not in report.presets or preset not in ranges.PRESETS:
             return _error("Pick one of the date ranges.")
         entry.range_preset, entry.range_start, entry.range_end = preset, None, None
     else:
@@ -242,7 +242,9 @@ def report_detail(request: HttpRequest, key: str) -> HttpResponse:
             "detail_rows": [_detail(report, row) for row in page_obj.object_list],
             "switch_groups": _switch_groups(request.user, report),
             "as_of": as_of(now),
-            "range_picker": ranges.picker_config(query.range, today, "page"),
+            "range_picker": ranges.picker_config(
+                query.range, today, "page", presets=report.presets
+            ),
             "year_nav": year_nav,
             "visual": visual,
             "on_dashboard": DashboardCard.objects.filter(report_key=report.key).exists(),

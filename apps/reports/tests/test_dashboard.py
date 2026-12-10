@@ -734,7 +734,7 @@ def test_bars_visual_and_zero_max(client, admin, fake):
 
 
 def test_card_without_a_range_shows_no_picker(client, admin, fake):
-    fake({}, dates="none", default_preset="all")
+    fake({}, dates="none", default_preset="all", presets=("all",))
     body = client.get(reverse("reports_dashboard")).content.decode()
     assert 'data-picker="range"' not in body
 
@@ -767,3 +767,27 @@ def test_revenue_cards_follow_an_edited_layout():
     ]
     migration.seed(django_apps, None)
     assert DashboardCard.objects.count() == len(DEFAULT)
+
+
+def test_card_range_refuses_a_preset_the_report_does_not_offer(client, admin):
+    resp = client.post(reverse("reports_card_range", args=["unpaid-balances"]), {"preset": "ytd"})
+    assert resp.status_code == 400
+    resp = client.post(reverse("reports_card_range", args=["sales-to-date"]), {"preset": "n7"})
+    assert resp.status_code == 400
+    resp = client.post(reverse("reports_card_range", args=["sales-to-date"]), {"preset": "p365"})
+    assert resp.status_code == 200
+    by_key = {c["report"].key: c for c in dashboard.cards_for(admin, NOW)}
+    assert [p["id"] for p in by_key["unpaid-balances"]["picker"]["presets"]][0] == "n7"
+    assert [p["id"] for p in by_key["sales-to-date"]["picker"]["presets"]] == [
+        "ytd",
+        "p365",
+        "last_year",
+        "all",
+    ]
+    assert by_key["sales-to-date"]["range"].preset == "p365"
+
+
+def test_a_saved_preset_the_report_no_longer_offers_falls_back(admin):
+    DashboardCard.objects.filter(report_key="unpaid-balances").update(range_preset="ytd")
+    by_key = {c["report"].key: c for c in dashboard.cards_for(admin, NOW)}
+    assert by_key["unpaid-balances"]["range"].preset == "n60"

@@ -28,13 +28,13 @@ PAGE_VISUALS = frozenset({"pairs", "bars"})
 
 def card_range(entry: DashboardCard, report: Report, today) -> DateRange:
     """The card's saved preset, else its saved custom dates, else the report's default."""
-    if entry.range_preset in ranges.PRESETS:
+    if entry.range_preset in report.presets:
         params = {"preset": entry.range_preset}
     elif entry.range_start and entry.range_end:
         params = {"start": entry.range_start.isoformat(), "end": entry.range_end.isoformat()}
     else:
         params = {}
-    return ranges.resolve(params, report.default_preset, today)
+    return ranges.resolve(params, report.default_preset, today, report.presets)
 
 
 def _orders(n: int) -> str:
@@ -243,6 +243,7 @@ def cards_for(user: User, now: datetime) -> list[dict]:
                     f"card-{report.key}",
                     mode="post",
                     url=reverse("reports_card_range", args=[report.key]),
+                    presets=report.presets,
                 ),
                 "visual": visual_for(card.visual),
                 "rows": _rows(report, card.rows),

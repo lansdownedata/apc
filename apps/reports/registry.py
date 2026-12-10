@@ -4,7 +4,7 @@ from datetime import date, datetime
 
 from apps.accounts.models import User
 
-from .ranges import PRESETS, DateRange
+from .ranges import FORWARD, PRESETS, YEAR, DateRange
 
 
 @dataclass(frozen=True)
@@ -72,6 +72,9 @@ class Report:
     problems_toggle: bool = True
     # The last visible column is the row's status pill; False shows it as a plain cell.
     status_pill: bool = True
+    # The date presets its picker offers (ranges.FORWARD or ranges.BACKWARD); add
+    # ranges.YEAR to read `?year=`.
+    presets: tuple[str, ...] = FORWARD
 
 
 DATES = ("range", "year", "none")
@@ -82,7 +85,10 @@ _REPORTS: dict[str, Report] = {}
 def register(report: Report) -> None:
     if report.key in _REPORTS:
         raise ValueError(f"Report {report.key!r} is already registered")
-    if report.default_preset not in PRESETS:
+    unknown = set(report.presets) - set(PRESETS) - {YEAR}
+    if unknown:
+        raise ValueError(f"Report {report.key!r} offers unknown presets {sorted(unknown)!r}")
+    if report.default_preset not in PRESETS or report.default_preset not in report.presets:
         raise ValueError(
             f"Report {report.key!r} has unknown default_preset {report.default_preset!r}"
         )

@@ -2,7 +2,17 @@ from datetime import date, time
 
 import pytest
 
-from apps.reports.ranges import PRESETS, DateRange, query_params, resolve, year_range
+from apps.reports.ranges import (
+    BACKWARD,
+    FORWARD,
+    PRESETS,
+    YEAR,
+    DateRange,
+    picker_config,
+    query_params,
+    resolve,
+    year_range,
+)
 from apps.reservations.factories import ReservationFactory
 
 TODAY = date(2026, 12, 2)
@@ -131,3 +141,19 @@ def test_year_param_round_trip():
 @pytest.mark.parametrize("year", ["abc", "99999", "0", ""])
 def test_bad_year_falls_back(year):
     assert resolve({"year": year}, "ytd", TODAY).preset == "ytd"
+
+
+def test_a_report_resolves_only_its_own_presets():
+    """Forward reports keep their six presets; the revenue reports get the four looking back."""
+    assert resolve({"preset": "ytd"}, "n30", TODAY, FORWARD).preset == "n30"
+    assert resolve({"preset": "n7"}, "ytd", TODAY, BACKWARD).preset == "ytd"
+    assert resolve({"year": "2025"}, "n30", TODAY, FORWARD).preset == "n30"
+    assert resolve({"year": "2025"}, "ytd", TODAY, (*BACKWARD, YEAR)).label == "2025"
+
+
+def test_picker_offers_the_reports_presets():
+    rng = resolve({}, "n30", TODAY)
+    assert [p["id"] for p in picker_config(rng, TODAY, "x")["presets"]] == list(FORWARD)
+    assert FORWARD == ("n7", "n30", "n60", "p30n60", "this_month", "next_month")
+    backward = picker_config(rng, TODAY, "x", presets=(*BACKWARD, YEAR))["presets"]
+    assert [p["id"] for p in backward] == ["ytd", "p365", "last_year", "all"]
