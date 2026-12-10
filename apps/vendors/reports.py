@@ -1,7 +1,8 @@
 """Affiliate revenue vs paid out (spec 2026-12-09, report 4): per farm-out affiliate, what
 customers were charged for the trips it covered against what we paid it and still owe.
 
-Charged is the trip's sale (`reports.sales`, so it matches Sales to date). Paid out is the
+Charged is the trip's sale (`reports.sales`, so it matches Sales to date), $0 on a sold
+trip that kept nothing (the affiliate may still have been paid). Paid out is the
 payable marked Paid, at its invoice amount when one is on file, else the expected amount.
 Still owed is every other payable at the same figure, and the agreed payout for a trip not
 in review yet (no payable)."""
@@ -22,7 +23,7 @@ from apps.reports.format import money
 from apps.reports.ranges import DateRange
 from apps.reports.registry import Card, Column, Row
 from apps.reports.revenue import TOP, percent, share
-from apps.reports.sales import ZERO, sale_lines
+from apps.reports.sales import ZERO, sale_lines, sold_trips
 
 AFFILIATE_COLUMNS = (
     Column("affiliate", "Affiliate", visible=True),
@@ -89,19 +90,19 @@ def _row(t: _Tally) -> Row:
 def affiliate_rows(rng: DateRange, now: datetime) -> list[Row]:
     """One row per affiliate whose confirmed farm-outs were sold in the range, highest
     charged first."""
-    sold = {line.trip_id: line for line in sale_lines(rng.start, rng.end)}
-    if not sold:
-        return []
+    charged = {line.trip_id: line.amount for line in sale_lines(rng.start, rng.end)}
+    # Every sold trip, $0 ones too: a late cancel that kept nothing still cost the fee.
     assignments = Assignment.objects.filter(
-        reservation_id__in=sold, status=Assignment.Status.CONFIRMED, vendor__isnull=False
-    ).select_related("vendor", "payable")
+        reservation__in=sold_trips(rng.start, rng.end).values("pk"),
+        status=Assignment.Status.CONFIRMED,
+        vendor__isnull=False,
+    ).select_related("vendor", "payable", "reservation")
     tallies: dict[int, _Tally] = {}
     for a in assignments:
         tally = tallies.setdefault(a.vendor_id, _Tally(a.vendor))
-        line = sold[a.reservation_id]
         tally.trips += 1
-        tally.charged += line.amount
-        tally.days.append(line.day)
+        tally.charged += charged.get(a.reservation_id, ZERO)
+        tally.days.append(a.reservation.pickup_date)
         payable = getattr(a, "payable", None)
         if payable is None:
             tally.owed += Decimal(a.payout or 0)

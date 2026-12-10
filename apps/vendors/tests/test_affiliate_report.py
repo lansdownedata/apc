@@ -16,6 +16,7 @@ from apps.reports import registry
 from apps.reports.query import ReportQuery
 from apps.reports.ranges import resolve
 from apps.reports.tests.test_sales import booked_trip
+from apps.reservations.models import Reservation
 from apps.vendors import reports
 from apps.vendors.factories import VendorFactory
 
@@ -25,6 +26,7 @@ TODAY = date(2026, 12, 2)
 NOW = datetime(2026, 12, 2, 19, 14, tzinfo=UTC)
 YTD = resolve({"preset": "ytd"}, "ytd", TODAY)
 P = AffiliatePayable.Status
+S = Reservation.TripStatus
 
 
 def farmed(vendor, *, rate="500.00", payout="300.00", day=date(2026, 5, 1), **payable):
@@ -151,3 +153,21 @@ def test_page_renders(client):
     resp = client.get(reverse("report_detail", args=["affiliate-revenue"]))
     assert resp.status_code == 200
     assert "Owed only" in resp.content.decode()
+
+
+def test_a_paid_affiliate_on_a_trip_that_kept_nothing_still_shows():
+    """A late cancel the customer got back in full still cost us the affiliate's fee."""
+    v = VendorFactory(name="Acme Limo")
+    trip = booked_trip(date(2026, 5, 1), trip_status=S.LATE_CANCEL)
+    a = AssignmentFactory(
+        reservation=trip, vendor=v, status=Assignment.Status.CONFIRMED, payout="100.00"
+    )
+    AffiliatePayable.objects.create(assignment=a, expected_amount=Decimal("100.00"), status=P.PAID)
+    (row,) = reports.affiliate_rows(YTD, NOW)
+    assert (row.cells["trips"], row.cells["charged"], row.cells["paid"]) == (
+        "1",
+        "$0.00",
+        "$100.00",
+    )
+    assert row.cells["margin"] == "−$100.00"
+    assert row.cells["margin_pct"] == ""
