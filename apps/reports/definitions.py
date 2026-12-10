@@ -124,3 +124,24 @@ register(
         status_pill=False,
     )
 )
+
+register(
+    Report(
+        key="sales-by-year",
+        title="Sales by year",
+        group="Sales",
+        question="Are we growing year on year?",
+        description=(
+            "Booked trips by pickup year, each against the year before. This year includes "
+            "trips already on the books for later in the year."
+        ),
+        default_preset="all",
+        filters=(),
+        columns=revenue.YEAR_COLUMNS,
+        rows=revenue.year_rows,
+        card=revenue.year_card,
+        dates="none",
+        problems_toggle=False,
+        status_pill=False,
+    )
+)

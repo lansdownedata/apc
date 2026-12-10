@@ -236,3 +236,84 @@ def test_month_page_steps_years(client, admin):
     assert "Nothing here." in body
     assert 'aria-label="Previous year, 2018"' in body
     assert '<table class="sr-only">' in body
+
+
+# --- Sales by year ---
+
+ALL = resolve({"preset": "all"}, "all", TODAY)
+
+
+def test_sales_by_year_reads_no_dates():
+    report = registry.get("sales-by-year")
+    assert (report.dates, report.default_preset) == ("none", "all")
+    assert [c.label for c in report.columns if c.visible] == ["Year", "Sales", "Trips", "Change"]
+
+
+def test_year_rows_newest_first_with_gap_years_and_change():
+    booked_trip(date(2023, 6, 1), rate="100.00")
+    booked_trip(date(2025, 6, 1), rate="200.00")
+    booked_trip(date(2026, 2, 1), rate="300.00")
+    booked_trip(date(2026, 12, 31), rate="100.00")
+    rows = revenue.year_rows(ALL, NOW)
+    assert [r.cells["year"] for r in rows] == ["2026", "2025", "2024", "2023"]
+    assert [r.cells["sales"] for r in rows] == ["$400.00", "$200.00", "$0.00", "$100.00"]
+    assert [r.cells["change"] for r in rows] == ["+100%", "New", "−100%", "New"]
+    assert rows[0].cells["trips"] == "2"
+    assert rows[0].url == (
+        reverse("report_detail", args=["sales-to-date"]) + "?start=2026-01-01&end=2026-12-31"
+    )
+
+
+def test_year_rows_run_to_a_future_year_already_booked():
+    booked_trip(date(2027, 3, 1))
+    assert [r.cells["year"] for r in revenue.year_rows(ALL, NOW)] == ["2027", "2026"]
+
+
+def test_year_rows_empty():
+    assert revenue.year_rows(ALL, NOW) == []
+    card = revenue.year_card([], ALL, NOW)
+    assert (card.big, card.trend) == ("$0", "")
+    assert card.visual["bars"] == [{"label": "2026", "value": Decimal("0.00"), "current": True}]
+
+
+def test_year_card_this_year_to_date_against_last_year_to_the_same_day():
+    booked_trip(date(2026, 3, 1), rate="300.00")
+    booked_trip(date(2026, 12, 20), rate="500.00")  # booked, still to come
+    booked_trip(date(2025, 3, 1), rate="400.00")
+    booked_trip(date(2025, 12, 20), rate="999.00")  # after Dec 2 last year
+    card = revenue.year_card(revenue.year_rows(ALL, NOW), ALL, NOW)
+    assert (card.big, card.big_label) == ("$300", "sales so far this year")
+    assert (card.trend, card.trend_label, card.trend_tone) == (
+        "−25%",
+        "vs same day last year",
+        "danger",
+    )
+    assert (card.stat_value, card.stat_text) == ("$800", "on the books for 2026")
+    assert [(b["label"], b["value"], b["current"]) for b in card.visual["bars"]] == [
+        ("2025", Decimal("1399.00"), False),
+        ("2026", Decimal("800.00"), True),
+    ]
+
+
+def test_year_card_shows_the_last_eight_years():
+    for year in range(2015, 2027):
+        booked_trip(date(year, 5, 1))
+    card = revenue.year_card(revenue.year_rows(ALL, NOW), ALL, NOW)
+    assert [b["label"] for b in card.visual["bars"]] == [str(y) for y in range(2019, 2027)]
+
+
+def test_year_rows_query_ceiling(django_assert_max_num_queries):
+    for year in range(2018, 2027):
+        booked_trip(date(year, 5, 1))
+        booked_trip(date(year, 6, 1))
+    with django_assert_max_num_queries(5):
+        assert len(revenue.year_rows(ALL, NOW)) == 9
+
+
+def test_year_page_has_no_date_control(client, admin):
+    booked_trip(timezone.localdate(), rate="250.00")
+    resp = client.get(reverse("report_detail", args=["sales-by-year"]))
+    body = resp.content.decode()
+    assert resp.status_code == 200
+    assert 'data-picker="range"' not in body and "Previous year" not in body
+    assert "$250.00" in body

@@ -13,7 +13,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .format import money
-from .ranges import DateRange
+from .ranges import ALL_TIME_START, DateRange
 from .registry import Card, Column, Row
 from .sales import ZERO, SaleLine, change, change_text, sale_lines, total
 
@@ -252,5 +252,95 @@ def month_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
         rows=[],
         trend=trend,
         trend_label=trend_label if trend else "",
+        trend_tone=trend_tone(current, prior),
+    )
+
+
+# --- Sales by year ---
+
+YEAR_COLUMNS = (
+    Column("year", "Year", visible=True),
+    Column("sales", "Sales", visible=True, numeric=True),
+    Column("trips", "Trips", visible=True, numeric=True),
+    Column("change", "Change", visible=True, numeric=True),
+    Column("per_trip", "Revenue per trip"),
+)
+# Years the card draws; the page lists them all.
+CARD_YEARS = 8
+LAST_DAY = date(9999, 12, 31)
+
+
+def year_rows(rng: DateRange, now: datetime) -> list[Row]:
+    """Every year from the first sale to this year (or a later year already booked), newest
+    first, each against the whole year before; this year always shows. A year with no
+    sales is a $0 row."""
+    lines = sale_lines(ALL_TIME_START, LAST_DAY)
+    if not lines:
+        return []
+    by_year: dict[int, list[SaleLine]] = defaultdict(list)
+    for line in lines:
+        by_year[line.day.year].append(line)
+    this_year = timezone.localdate(now).year
+    first, last = min(min(by_year), this_year), max(max(by_year), this_year)
+    rows = []
+    for year in range(last, first - 1, -1):
+        mine = by_year.get(year, [])
+        sales, prior = total(mine), total(by_year.get(year - 1, []))
+        text = change_text(sales, prior)
+        rows.append(
+            Row(
+                id=str(year),
+                cells={
+                    "year": str(year),
+                    "sales": money(sales, cents=True),
+                    "trips": str(len(mine)),
+                    "change": text,
+                    "per_trip": money(sales / len(mine) if mine else ZERO, cents=True),
+                },
+                sort={
+                    "year": year,
+                    "sales": sales,
+                    "trips": len(mine),
+                    "change": change(sales, prior),
+                },
+                tags=frozenset(),
+                problem=False,
+                tone="quiet",
+                status=text or "No sales",
+                pickup_date=date(year, 1, 1),
+                overdue=False,
+                url=_sales_link(date(year, 1, 1), date(year, 12, 31)),
+            )
+        )
+    return rows
+
+
+def year_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
+    """This year to date against last year to the same day, with one bar per year."""
+    today = timezone.localdate(now)
+    start = date(today.year, 1, 1)
+    lines = sale_lines(a_year_before(start), today)
+    current = total([line for line in lines if line.day >= start])
+    prior = total([line for line in lines if line.day <= a_year_before(today)])
+    trend = change_text(current, prior)
+    by_year = {r.sort["year"]: r.sort["sales"] for r in rows}
+    shown = sorted(y for y in by_year if y <= today.year)[-CARD_YEARS:] or [today.year]
+    return Card(
+        big=money(current),
+        big_label="sales so far this year",
+        stat_value=money(by_year.get(today.year, ZERO)),
+        stat_text=f"on the books for {today.year}",
+        tone="ok",
+        next="",
+        visual={
+            "kind": "bars",
+            "bars": [
+                {"label": str(y), "value": by_year.get(y, ZERO), "current": y == today.year}
+                for y in shown
+            ],
+        },
+        rows=[],
+        trend=trend,
+        trend_label="vs same day last year" if trend else "",
         trend_tone=trend_tone(current, prior),
     )
