@@ -10,9 +10,21 @@ PRESETS: dict[str, str] = {
     "p30n60": "Last 30 + next 60 days",
     "this_month": "This month",
     "next_month": "Next month",
+    # Looking back, for the revenue reports (spec 2026-12-09).
+    "ytd": "Year to date",
+    "p365": "Past 365 days",
+    "last_year": "Last year",
+    "all": "All time",
 }
+# Backward presets end today or earlier, so nothing overdue rides along with them.
+BACKWARD = frozenset({"ytd", "p365", "last_year", "all"})
+# "All time" starts here: before any trip the portal (or a LimoAnywhere backfill) holds.
+ALL_TIME_START = date(2000, 1, 1)
 
 CUSTOM = "custom"
+# One calendar year, from `?year=` (Sales by month's year stepper).
+YEAR = "year"
+MIN_YEAR, MAX_YEAR = 1900, 3000
 
 
 @dataclass(frozen=True)
@@ -26,6 +38,8 @@ class DateRange:
 
     @property
     def label(self) -> str:
+        if self.preset == YEAR:
+            return str(self.start.year)
         if self.preset in PRESETS:
             return PRESETS[self.preset]
         text = f"{self.start:%b} {self.start.day} to {self.end:%b} {self.end.day}"
@@ -52,10 +66,30 @@ def _preset(preset: str, today: date) -> DateRange:
         start, end = today - timedelta(days=30), today + timedelta(days=60)
     elif preset == "this_month":
         start, end = _month_bounds(today.year, today.month)
-    else:  # next_month
+    elif preset == "next_month":
         year, month = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
         start, end = _month_bounds(year, month)
-    return DateRange(start, end, preset, True)
+    elif preset == "ytd":
+        start, end = date(today.year, 1, 1), today
+    elif preset == "p365":
+        start, end = today - timedelta(days=364), today
+    elif preset == "last_year":
+        start, end = date(today.year - 1, 1, 1), date(today.year - 1, 12, 31)
+    else:  # all
+        start, end = ALL_TIME_START, today
+    return DateRange(start, end, preset, preset not in BACKWARD)
+
+
+def year_range(year: int) -> DateRange:
+    return DateRange(date(year, 1, 1), date(year, 12, 31), YEAR, False)
+
+
+def _year(value: str | None) -> int | None:
+    try:
+        year = int(value or "")
+    except ValueError:
+        return None
+    return year if MIN_YEAR < year < MAX_YEAR else None
 
 
 def resolve(params: Mapping[str, str], default: str, today: date) -> DateRange:
@@ -63,6 +97,9 @@ def resolve(params: Mapping[str, str], default: str, today: date) -> DateRange:
     preset = params.get("preset")
     if preset in PRESETS:
         return _preset(preset, today)
+    if "year" in params:
+        year = _year(params.get("year"))
+        return year_range(year) if year else _preset(default, today)
     try:
         start = date.fromisoformat(params.get("start", ""))
         end = date.fromisoformat(params.get("end", ""))
@@ -74,6 +111,8 @@ def resolve(params: Mapping[str, str], default: str, today: date) -> DateRange:
 
 
 def query_params(rng: DateRange) -> dict[str, str]:
+    if rng.preset == YEAR:
+        return {"year": str(rng.start.year)}
     if rng.preset == CUSTOM:
         return {"start": rng.start.isoformat(), "end": rng.end.isoformat()}
     return {"preset": rng.preset}
