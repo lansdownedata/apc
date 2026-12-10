@@ -18,110 +18,17 @@ from apps.imports.factories import ImportRunFactory
 from apps.imports.models import ImportRun
 from apps.imports.xlsx import ACCEPTED_SHEET
 from apps.integrations import geocoding
-from apps.leads.factories import LeadFactory, ServiceTypeFactory, VehicleTypeFactory
+from apps.leads.factories import ServiceTypeFactory
 from apps.reservations.drafts import save_reservation_from_draft
 
-from .helpers import make_xlsx
+from .trip_helpers import HEADERS, PLACES, WILLARD, _reasons, _resolved, _row, _upload
 
 pytestmark = pytest.mark.django_db
-
-HEADERS = [c.name for c in trips.TRIP_COLUMNS]
-WHITE_HOUSE = (Decimal("38.897700"), Decimal("-77.036500"))
-WILLARD = (Decimal("38.896600"), Decimal("-77.032600"))
-PLACES = {
-    "1600 pennsylvania ave nw, washington, dc 20500": WHITE_HOUSE,
-    "1401 pennsylvania ave nw, washington, dc 20004": WILLARD,
-}
 
 
 @pytest.fixture(autouse=True)
 def _media(settings, tmp_path):
     settings.MEDIA_ROOT = tmp_path
-
-
-@pytest.fixture(autouse=True)
-def _no_pause(monkeypatch):
-    monkeypatch.setattr(trips, "LOOKUP_SPACING", 0)
-
-
-@pytest.fixture
-def lookups(monkeypatch):
-    """The fake LocationIQ: PLACES answer, anything else is not found. Records each query."""
-    calls = []
-
-    def fake(query, *, timeout=None):
-        calls.append(query)
-        try:
-            return PLACES[query.lower()]
-        except KeyError:
-            raise geocoding.GeocodeError("no match") from None
-
-    monkeypatch.setattr(trips.geocoding, "geocode_us", fake)
-    monkeypatch.setattr(trips.geocoding, "drive_seconds", lambda *a, **k: 1800)
-    return calls
-
-
-@pytest.fixture
-def sedan():
-    return VehicleTypeFactory(
-        name="Sedan",
-        capacity=3,
-        rate=Decimal("100"),
-        transfer_min_hours=Decimal("1"),
-        hourly_min_hours=Decimal("3"),
-        travel_hours=Decimal("0.5"),
-        garage_hours=Decimal("0.25"),
-    )
-
-
-@pytest.fixture
-def lead():
-    return LeadFactory()
-
-
-def _day(offset=10) -> str:
-    return (timezone.localdate() + timedelta(days=offset)).isoformat()
-
-
-def _row(**cells) -> dict:
-    base = {
-        "Date": _day(),
-        "Pickup time": "14:30",
-        "Trip type": "Transfer",
-        "Vehicle": "Sedan",
-        "Pickup street": "1600 Pennsylvania Ave NW",
-        "Pickup city": "Washington",
-        "Pickup state": "DC",
-        "Pickup ZIP": "20500",
-        "Drop-off place name": "The Willard",
-        "Drop-off street": "1401 Pennsylvania Ave NW",
-        "Drop-off city": "Washington",
-        "Drop-off state": "DC",
-        "Drop-off ZIP": "20004",
-    }
-    base.update(cells)
-    return base
-
-
-def _upload(lead, rows, *, headers=HEADERS) -> ImportRun:
-    run = ImportRunFactory(screen=ImportRun.Screen.TRIPS, lead=lead, filename="trips.xlsx")
-    body = make_xlsx(headers, [[r.get(h, "") for h in headers] for r in rows], sheet="Trips")
-    run.file.save("trips.xlsx", ContentFile(body.read()))
-    trips.start_preview(run)
-    run.refresh_from_db()
-    return run
-
-
-def _resolved(lead, rows, **kw) -> ImportRun:
-    run = _upload(lead, rows, **kw)
-    while trips.resolve_batch(run.pk)["pending"]:
-        pass
-    run.refresh_from_db()
-    return run
-
-
-def _reasons(run) -> list[str]:
-    return [r["reason"] for r in run.rows if r["outcome"] == "error"]
 
 
 # ---- reading ---------------------------------------------------------------------------

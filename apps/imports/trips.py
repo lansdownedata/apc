@@ -26,15 +26,32 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 
 from apps.addresses.models import PRIVATE_AIRLINE_IATA, Airline, Airport
+from apps.audit.context import audit_context
 from apps.core.phone import to_e164
 from apps.integrations import geocoding
-from apps.leads.models import ServiceType, VehicleType
+from apps.leads.models import Lead, ServiceType, VehicleType
+from apps.leads.services import leave_draft
 from apps.reservations import timezones
-from apps.reservations.drafts import FLIGHT_RE, TAIL_RE, DraftError, parse_draft
+from apps.reservations.drafts import (
+    FLIGHT_RE,
+    TAIL_RE,
+    DraftError,
+    parse_draft,
+    save_reservation_from_draft,
+)
 from apps.reservations.models import Reservation, TripExtra
 
 from .models import ImportRun
-from .services import MAX_BYTES, NO_ROWS, TOO_BIG, UPLOAD_MISSING
+from .services import (
+    ALREADY_APPLIED,
+    EXPIRED,
+    MAX_BYTES,
+    NO_ROWS,
+    NOT_APPLICABLE,
+    TOO_BIG,
+    UPLOAD_MISSING,
+    ApplyRefused,
+)
 from .xlsx import ROW_COLUMN, Column, FileError, SheetSpec, read_rows, write_workbook
 
 logger = logging.getLogger(__name__)
@@ -51,6 +68,8 @@ LOOKUP_TIMEOUT = 5
 MAX_ATTEMPTS = 5
 BUDGET_SECONDS = 15.0
 CENTS = Decimal("0.01")
+ORDER_CLOSED = "Trips can't be added to this order: it is lost or a GNet request."
+STILL_CHECKING = "Addresses are still being checked. Wait for the preview to finish."
 
 ENDS = (("pickup", "Pickup"), ("dropoff", "Drop-off"))
 END_FIELDS = (
@@ -704,3 +723,89 @@ def resolve_batch(run_pk: int, *, budget: float = BUDGET_SECONDS) -> dict:
             run.save(update_fields=["rows", "lookups", "preview_counts", "updated_at"])
         pending = sum(1 for row in run.rows if row["outcome"] == "pending")
     return {"pending": pending, "done": pending == 0}
+
+
+# ---- applying -------------------------------------------------------------------------
+
+
+def order_closed(lead: Lead) -> bool:
+    """Trips are not added to a lost (or cancelled) order, nor to a GNet request's."""
+    return lead.status == Lead.Status.LOST or lead.farm_in is not None
+
+
+def _add(lead: Lead, row: dict, user) -> None:
+    """Save one ready row through the editor's save, or turn it into an error row."""
+    trip = row["trip"]
+    if pickup_passed(trip, row["zone"]):
+        row.update(outcome="error", reason="Pickup is in the past")
+        return
+    stops = row["payload"]["stops"]
+    if trip["trip_type"] == Reservation.TripType.TRANSFER:
+        # The route was looked up at preview; this worker's cache may never have seen it.
+        first, last = stops[0], stops[-1]
+        geocoding.remember_drive_seconds(
+            first["lat"], first["lng"], last["lat"], last["lng"], row.get("drive")
+        )
+    try:
+        saved = save_reservation_from_draft(lead, row["payload"], user=user)
+    except DraftError as error:
+        row.update(outcome="error", reason=str(error).capitalize())
+        return
+    row.update(outcome="added", trip_id=saved.pk, total=_money(saved.line_total))
+
+
+def apply_batch(run_pk: int, *, user, budget: float = BUDGET_SECONDS) -> dict:
+    """Add ready rows to the order for about `budget` seconds (at least one per call).
+
+    Each call is one transaction holding the run's row lock, so a second tab waits and then
+    finds the rows already added. The first call moves the run to APPLYING; the call that
+    adds the last row takes a draft order out of Draft once and marks the run APPLIED.
+    Every write is credited to `user` under cid "import-<run id>".
+    """
+    started = time.monotonic()
+    with transaction.atomic():
+        run = ImportRun.objects.select_for_update().get(pk=run_pk)
+        if run.status == ImportRun.Status.APPLIED:
+            raise ApplyRefused(ALREADY_APPLIED)
+        applying = run.status == ImportRun.Status.APPLYING
+        if run.screen != ImportRun.Screen.TRIPS or run.lead_id is None:
+            raise ApplyRefused(NOT_APPLICABLE)
+        if not applying:
+            if run.status != ImportRun.Status.PREVIEWED:
+                raise ApplyRefused(NOT_APPLICABLE)
+            if run.is_expired:
+                raise ApplyRefused(EXPIRED)
+            if any(row["outcome"] == "pending" for row in run.rows):
+                raise ApplyRefused(STILL_CHECKING)
+        lead = Lead.objects.get(pk=run.lead_id)
+        if order_closed(lead):
+            raise ApplyRefused(ORDER_CLOSED)
+        if not applying:
+            run.status = ImportRun.Status.APPLYING
+            run.applied_by = user
+            run.counts = {"before": _money(lead.quote_total)}
+        added = 0
+        with audit_context(actor=user, source=f"import: {run.filename}", cid=f"import-{run.pk}"):
+            for row in run.rows:
+                if row["outcome"] != "ready":
+                    continue
+                if added and time.monotonic() - started >= budget:
+                    break
+                _add(lead, row, user)
+                added += 1
+            remaining = sum(1 for row in run.rows if row["outcome"] == "ready")
+            if remaining == 0:
+                leave_draft(lead)
+                tally = _tally(run)
+                run.counts = run.counts | {
+                    "added": tally["added"],
+                    "errors": tally["errors"],
+                    "after": _money(lead.quote_total),
+                }
+                run.status = ImportRun.Status.APPLIED
+                run.applied_at = timezone.now()
+        run.save(
+            update_fields=["rows", "counts", "status", "applied_by", "applied_at", "updated_at"]
+        )
+    done = sum(1 for row in run.rows if row["outcome"] == "added")
+    return {"done": remaining == 0, "applied": done, "remaining": remaining}
