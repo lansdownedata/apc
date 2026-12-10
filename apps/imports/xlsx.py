@@ -8,7 +8,7 @@ import datetime
 import io
 import logging
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from xml.etree.ElementTree import ParseError
 
@@ -30,7 +30,8 @@ logger = logging.getLogger(__name__)
 CORRUPT_FILE_ERRORS = (zipfile.BadZipFile, OSError, ValueError, ParseError, InvalidFileException)
 
 NOT_XLSX = "This isn't an Excel file we can read. Upload a .xlsx file."
-NO_NAME = "This file has no Name column. Use the template's header row."
+NO_COLUMN = "This file has no {column} column. Use the template's header row."
+NO_NAME = NO_COLUMN.format(column="Name")
 NOTES_LIMIT = 32_000
 NOTES_TOO_LONG = "Too long for Excel — left out; a blank cell leaves the saved notes unchanged."
 MAX_WIDTH = 50
@@ -76,7 +77,7 @@ def _coerce(value, column: str) -> str:
         return str(value)
     if isinstance(value, int) or (isinstance(value, float) and value.is_integer()):
         text = str(int(value))
-        if column == "ZIP" and len(text) < 5:
+        if column.endswith("ZIP") and len(text) < 5:
             text = text.zfill(5)
         return text
     return str(value).strip()
@@ -86,7 +87,18 @@ def _is_example(email: str) -> bool:
     return email.lower().endswith(tuple("@" + d for d in EXAMPLE_DOMAINS))
 
 
-def read_rows(file, *, sheet: str, columns: Sequence[Column]) -> ParsedSheet:
+def read_rows(
+    file,
+    *,
+    sheet: str,
+    columns: Sequence[Column],
+    required: str = "Name",
+    is_example: Callable[[dict[str, str]], bool] | None = None,
+) -> ParsedSheet:
+    """The sheet's rows as text. `required` is the header a usable file must carry;
+    `is_example(texts)` says which rows are the template's examples (default: an
+    @example.com Email)."""
+    missing = NO_COLUMN.format(column=required)
     try:
         wb = load_workbook(file, read_only=True, data_only=True)
     except Exception as exc:  # openpyxl/zipfile raise many types for a bad file
@@ -99,13 +111,13 @@ def read_rows(file, *, sheet: str, columns: Sequence[Column]) -> ParsedSheet:
             else:
                 names = [n for n in wb.sheetnames if n != ACCEPTED_SHEET]
                 if not names:
-                    raise FileError(NO_NAME)
+                    raise FileError(missing)
                 ws = wb[names[0]]
             ws.reset_dimensions()
             rows = ws.iter_rows(values_only=True)
             header = next(rows, None)
             if header is None:
-                raise FileError(NO_NAME)
+                raise FileError(missing)
             by_norm = {_norm(c.name): c.name for c in columns}
             positions: list[tuple[int, str]] = []
             ignored: list[str] = []
@@ -117,8 +129,8 @@ def read_rows(file, *, sheet: str, columns: Sequence[Column]) -> ParsedSheet:
                     positions.append((idx, canon))
                 elif not canon:
                     ignored.append(str(h).strip())
-            if "Name" not in [n for _, n in positions]:
-                raise FileError(NO_NAME)
+            if required not in [n for _, n in positions]:
+                raise FileError(missing)
 
             dataset = tablib.Dataset(headers=[n for _, n in positions] + [ROW_COLUMN])
             parsed = ParsedSheet(dataset=dataset, ignored_columns=ignored)
@@ -128,7 +140,10 @@ def read_rows(file, *, sheet: str, columns: Sequence[Column]) -> ParsedSheet:
                 texts = {n: _coerce(v, n) for n, v in cells.items()}
                 if not any(texts.values()):
                     continue
-                if _is_example(texts.get("Email", "")):
+                example = (
+                    is_example(texts) if is_example else _is_example(texts.get("Email", ""))
+                )
+                if example:
                     parsed.examples += 1
                     continue
                 bad = next(
@@ -147,6 +162,7 @@ def read_rows(file, *, sheet: str, columns: Sequence[Column]) -> ParsedSheet:
                             "label": texts.get("Name", ""),
                             "key": texts.get("Email") or texts.get("Phone", ""),
                             "reason": f"Unexpected date in {bad}",
+                            "column": bad,
                             "values": {
                                 n: (str(v) if n == bad else texts[n]) for n, v in cells.items()
                             },
