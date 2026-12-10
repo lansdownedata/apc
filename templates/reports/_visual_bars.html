@@ -1,0 +1,25 @@
+{% comment %}
+The bars visual (Sales by year): one gold bar per group scaled to the tallest
+(dashboard._bars()); the group still running is outlined. Figures are in each title and in a
+visually hidden table for screen readers.
+{% endcomment %}
+<div class="flex flex-col gap-2">
+  <div class="flex items-end gap-2" aria-hidden="true">
+    {% for b in v.bars %}
+    <div class="flex-1 min-w-0 flex flex-col items-center gap-1.5" title="{{ b.title }}">
+      <span class="text-[11px] font-semibold text-ink num whitespace-nowrap">{{ b.text }}</span>
+      <div class="w-full h-24 flex items-end justify-center">
+        <span class="w-full max-w-11 rounded-t-md {% if b.current %}bg-gold/60 ring-1 ring-inset ring-gold{% else %}bg-gold{% endif %}" style="height: {{ b.pct|stringformat:'.1f' }}%"></span>
+      </div>
+      <span class="text-[11.5px] whitespace-nowrap {% if b.current %}font-semibold text-ink{% else %}text-muted{% endif %}">{{ b.label }}</span>
+    </div>
+    {% endfor %}
+  </div>
+  <table class="sr-only">
+    <caption>Sales by year</caption>
+    <thead><tr><th scope="col">Year</th><th scope="col">Sales</th></tr></thead>
+    <tbody>
+      {% for b in v.bars %}<tr><th scope="row">{{ b.label }}</th><td>{{ b.text }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>

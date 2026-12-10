@@ -4,7 +4,10 @@ wires them into the registry (spec 2026-12-02 §5)."""
 from apps.billing import reports as billing
 from apps.dispatch import reports as dispatch
 from apps.payments import reports as payments
+from apps.vendors import reports as vendors
 
+from . import revenue
+from .ranges import BACKWARD, YEAR
 from .registry import Report, register
 
 register(
@@ -80,5 +83,92 @@ register(
         columns=dispatch.MISSING_DRIVER_COLUMNS,
         rows=dispatch.missing_driver_rows,
         card=dispatch.missing_driver_card,
+    )
+)
+
+register(
+    Report(
+        key="sales-to-date",
+        title="Sales to date",
+        group="Sales",
+        question="What have we sold, and who to?",
+        description=(
+            "Booked trips by pickup date, at the price on the order (overtime included; a "
+            "late cancel at the money kept). Customers with the most revenue come first."
+        ),
+        default_preset="ytd",
+        filters=(),
+        columns=revenue.SALES_COLUMNS,
+        rows=revenue.sales_rows,
+        card=revenue.sales_card,
+        presets=BACKWARD,
+        problems_toggle=False,
+        status_pill=False,
+    )
+)
+
+register(
+    Report(
+        key="sales-by-month",
+        title="Sales by month",
+        group="Sales",
+        question="How is each month doing against last year?",
+        description=(
+            "Booked trips by pickup month, beside the same month a year earlier. Months "
+            "still to come show what is already on the books."
+        ),
+        default_preset="ytd",
+        filters=(),
+        columns=revenue.MONTH_COLUMNS,
+        rows=revenue.month_rows,
+        card=revenue.month_card,
+        presets=(*BACKWARD, YEAR),
+        dates="year",
+        problems_toggle=False,
+        status_pill=False,
+    )
+)
+
+register(
+    Report(
+        key="sales-by-year",
+        title="Sales by year",
+        group="Sales",
+        question="Are we growing year on year?",
+        description=(
+            "Booked trips by pickup year, each against the year before. This year includes "
+            "trips already on the books for later in the year."
+        ),
+        default_preset="all",
+        filters=(),
+        columns=revenue.YEAR_COLUMNS,
+        rows=revenue.year_rows,
+        card=revenue.year_card,
+        presets=BACKWARD,
+        dates="none",
+        problems_toggle=False,
+        status_pill=False,
+    )
+)
+
+register(
+    Report(
+        key="affiliate-revenue",
+        title="Affiliate revenue vs paid out",
+        group="Sales",
+        question="What did each affiliate's trips bring in, and what did we pay them?",
+        description=(
+            "Sold trips covered by a farm-out affiliate: what the customers were charged "
+            "against what the affiliate was paid and is still owed. Margin is in each row's "
+            "details and the export."
+        ),
+        default_preset="ytd",
+        filters=(("problem", "Owed only"),),
+        columns=vendors.AFFILIATE_COLUMNS,
+        rows=vendors.affiliate_rows,
+        card=vendors.affiliate_card,
+        presets=BACKWARD,
+        problems_toggle=False,
+        status_pill=False,
     )
 )

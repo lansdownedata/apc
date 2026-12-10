@@ -2,7 +2,8 @@
 {% comment %}
 A report's table: its visible columns, sortable headings, one page of rows and the pager. Each
 cell is one string; the part before the first " · " is the main line and the rest shows muted
-beneath it. The last column is the row's status pill. A row opens the detail panel
+beneath it. Numeric columns sit right. The last column is the row's status pill unless the
+report turns that off (Report.status_pill). A row opens the detail panel
 (reportDetail() in static/js/app.js) by click or Enter.
 {% endcomment %}
 <div class="overflow-auto max-h-[70vh]">
@@ -10,7 +11,7 @@ beneath it. The last column is the row's status pill. A row opens the detail pan
     <thead class="sticky top-0 z-10 bg-surface2">
       <tr>
         {% for h in headers %}
-        <th scope="col" aria-sort="{{ h.aria_sort }}" class="px-5 py-2.5 text-left">
+        <th scope="col" aria-sort="{{ h.aria_sort }}"{% if h.numeric %} data-numeric="1"{% endif %} class="px-5 py-2.5 {% if h.numeric %}text-right{% else %}text-left{% endif %}">
           <a href="{{ h.href }}" class="inline-flex items-center gap-1 rounded text-[11px] font-semibold uppercase tracking-wide text-muted hover:text-ink focus-gold">
             {{ h.label }}
             {% if h.aria_sort == "ascending" %}<i class="ti ti-arrow-up text-[12px]" aria-hidden="true"></i>{% elif h.aria_sort == "descending" %}<i class="ti ti-arrow-down text-[12px]" aria-hidden="true"></i>{% endif %}
@@ -23,13 +24,13 @@ beneath it. The last column is the row's status pill. A row opens the detail pan
       {% for item in table %}
       <tr tabindex="0" aria-label="Open details for {{ item.cells.0.0 }}" @click="openRow({{ forloop.counter0 }})" @keydown.enter.prevent="openRow({{ forloop.counter0 }})"
           class="border-t border-line/60 align-top cursor-pointer hover:bg-surface2 focus-visible:outline-none focus-visible:bg-surface2">
-        {% for primary, rest in item.cells %}
-        <td class="px-5 py-3 max-w-0">
-          {% if forloop.last %}
+        {% for primary, rest, numeric in item.cells %}
+        <td class="px-5 py-3 max-w-0{% if numeric %} text-right{% endif %}"{% if numeric %} data-numeric="1"{% endif %}>
+          {% if forloop.last and report.status_pill %}
           <span class="inline-block rounded-full px-2.5 py-1 text-[12px] font-semibold {% if item.row.tone == 'danger' %}chip-danger{% elif item.row.tone == 'warn' %}chip-warn{% else %}bg-surface2 text-muted{% endif %}">{{ primary }}</span>
           {% if rest %}<div class="mt-1 text-[12px] text-muted truncate">{{ rest }}</div>{% endif %}
           {% else %}
-          <div class="flex items-center gap-2 min-w-0">
+          <div class="flex items-center gap-2 min-w-0{% if numeric %} justify-end{% endif %}">
             <span class="truncate text-ink{% if forloop.first %} font-semibold{% endif %} num">{{ primary }}</span>
             {% if forloop.first and item.row.overdue %}<span class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold chip-danger">Overdue</span>{% endif %}
           </div>

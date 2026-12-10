@@ -1,0 +1,9 @@
+{% comment %}
+A card's trend beside its big number (Card.trend, e.g. "+12%" "vs same dates last year").
+{% endcomment %}
+{% if card.trend %}
+<span class="inline-flex items-baseline gap-1.5 text-[13px]">
+  <strong class="font-semibold num {% if card.trend_tone == 'ok' %}text-ok{% elif card.trend_tone == 'danger' %}text-danger{% else %}text-ink{% endif %}">{{ card.trend }}</strong>
+  <span class="text-muted">{{ card.trend_label }}</span>
+</span>
+{% endif %}

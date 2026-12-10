@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from apps.accounts.models import User
 
-from . import ranges, registry
+from . import ranges, registry, sales
 from .format import SEPARATOR, money, split
 from .models import DashboardCard
 from .ranges import DateRange
@@ -22,17 +22,19 @@ from .registry import Report, Row
 SPANS: dict[str, int] = {"S": 3, "M": 4, "L": 6, "XL": 12}
 LARGE = frozenset({"L", "XL"})
 NO_DATA = "No data yet"
+# Visuals the report page draws too, between its summary and its table.
+PAGE_VISUALS = frozenset({"pairs", "bars"})
 
 
 def card_range(entry: DashboardCard, report: Report, today) -> DateRange:
     """The card's saved preset, else its saved custom dates, else the report's default."""
-    if entry.range_preset in ranges.PRESETS:
+    if entry.range_preset in report.presets:
         params = {"preset": entry.range_preset}
     elif entry.range_start and entry.range_end:
         params = {"start": entry.range_start.isoformat(), "end": entry.range_end.isoformat()}
     else:
         params = {}
-    return ranges.resolve(params, report.default_preset, today)
+    return ranges.resolve(params, report.default_preset, today, report.presets)
 
 
 def _orders(n: int) -> str:
@@ -96,10 +98,87 @@ def _buckets(visual: dict) -> dict:
     return {"kind": "buckets", "buckets": tiles}
 
 
-_VISUALS = {"days": _days, "split": _split, "buckets": _buckets}
+def _of(value: Decimal, top: Decimal) -> float:
+    return _pct(value or Decimal(0), top or Decimal(0))
 
 
-def _visual(visual: dict) -> dict | None:
+def _ranked(visual: dict) -> dict:
+    """A short ranked list (top customers, top affiliates), each bar a share of the
+    largest. Draws instead of the card's rows."""
+    items = visual.get("items") or []
+    top = max((i["value"] or Decimal(0) for i in items), default=Decimal(0))
+    return {
+        "kind": "ranked",
+        "replaces_rows": True,
+        "empty": visual.get("empty", "Nothing in these dates."),
+        "items": [
+            {
+                "label": i["label"],
+                "note": i.get("note", ""),
+                "url": i.get("url", ""),
+                "text": money(i["value"]),
+                "pct": _of(i["value"], top),
+            }
+            for i in items
+        ],
+    }
+
+
+def _pairs(visual: dict) -> dict:
+    """Two series side by side per group (this year's months beside last year's), both
+    scaled to the one tallest bar so they compare."""
+    a_name, b_name = visual["series"]
+    groups = visual["groups"]
+    top = max((max(g["a"] or 0, g["b"] or 0) for g in groups), default=Decimal(0))
+    return {
+        "kind": "pairs",
+        "replaces_rows": True,
+        "series": (a_name, b_name),
+        "groups": [
+            {
+                "label": g["label"],
+                "a_text": money(g["a"]),
+                "b_text": money(g["b"]),
+                "a_pct": _of(g["a"], top),
+                "b_pct": _of(g["b"], top),
+                "title": f"{g['label']}: {a_name} {money(g['a'])}, {b_name} {money(g['b'])}",
+            }
+            for g in groups
+        ],
+    }
+
+
+def _bars(visual: dict) -> dict:
+    """One series, one bar each (sales by year); `current` marks the year still running."""
+    bars = visual["bars"]
+    top = max((b["value"] or Decimal(0) for b in bars), default=Decimal(0))
+    return {
+        "kind": "bars",
+        "replaces_rows": True,
+        "bars": [
+            {
+                "label": b["label"],
+                "text": money(b["value"]),
+                "pct": _of(b["value"], top),
+                "current": b.get("current", False),
+                "title": f"{b['label']}: {money(b['value'])}",
+            }
+            for b in bars
+        ],
+    }
+
+
+_VISUALS = {
+    "days": _days,
+    "split": _split,
+    "buckets": _buckets,
+    "ranked": _ranked,
+    "pairs": _pairs,
+    "bars": _bars,
+}
+
+
+def visual_for(visual: dict) -> dict | None:
     build = _VISUALS.get((visual or {}).get("kind"))
     return build(visual) if build else None
 
@@ -139,37 +218,42 @@ def _rows(report: Report, rows: list[Row]) -> list[dict]:
 
 def cards_for(user: User, now: datetime) -> list[dict]:
     """Every saved card the user may see, in order, with its report's card for its dates.
-    A key no longer registered, or a report the user can't see, is skipped."""
+    A key no longer registered, or a report the user can't see, is skipped. The sales are
+    read once for all the cards (`sales.one_pass`)."""
     today = timezone.localdate(now)
     cards = []
-    for entry in DashboardCard.objects.all():
-        report = registry.get(entry.report_key)
-        if report is None or not report.allowed(user):
-            continue
-        rng = card_range(entry, report, today)
-        card = report.card(report.rows(rng, now), rng, now)
-        path = reverse("report_detail", args=[report.key])
-        cards.append(
-            {
-                "report": report,
-                "card": card,
-                "size": entry.size,
-                "span": SPANS.get(entry.size, SPANS["L"]),
-                "range": rng,
-                "large": entry.size in LARGE,
-                "link": f"{path}?{urlencode(ranges.query_params(rng))}",
-                "picker": ranges.picker_config(
-                    rng,
-                    today,
-                    f"card-{report.key}",
-                    mode="post",
-                    url=reverse("reports_card_range", args=[report.key]),
-                ),
-                "visual": _visual(card.visual),
-                "rows": _rows(report, card.rows),
-            }
-        )
+    with sales.one_pass():
+        for entry in DashboardCard.objects.all():
+            report = registry.get(entry.report_key)
+            if report is None or not report.allowed(user):
+                continue
+            cards.append(_card(report, entry, now, today))
     return cards
+
+
+def _card(report: Report, entry: DashboardCard, now: datetime, today) -> dict:
+    rng = card_range(entry, report, today)
+    card = report.card(report.rows(rng, now), rng, now)
+    path = reverse("report_detail", args=[report.key])
+    return {
+        "report": report,
+        "card": card,
+        "size": entry.size,
+        "span": SPANS.get(entry.size, SPANS["L"]),
+        "range": rng,
+        "large": entry.size in LARGE,
+        "link": f"{path}?{urlencode(ranges.query_params(rng))}",
+        "picker": ranges.picker_config(
+            rng,
+            today,
+            f"card-{report.key}",
+            mode="post",
+            url=reverse("reports_card_range", args=[report.key]),
+            presets=report.presets,
+        ),
+        "visual": visual_for(card.visual),
+        "rows": _rows(report, card.rows),
+    }
 
 
 def catalog(user: User) -> list[dict]:
