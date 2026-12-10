@@ -209,3 +209,26 @@ def test_group_copies_and_return_trip_keep_positioning():
     assert {(c.travel_hours, c.garage_hours) for c in copies} == {(Decimal("0.5"), Decimal("1"))}
     back = routing.create_return_trip(trip)
     assert (back.travel_hours, back.garage_hours) == (Decimal("0.5"), Decimal("1"))
+
+
+# --- final review fixes ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["NaN", float("nan"), "sNaN"])
+def test_a_nan_amount_is_a_draft_error_not_a_crash(value):
+    from apps.reservations.drafts import DraftError, parse_draft
+
+    with pytest.raises(DraftError):
+        parse_draft(_payload(travelHours=value))
+    with pytest.raises(DraftError):
+        parse_draft(_payload(rate=value))
+
+
+def test_the_overtime_rate_never_rises_above_the_hourly_rate():
+    """$10.03 with half an hour each way: subtotal 20.07 over 2 hours is 10.035, which
+    rounds to 10.04 - a cent more per overtime hour than the rate itself."""
+    trip = _trip(rate=Decimal("10.03"), min_hours=1)
+    assert trip.discounted_rate == Decimal("10.03")
+    assert _trip(rate=Decimal("10.03"), min_hours=1, discount_pct=10).discounted_rate == Decimal(
+        "9.03"
+    )

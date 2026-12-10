@@ -3895,12 +3895,21 @@ function reservationEditor(opts = {}) {
      * if they drift from the Python, the agent is quoted one number and the customer is
      * charged another. Change both or neither. */
     cents(n) { return Math.round((Number(n) || 0) * 100) / 100; },
+    /* Rate × hours to the cent exactly as Python's `quantize` does it: half to even, on
+     * integer cents × hundredths of an hour, so float error can never flip the cent.
+     * Quarter hours make half-cent products common ($92.50 × 0.25 = $23.125 → $23.12). */
+    atRate(rate, hours) {
+      const units = Math.round((Number(rate) || 0) * 100) * Math.round((Number(hours) || 0) * 100);
+      const whole = Math.floor(units / 100);
+      const rest = units - whole * 100;
+      return (rest > 50 || (rest === 50 && whole % 2 === 1) ? whole + 1 : whole) / 100;
+    },
     /* Travel and garage time (APC-142): charged at the rate, never billed hours. Each part
      * is cent-rounded and the subtotal is their sum, as in Python. */
     positioningHours(r) { return (Number(r.travelHours) || 0) + (Number(r.garageHours) || 0); },
-    resServiceAmount(r) { return this.cents((Number(r.rate) || 0) * this.billedHours(r)); },
-    resTravel(r) { return this.cents((Number(r.rate) || 0) * (Number(r.travelHours) || 0)); },
-    resGarage(r) { return this.cents((Number(r.rate) || 0) * (Number(r.garageHours) || 0)); },
+    resServiceAmount(r) { return this.atRate(r.rate, this.billedHours(r)); },
+    resTravel(r) { return this.atRate(r.rate, r.travelHours); },
+    resGarage(r) { return this.atRate(r.rate, r.garageHours); },
     resSubtotal(r) { return this.cents(this.resServiceAmount(r) + this.resTravel(r) + this.resGarage(r)); },
     resDiscount(r) {
       const flat = Number(r.discountFlat) || 0;               // flat wins over percent
@@ -3911,10 +3920,11 @@ function reservationEditor(opts = {}) {
     resDiscountedBase(r) { return this.cents(Math.max(this.resSubtotal(r) - this.resDiscount(r), 0)); },
     /* The hourly rate the customer actually pays, rounded to the cent BEFORE it is
      * multiplied — Python quantizes `discounted_rate` first, so 1100/6 × 2 is 366.66. */
+    /* Only the service share of the base counts: travel + garage never raise the overtime rate. */
     resDiscountedRate(r) {
-      const billed = this.billedHours(r);
-      const hours = billed + this.positioningHours(r);  // the base carries travel + garage
-      return billed > 0 ? this.cents(this.resDiscountedBase(r) / hours) : 0;
+      const billed = this.billedHours(r), subtotal = this.resSubtotal(r);
+      if (billed <= 0 || subtotal <= 0) return 0;
+      return this.cents(this.resDiscountedBase(r) * this.resServiceAmount(r) / subtotal / billed);
     },
     resOvertime(r) { return this.cents((Number(r.overtimeHours) || 0) * this.resDiscountedRate(r)); },
     /* Two cent-rounded parts, like Python: the base's share plus the overtime's share. */

@@ -28,6 +28,9 @@ def _money(value) -> Decimal:
         amount = Decimal(str(value if value not in (None, "") else 0))
     except (InvalidOperation, TypeError) as exc:
         raise DraftError(f"invalid number: {value!r}") from exc
+    # JSON allows a bare NaN, and comparing a NaN raises: refuse it before the sign check.
+    if not amount.is_finite():
+        raise DraftError(f"invalid number: {value!r}")
     if amount < 0:
         raise DraftError("amounts cannot be negative")
     return amount
@@ -48,7 +51,7 @@ POSITIONING_RANGE = "travel and garage time must be between 0 and 24 hours"
 def _positioning_hours(value) -> Decimal:
     """Travel or garage time (APC-142): 0 to 24 hours, the Settings range."""
     hours = _money(value)
-    if not hours.is_finite() or hours > 24:
+    if hours > 24:
         raise DraftError(POSITIONING_RANGE)
     return hours.quantize(Decimal("0.01"))
 

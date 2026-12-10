@@ -397,13 +397,16 @@ class Reservation(TimeStampedModel):
         billed hours. Overtime bills at this rate, so a discount carries into it (client
         decision 2026-10-18); a flat discount is spread evenly over the hours.
 
-        Divided over the billed AND travel/garage hours, since `discounted_base` carries
-        both: the result is the discounted hourly rate, never inflated by positioning
-        (APC-142)."""
-        if self.billed_hours <= 0:
+        Only the service part of the base counts (APC-142): `discounted_base` also carries
+        travel and garage time, so it is scaled by the service share of the subtotal first.
+        Dividing the whole base by all the hours instead lets the cent-rounded travel lines
+        push the overtime rate a cent above the rate itself. With no travel or garage time
+        the share is exactly 1, so the rate is what it always was."""
+        subtotal = self.subtotal
+        if self.billed_hours <= 0 or subtotal <= 0:
             return Decimal("0.00")
-        hours = self.billed_hours + self.positioning_hours
-        return (self.discounted_base / hours).quantize(self._CENTS)
+        service_base = self.discounted_base * self.service_amount / subtotal
+        return (service_base / self.billed_hours).quantize(self._CENTS)
 
     @property
     def overtime_amount(self) -> Decimal:
