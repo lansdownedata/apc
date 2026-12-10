@@ -19,7 +19,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from apps.accounts.permissions import owner_admin_required
 
-from . import dashboard, exports, ranges, registry
+from . import dashboard, exports, ranges, registry, sales
 from .format import as_of, split
 from .models import DashboardCard
 from .query import ALL, ReportQuery
@@ -163,8 +163,9 @@ def report_detail(request: HttpRequest, key: str) -> HttpResponse:
     now = timezone.now()
     today = timezone.localdate(now)
     query = ReportQuery.from_params(report, request.GET, today)
-    rows = report.rows(query.range, now)
-    card = report.card(rows, query.range, now)
+    with sales.one_pass():
+        rows = report.rows(query.range, now)
+        card = report.card(rows, query.range, now)
     page_obj = Paginator(query.apply(rows), PAGE_SIZE).get_page(query.page)
     query = replace(query, page=page_obj.number)
 

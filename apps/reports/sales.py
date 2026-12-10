@@ -10,9 +10,14 @@ sale falls on the trip's own local pickup date, so no UTC maths happens here."""
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from operator import attrgetter
 
 from django.urls import reverse
 
@@ -47,15 +52,19 @@ def _customer(lead: Lead) -> tuple[str, str, str]:
     return f"contact-{contact.pk}", contact.name, reverse("contact_detail", args=[contact.pk])
 
 
-def sold_trips(start: date, end: date):
-    """The trips that can be sales, pickup date from `start` to `end` inclusive. Some still
-    come to $0 (`sale_lines` drops those)."""
+def sold_trips(start: date | None, end: date | None):
+    """The trips that can be sales, pickup date from `start` to `end` inclusive (None: no
+    bound, but always dated). Some still come to $0 (`sale_lines` drops those)."""
+    dates = {"pickup_date__isnull": False}
+    if start is not None:
+        dates["pickup_date__gte"] = start
+    if end is not None:
+        dates["pickup_date__lte"] = end
     return (
         Reservation.objects.filter(
             lead__in=Lead.objects.real().filter(status__in=SOLD_STATUSES),
             booked_total__isnull=False,
-            pickup_date__gte=start,
-            pickup_date__lte=end,
+            **dates,
         )
         .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
         .select_related("lead__contact__company", "review")
@@ -63,9 +72,43 @@ def sold_trips(start: date, end: date):
     )
 
 
+# Inside `one_pass()`: every sale, read once, in pickup-date order.
+_PASS: ContextVar[dict | None] = ContextVar("reports_sales_pass", default=None)
+_DAY = attrgetter("day")
+
+
+@contextmanager
+def one_pass() -> Iterator[None]:
+    """Read the sales once for everything inside: a page with several sales cards (the
+    dashboard: Sales to date and last year's same dates, the months, the years, the
+    affiliates) slices one read instead of reading per card and per comparison.
+
+    The figure is `customer_total`, per trip, in Python: its cent rounding (each part
+    rounded half-even, then floored) and the kept money on a cancellation (prepaid money
+    allocated across the order's trips) can't be matched exactly in SQL, so the years and
+    months are summed from that one read rather than grouped in the database."""
+    token = _PASS.set({})
+    try:
+        yield
+    finally:
+        _PASS.reset(token)
+
+
 def sale_lines(start: date, end: date) -> list[SaleLine]:
-    """One line per trip sold with a pickup date in the range, at most five queries: the
-    trips, and the kept money of any late cancel among them."""
+    """One line per trip sold with a pickup date in the range. Outside `one_pass()`, at
+    most five queries: the trips, and the kept money of any cancellation among them."""
+    shared = _PASS.get()
+    if shared is None:
+        return _read(start, end)
+    if "all" not in shared:
+        shared["all"] = _read(None, None)
+    everything = shared["all"]
+    return everything[
+        bisect_left(everything, start, key=_DAY) : bisect_right(everything, end, key=_DAY)
+    ]
+
+
+def _read(start: date | None, end: date | None) -> list[SaleLine]:
     trips = list(sold_trips(start, end))
     kept = customer_selectors.kept_amounts(trips)
     lines = []

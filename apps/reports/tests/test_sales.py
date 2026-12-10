@@ -227,3 +227,20 @@ def test_change_text():
     assert change_text(Decimal("100"), Decimal("100")) == "0%"
     assert change_text(Decimal("100"), Decimal("0")) == "New"
     assert change_text(Decimal("0"), Decimal("0")) == ""
+
+
+def test_one_pass_reads_the_sales_once_for_every_range(django_assert_num_queries):
+    from apps.reports.sales import one_pass
+
+    a = booked_trip(date(2024, 3, 1))
+    b = booked_trip(date(2026, 3, 1))
+    c = booked_trip(date(2026, 12, 31))
+    with one_pass():
+        with django_assert_num_queries(1):
+            assert [x.trip_id for x in sale_lines(JAN1, DEC31)] == [b.pk, c.pk]
+        with django_assert_num_queries(0):
+            assert [x.trip_id for x in sale_lines(date(2024, 1, 1), date(2024, 12, 31))] == [a.pk]
+            assert [x.trip_id for x in sale_lines(date(2026, 12, 31), date(2026, 12, 31))] == [c.pk]
+            assert sale_lines(date(2025, 1, 1), date(2025, 12, 31)) == []
+    with django_assert_num_queries(1):
+        sale_lines(JAN1, DEC31)  # outside the pass, each call reads again

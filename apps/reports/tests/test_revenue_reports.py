@@ -5,15 +5,23 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.factories import UserFactory
 from apps.accounts.models import User
 from apps.contacts.factories import CompanyFactory, ContactFactory
-from apps.reports import registry, revenue
+from apps.dispatch.factories import AssignmentFactory
+from apps.dispatch.models import Assignment
+from apps.payments.factories import ChargeFactory, PaymentPlanFactory
+from apps.payments.models import AffiliatePayable, Charge
+from apps.reports import dashboard, registry, revenue
 from apps.reports.ranges import resolve, year_range
 from apps.reports.tests.test_sales import booked_trip
+from apps.reservations.models import Reservation
+from apps.vendors.factories import VendorFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -21,6 +29,11 @@ TODAY = date(2026, 12, 2)
 # 2:14 PM EST on Dec 2.
 NOW = datetime(2026, 12, 2, 19, 14, tzinfo=UTC)
 YTD = resolve({"preset": "ytd"}, "ytd", TODAY)
+S = Reservation.TripStatus
+P = AffiliatePayable.Status
+# The whole Reports dashboard, eight cards, however many trips: the four operational
+# cards' own queries plus one read of the sales and one of the affiliate payables.
+DASHBOARD_CEILING = 26
 
 
 @pytest.fixture
@@ -337,3 +350,69 @@ def test_month_card_is_labelled_with_its_year(client, admin):
     label = 'class="text-[12.5px] font-medium text-muted num">'
     assert f'<span data-part="year" {label}{year}</span>' in body
     assert "Year to date</span>" not in body
+
+
+# --- scale: one read of the sales per page (review of APC-145) ---
+
+
+def _history(trips: int = 300) -> None:
+    """`trips` sold trips over five years for twelve customers: every seventh a late
+    cancel that kept part of its deposit, every third farmed out, half of those paid."""
+    customers = [_customer(f"Customer {n}") for n in range(6)] + [
+        ContactFactory(company=None) for _ in range(6)
+    ]
+    vendors = [VendorFactory() for _ in range(4)]
+    for i in range(trips):
+        late = i % 7 == 0
+        day = date(2022 + i % 5, 1 + i % 12, 1 + i % 28)
+        trip = booked_trip(
+            day, contact=customers[i % 12], trip_status=S.LATE_CANCEL if late else S.DONE
+        )
+        if late:
+            PaymentPlanFactory(lead=trip.lead, quote_total=Decimal("200.00"))
+            ChargeFactory(
+                plan=trip.lead.payment, status=Charge.Status.SUCCEEDED, amount=Decimal("80")
+            )
+        if i % 3 == 0:
+            a = AssignmentFactory(
+                reservation=trip,
+                vendor=vendors[i % 4],
+                status=Assignment.Status.CONFIRMED,
+                payout="120.00",
+            )
+            if i % 2:
+                AffiliatePayable.objects.create(
+                    assignment=a, expected_amount=Decimal("120.00"), status=P.PAID
+                )
+
+
+def _dashboard_queries(client) -> int:
+    with CaptureQueriesContext(connection) as ctx:
+        resp = client.get(reverse("reports_dashboard"))
+    assert resp.status_code == 200
+    return len(ctx.captured_queries)
+
+
+def test_full_dashboard_query_ceiling_over_five_years_of_history(client, admin):
+    client.get(reverse("reports_dashboard"))  # creates the dispatch alert settings row
+    empty = _dashboard_queries(client)
+    _history()
+    full = _dashboard_queries(client)
+    assert full <= DASHBOARD_CEILING
+    assert full - empty <= 6  # the kept-money lookups, once, however many trips
+
+
+def test_one_read_gives_the_same_cards_as_reading_per_card(client, admin):
+    _history(60)
+    now = timezone.now()
+    cards = {c["report"].key: c["card"] for c in dashboard.cards_for(admin, now)}
+    for key in ("sales-to-date", "sales-by-month", "sales-by-year", "affiliate-revenue"):
+        report = registry.get(key)
+        rng = resolve({}, report.default_preset, timezone.localdate(now), report.presets)
+        alone = report.card(report.rows(rng, now), rng, now)
+        assert (cards[key].big, cards[key].stat_value, cards[key].trend) == (
+            alone.big,
+            alone.stat_value,
+            alone.trend,
+        )
+        assert cards[key].visual == alone.visual

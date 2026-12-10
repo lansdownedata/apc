@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from apps.accounts.models import User
 
-from . import ranges, registry
+from . import ranges, registry, sales
 from .format import SEPARATOR, money, split
 from .models import DashboardCard
 from .ranges import DateRange
@@ -218,38 +218,42 @@ def _rows(report: Report, rows: list[Row]) -> list[dict]:
 
 def cards_for(user: User, now: datetime) -> list[dict]:
     """Every saved card the user may see, in order, with its report's card for its dates.
-    A key no longer registered, or a report the user can't see, is skipped."""
+    A key no longer registered, or a report the user can't see, is skipped. The sales are
+    read once for all the cards (`sales.one_pass`)."""
     today = timezone.localdate(now)
     cards = []
-    for entry in DashboardCard.objects.all():
-        report = registry.get(entry.report_key)
-        if report is None or not report.allowed(user):
-            continue
-        rng = card_range(entry, report, today)
-        card = report.card(report.rows(rng, now), rng, now)
-        path = reverse("report_detail", args=[report.key])
-        cards.append(
-            {
-                "report": report,
-                "card": card,
-                "size": entry.size,
-                "span": SPANS.get(entry.size, SPANS["L"]),
-                "range": rng,
-                "large": entry.size in LARGE,
-                "link": f"{path}?{urlencode(ranges.query_params(rng))}",
-                "picker": ranges.picker_config(
-                    rng,
-                    today,
-                    f"card-{report.key}",
-                    mode="post",
-                    url=reverse("reports_card_range", args=[report.key]),
-                    presets=report.presets,
-                ),
-                "visual": visual_for(card.visual),
-                "rows": _rows(report, card.rows),
-            }
-        )
+    with sales.one_pass():
+        for entry in DashboardCard.objects.all():
+            report = registry.get(entry.report_key)
+            if report is None or not report.allowed(user):
+                continue
+            cards.append(_card(report, entry, now, today))
     return cards
+
+
+def _card(report: Report, entry: DashboardCard, now: datetime, today) -> dict:
+    rng = card_range(entry, report, today)
+    card = report.card(report.rows(rng, now), rng, now)
+    path = reverse("report_detail", args=[report.key])
+    return {
+        "report": report,
+        "card": card,
+        "size": entry.size,
+        "span": SPANS.get(entry.size, SPANS["L"]),
+        "range": rng,
+        "large": entry.size in LARGE,
+        "link": f"{path}?{urlencode(ranges.query_params(rng))}",
+        "picker": ranges.picker_config(
+            rng,
+            today,
+            f"card-{report.key}",
+            mode="post",
+            url=reverse("reports_card_range", args=[report.key]),
+            presets=report.presets,
+        ),
+        "visual": visual_for(card.visual),
+        "rows": _rows(report, card.rows),
+    }
 
 
 def catalog(user: User) -> list[dict]:
