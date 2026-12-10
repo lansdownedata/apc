@@ -2169,7 +2169,8 @@ def test_a_stop_error_from_the_server_opens_the_row_it_is_about():
       ed.openStop = -1;
       ed.draft.stops[2].flight = "N12";
       ed.draft.stops[1].address = "";
-      nextResponse = { ok: false, status: 400, text: "a reservation needs at least a pickup and a drop-off" };
+      nextResponse = { ok: false, status: 400,
+                       text: "a reservation needs at least a pickup and a drop-off" };
       await ed.postReservation();
       out.address = ed.openStop;
       ed.openStop = -1;
