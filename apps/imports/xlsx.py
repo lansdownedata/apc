@@ -140,9 +140,7 @@ def read_rows(
                 texts = {n: _coerce(v, n) for n, v in cells.items()}
                 if not any(texts.values()):
                     continue
-                example = (
-                    is_example(texts) if is_example else _is_example(texts.get("Email", ""))
-                )
+                example = is_example(texts) if is_example else _is_example(texts.get("Email", ""))
                 if example:
                     parsed.examples += 1
                     continue
