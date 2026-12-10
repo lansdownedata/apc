@@ -173,6 +173,10 @@ class Reservation(TimeStampedModel):
     # override; 0 = none → min_hours bills
     hours = models.DecimalField(max_digits=5, decimal_places=2, default=0)
     min_hours = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    # APC-142: the vehicle's travel and garage time, copied like the minimum and editable
+    # per trip. Charged at `rate`; never part of `billed_hours`, so never a trip time.
+    travel_hours = models.DecimalField("Travel time", max_digits=5, decimal_places=2, default=0)
+    garage_hours = models.DecimalField("Garage time", max_digits=5, decimal_places=2, default=0)
     gratuity_pct = models.DecimalField(max_digits=5, decimal_places=2, default=0)
     gratuity_flat = MoneyField()  # optional override; used when > 0
     # Comes off the base before gratuity; flat wins over percent (spec 2026-09-05 §4.5).
