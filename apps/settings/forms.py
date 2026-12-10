@@ -32,6 +32,8 @@ class VehicleTypeForm(forms.ModelForm):
             "rate",
             "hourly_min_hours",
             "transfer_min_hours",
+            "travel_hours",
+            "garage_hours",
             "overtime_class",
             "cleaning_fee",
             "sort_order",
@@ -48,6 +50,12 @@ class VehicleTypeForm(forms.ModelForm):
             ),
             "transfer_min_hours": forms.NumberInput(
                 attrs={"class": "field w-full", "min": 0, "step": "0.25"}
+            ),
+            "travel_hours": forms.NumberInput(
+                attrs={"class": "field w-full", "min": 0, "max": 24, "step": "0.25"}
+            ),
+            "garage_hours": forms.NumberInput(
+                attrs={"class": "field w-full", "min": 0, "max": 24, "step": "0.25"}
             ),
             # Tom Select, never a bare <select> (CLAUDE.md).
             "overtime_class": forms.Select(
@@ -84,9 +92,18 @@ class VehicleTypeForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         # Left blank means no fee, the same as 0.
         self.fields["cleaning_fee"].required = False
+        # Left blank means none, the same as 0 (APC-142).
+        self.fields["travel_hours"].required = False
+        self.fields["garage_hours"].required = False
 
     def clean_cleaning_fee(self) -> Decimal:
         return self.cleaned_data.get("cleaning_fee") or Decimal("0")
+
+    def clean_travel_hours(self) -> Decimal:
+        return self.cleaned_data.get("travel_hours") or Decimal("0")
+
+    def clean_garage_hours(self) -> Decimal:
+        return self.cleaned_data.get("garage_hours") or Decimal("0")
 
 
 class ServiceTypeForm(forms.ModelForm):
