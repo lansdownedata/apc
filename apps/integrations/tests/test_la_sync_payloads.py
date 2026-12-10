@@ -185,3 +185,11 @@ def test_pickup_at_for_a_pacific_trip_carries_the_pacific_offset():
     res.pickup_timezone = "America/Los_Angeles"
     res.save(update_fields=["pickup_timezone"])
     assert la_sync._pickup_at(res) == "2026-07-15T10:00:00-07:00"
+
+
+def test_booking_notes_name_each_middle_stops_type():
+    res = ReservationFactory(lead=LeadFactory(), stops=["A st", "B st", "C st", "D st"])
+    res.stops.filter(sequence=1).update(stop_type="dropoff")
+    notes = la_sync.build_booking_payload(res, 1)["notes"]
+    assert "Drop-off: B st" in notes
+    assert "Stop: C st" in notes

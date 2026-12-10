@@ -260,8 +260,13 @@ def build_send_payload(assignment: Assignment) -> dict:
         else _combine_iso(reservation.dropoff_date, reservation.dropoff_time)
     )
     dropoff = _location(dropoff_stop, time_iso=dropoff_iso)
+    # The gateway contract has no stop type (APC-143): a stop between says what it is in
+    # its own instructions, "Drop-off: The Hay-Adams", which the affiliate's driver reads.
     stops_payload = [
-        _location(stop, time_iso=_combine_iso(reservation.pickup_date, stop.scheduled_time))
+        {
+            **_location(stop, time_iso=_combine_iso(reservation.pickup_date, stop.scheduled_time)),
+            "specialInstructions": f"{stop.get_stop_type_display()}: {stop.name or stop.address}",
+        }
         for stop in middle_stops
     ]
 
