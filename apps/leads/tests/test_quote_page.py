@@ -248,6 +248,8 @@ def _with_flight(reservation, *, sequence=0, number="123"):
     stop.airport = Airport.objects.get(iata="IAD")  # seeded by addresses.0003
     stop.airline = Airline.objects.get(iata="UA")
     stop.flight_number = number
+    # As the draft parser saves it: the first stop meets an arrival, the last a departure.
+    stop.flight_direction = "arrival" if sequence == 0 else "departure"
     stop.save()
     return stop
 
