@@ -103,10 +103,16 @@ def apply_update(reservation: Reservation, lead: Lead, payload: dict, *, summary
         _apply_rate_card(reservation, summary)
         fields += _RATE_CARD_FIELDS
     reservation.save(update_fields=fields)
+    # A middle type staff chose survives when the requester left that stop where it was.
+    kept = {
+        (s.sequence, s.address): s.stop_type
+        for s in reservation.stops.all()
+        if s.stop_type != Stop.StopType.STOP
+    }
     with track_children(reservation, route=True, passengers=True):
         reservation.stops.all().delete()
         reservation.named_passengers.all().delete()
-        _write_stops_and_passengers(reservation, payload, summary)
+        _write_stops_and_passengers(reservation, payload, summary, kept_types=kept)
 
 
 def _res_no(payload: dict) -> str:
@@ -134,15 +140,33 @@ def _apply_rate_card(reservation: Reservation, summary: Summary) -> None:
     reservation.garage_hours = vehicle.garage_hours
 
 
-def _write_stops_and_passengers(reservation: Reservation, payload: dict, summary: Summary) -> None:
-    """Create the trip's stops and named passengers, then let the pickup stop set the zone."""
+def _write_stops_and_passengers(
+    reservation: Reservation,
+    payload: dict,
+    summary: Summary,
+    *,
+    kept_types: dict[tuple[int, str], str] | None = None,
+) -> None:
+    """Create the trip's stops and named passengers, then let the pickup stop set the zone.
+
+    GNet sends no stop types: the ends are the pickup and drop-off and a middle stop is a
+    Stop, unless `kept_types` holds a type for that (sequence, address) from before.
+    """
     stops = _stop_dicts(payload)
+    kept_types = kept_types or {}
+
+    def stop_type(i: int, address: str) -> str:
+        default = position_type(i, len(stops))
+        if default != Stop.StopType.STOP:
+            return default
+        return kept_types.get((i, address), default)
+
     link_flights(stops, reservation.pickup_date)
     Stop.objects.bulk_create(
         Stop(
             reservation=reservation,
             sequence=i,
-            stop_type=position_type(i, len(stops)),
+            stop_type=stop_type(i, s["address"]),
             address=s["address"],
             note=s["note"],
             name=s["name"],
