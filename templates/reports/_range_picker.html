@@ -6,7 +6,7 @@ current range, each preset's dates, its unique json id, and how Apply acts) and 
 range's name). rangePicker() in static/js/app.js does the rest.
 {% endcomment %}
 {{ picker|json_script:picker.id }}
-<div class="relative" x-data="rangePicker('{{ picker.id }}')"
+<div class="relative" data-picker="range" x-data="rangePicker('{{ picker.id }}')"
      @click.outside="$event.target.isConnected && close()" @keydown.escape.window="open && close(true)">
   <button type="button" x-ref="button" @click="toggle()"
           aria-haspopup="dialog" :aria-expanded="open.toString()" aria-label="Pickup dates: {{ label }}. Change dates"

@@ -22,6 +22,8 @@ from .registry import Report, Row
 SPANS: dict[str, int] = {"S": 3, "M": 4, "L": 6, "XL": 12}
 LARGE = frozenset({"L", "XL"})
 NO_DATA = "No data yet"
+# Visuals the report page draws too, between its summary and its table.
+PAGE_VISUALS = frozenset({"pairs", "bars"})
 
 
 def card_range(entry: DashboardCard, report: Report, today) -> DateRange:
@@ -96,10 +98,87 @@ def _buckets(visual: dict) -> dict:
     return {"kind": "buckets", "buckets": tiles}
 
 
-_VISUALS = {"days": _days, "split": _split, "buckets": _buckets}
+def _of(value: Decimal, top: Decimal) -> float:
+    return _pct(value or Decimal(0), top or Decimal(0))
 
 
-def _visual(visual: dict) -> dict | None:
+def _ranked(visual: dict) -> dict:
+    """A short ranked list (top customers, top affiliates), each bar a share of the
+    largest. Draws instead of the card's rows."""
+    items = visual.get("items") or []
+    top = max((i["value"] or Decimal(0) for i in items), default=Decimal(0))
+    return {
+        "kind": "ranked",
+        "replaces_rows": True,
+        "empty": visual.get("empty", "Nothing in these dates."),
+        "items": [
+            {
+                "label": i["label"],
+                "note": i.get("note", ""),
+                "url": i.get("url", ""),
+                "text": money(i["value"]),
+                "pct": _of(i["value"], top),
+            }
+            for i in items
+        ],
+    }
+
+
+def _pairs(visual: dict) -> dict:
+    """Two series side by side per group (this year's months beside last year's), both
+    scaled to the one tallest bar so they compare."""
+    a_name, b_name = visual["series"]
+    groups = visual["groups"]
+    top = max((max(g["a"] or 0, g["b"] or 0) for g in groups), default=Decimal(0))
+    return {
+        "kind": "pairs",
+        "replaces_rows": True,
+        "series": (a_name, b_name),
+        "groups": [
+            {
+                "label": g["label"],
+                "a_text": money(g["a"]),
+                "b_text": money(g["b"]),
+                "a_pct": _of(g["a"], top),
+                "b_pct": _of(g["b"], top),
+                "title": f"{g['label']}: {a_name} {money(g['a'])}, {b_name} {money(g['b'])}",
+            }
+            for g in groups
+        ],
+    }
+
+
+def _bars(visual: dict) -> dict:
+    """One series, one bar each (sales by year); `current` marks the year still running."""
+    bars = visual["bars"]
+    top = max((b["value"] or Decimal(0) for b in bars), default=Decimal(0))
+    return {
+        "kind": "bars",
+        "replaces_rows": True,
+        "bars": [
+            {
+                "label": b["label"],
+                "text": money(b["value"]),
+                "pct": _of(b["value"], top),
+                "current": b.get("current", False),
+                "title": f"{b['label']}: {money(b['value'])}",
+            }
+            for b in bars
+        ],
+    }
+
+
+_VISUALS = {
+    "days": _days,
+    "split": _split,
+    "buckets": _buckets,
+    "ranked": _ranked,
+    "pairs": _pairs,
+    "bars": _bars,
+}
+
+
+def visual_for(visual: dict) -> dict | None:
     build = _VISUALS.get((visual or {}).get("kind"))
     return build(visual) if build else None
 
@@ -165,7 +244,7 @@ def cards_for(user: User, now: datetime) -> list[dict]:
                     mode="post",
                     url=reverse("reports_card_range", args=[report.key]),
                 ),
-                "visual": _visual(card.visual),
+                "visual": visual_for(card.visual),
                 "rows": _rows(report, card.rows),
             }
         )

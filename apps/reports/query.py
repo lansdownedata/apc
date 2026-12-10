@@ -41,7 +41,8 @@ class ReportQuery:
             show=show,
             sort=sort,
             desc=bool(sort) and params.get("desc") == "1",
-            problems_first=not sort and params.get("problems") != "0",
+            problems_first=not sort
+            and (not report.problems_toggle or params.get("problems") != "0"),
             page=page,
         )
 

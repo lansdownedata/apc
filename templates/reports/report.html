@@ -52,6 +52,7 @@ Every control is a link built from ReportQuery.params(), so the URL holds the wh
     <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <span class="font-display text-5xl leading-none font-semibold text-ink num">{{ card.big }}</span>
       <span class="text-[14px] text-ink">{{ card.big_label }}</span>
+      {% include "reports/_trend.html" %}
     </div>
     <div class="flex items-center gap-2 min-w-0 text-[13px]">
       <span class="w-2 h-2 shrink-0 rounded-full {% if card.tone == 'danger' %}bg-danger{% elif card.tone == 'warn' %}bg-warn{% else %}bg-ok{% endif %}" aria-hidden="true"></span>
@@ -59,12 +60,29 @@ Every control is a link built from ReportQuery.params(), so the URL holds the wh
     </div>
   </section>
 
+  {% if visual %}
+  <section aria-label="Chart" class="card px-5 py-4">
+    {% if visual.kind == "pairs" %}
+    {% include "reports/_visual_pairs.html" with v=visual %}
+    {% elif visual.kind == "bars" %}
+    {% include "reports/_visual_bars.html" with v=visual %}
+    {% endif %}
+  </section>
+  {% endif %}
+
   <div class="card">
     <div class="flex flex-col gap-3 px-5 py-4 border-b border-line">
+      {% if report.dates == "range" %}
       <div class="flex flex-wrap items-center gap-2">
         <span class="mr-1 text-[12.5px] font-medium text-muted">Pickup</span>
         {% include "reports/_range_picker.html" with picker=range_picker label=query.range.label %}
       </div>
+      {% elif year_nav %}
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="mr-1 text-[12.5px] font-medium text-muted">Pickup year</span>
+        {% include "reports/_year_nav.html" with nav=year_nav %}
+      </div>
+      {% endif %}
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2.5">
         {% if chips %}
         <div role="group" aria-label="Show" class="flex flex-wrap gap-1.5">
@@ -74,11 +92,13 @@ Every control is a link built from ReportQuery.params(), so the URL holds the wh
           {% endfor %}
         </div>
         {% endif %}
+        {% if report.problems_toggle %}
         <label class="inline-flex items-center gap-2 min-h-9 text-[13px] text-ink cursor-pointer">
           <input type="checkbox" class="w-4 h-4 accent-gold" data-href="{{ problems_link }}"
                  {% if query.problems_first %}checked{% endif %} @change="window.location.href = $el.dataset.href">
           Problems first
         </label>
+        {% endif %}
         <span class="flex-1"></span>
         <div class="relative" x-data="{ open: false }" @click.outside="open = false"
              @keydown.escape.window="if (open) { open = false; $refs.exportButton.focus() }">

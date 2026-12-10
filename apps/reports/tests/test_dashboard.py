@@ -110,8 +110,8 @@ def fake(monkeypatch):
                 visual=visual,
                 rows=r[:3],
             ),
-            **kw,
         )
+        report = replace(report, **kw)
         monkeypatch.setitem(registry._REPORTS, FAKE, report)
         DashboardCard.objects.all().delete()
         DashboardCard.objects.create(report_key=FAKE, position=0, size="L")
@@ -668,3 +668,73 @@ def test_endpoints_take_post_only(client, admin):
     assert client.get(reverse("reports_layout")).status_code == 405
     assert client.get(reverse("reports_card_range", args=["missing-po"])).status_code == 405
     assert client.get(reverse("reports_toggle", args=["missing-po"])).status_code == 405
+
+
+# --- the revenue visuals (spec 2026-12-09) ---
+
+
+def test_ranked_visual_bars_are_shares_of_the_largest(admin, fake):
+    fake(
+        {
+            "kind": "ranked",
+            "items": [
+                {"label": "Acme", "value": Decimal("400"), "note": "4 trips · 80%", "url": "/a/"},
+                {"label": "Dana", "value": Decimal("100"), "note": "1 trip · 20%", "url": "/d/"},
+            ],
+            "empty": "No trips in these dates.",
+        }
+    )
+    visual = dashboard.cards_for(admin, NOW)[0]["visual"]
+    assert visual["replaces_rows"] is True
+    assert [(i["text"], i["pct"]) for i in visual["items"]] == [("$400", 100.0), ("$100", 25.0)]
+
+
+def test_pairs_visual_scales_both_series_to_one_max(admin, fake):
+    fake(
+        {
+            "kind": "pairs",
+            "series": ("2026", "2025"),
+            "groups": [
+                {"label": "Jan", "a": Decimal("200"), "b": Decimal("100")},
+                {"label": "Feb", "a": Decimal("0"), "b": Decimal("50")},
+            ],
+        }
+    )
+    visual = dashboard.cards_for(admin, NOW)[0]["visual"]
+    assert [(g["a_pct"], g["b_pct"]) for g in visual["groups"]] == [(100.0, 50.0), (0.0, 25.0)]
+    assert visual["groups"][0]["title"] == "Jan: 2026 $200, 2025 $100"
+    assert visual["replaces_rows"]
+    assert {"pairs", "bars"} == dashboard.PAGE_VISUALS
+
+
+def test_bars_visual_and_zero_max(client, admin, fake):
+    fake(
+        {
+            "kind": "bars",
+            "bars": [
+                {"label": "2025", "value": Decimal("0"), "current": False},
+                {"label": "2026", "value": Decimal("0"), "current": True},
+            ],
+        }
+    )
+    visual = dashboard.cards_for(admin, NOW)[0]["visual"]
+    assert [b["pct"] for b in visual["bars"]] == [0.0, 0.0]
+    assert visual["bars"][1]["title"] == "2026: $0"
+    body = client.get(reverse("reports_dashboard")).content.decode()
+    assert "Nothing in these dates." not in body
+    assert '<table class="sr-only">' in body
+
+
+def test_card_without_a_range_shows_no_picker(client, admin, fake):
+    fake({}, dates="none", default_preset="all")
+    body = client.get(reverse("reports_dashboard")).content.decode()
+    assert 'data-picker="range"' not in body
+
+
+def test_card_shows_its_trend(client, admin, fake):
+    report = fake({})
+    card = report.card([], None, NOW)
+    monkeypatched = replace(card, trend="−8%", trend_label="vs same days last year")
+    registry._REPORTS[FAKE] = replace(report, card=lambda r, rng, now: monkeypatched)
+    body = client.get(reverse("reports_dashboard")).content.decode()
+    assert "−8%" in body and "vs same days last year" in body

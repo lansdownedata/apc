@@ -1,0 +1,11 @@
+{% comment %}
+The year stepper on a report that reads one calendar year (Report.dates "year"): previous,
+the year, next. Plain links, so the URL keeps the view (?year=).
+{% endcomment %}
+<nav aria-label="Year" class="inline-flex items-center gap-1">
+  <a href="{{ nav.previous }}" aria-label="Previous year, {{ nav.previous_year }}"
+     class="grid place-items-center w-9 h-9 rounded-lg ring-1 ring-line bg-surface text-ink hover:bg-surface2 focus-gold"><i class="ti ti-chevron-left text-[15px]" aria-hidden="true"></i></a>
+  <span class="min-w-16 text-center text-[14px] font-semibold text-ink num" aria-current="page">{{ nav.label }}</span>
+  <a href="{{ nav.next }}" aria-label="Next year, {{ nav.next_year }}"
+     class="grid place-items-center w-9 h-9 rounded-lg ring-1 ring-line bg-surface text-ink hover:bg-surface2 focus-gold"><i class="ti ti-chevron-right text-[15px]" aria-hidden="true"></i></a>
+</nav>

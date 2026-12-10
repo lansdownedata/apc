@@ -1,0 +1,20 @@
+{% comment %}
+The ranked visual (Sales to date, Affiliate revenue): the top few, each with its amount and a
+bar for its size against the largest (dashboard._ranked()). Draws instead of the card's rows.
+{% endcomment %}
+<ol class="flex flex-col gap-3">
+  {% for i in v.items %}
+  <li class="flex flex-col gap-1.5">
+    <div class="flex items-baseline gap-2 min-w-0 text-[13px]">
+      {% if i.url %}<a href="{{ i.url }}" class="flex-1 min-w-0 truncate font-semibold text-ink rounded hover:text-goldd hover:underline underline-offset-4 focus-gold">{{ i.label }}</a>{% else %}<span class="flex-1 min-w-0 truncate font-semibold text-ink">{{ i.label }}</span>{% endif %}
+      {% if i.note %}<span class="hidden sm:inline shrink-0 text-[12px] text-muted num">{{ i.note }}</span>{% endif %}
+      <span class="shrink-0 font-semibold text-ink num">{{ i.text }}</span>
+    </div>
+    <div class="h-1.5 rounded-full bg-surface2 overflow-hidden" title="{{ i.label }}: {{ i.text }}" aria-hidden="true">
+      <span class="block h-full rounded-full bg-gold" style="width: {{ i.pct|stringformat:'.1f' }}%"></span>
+    </div>
+  </li>
+  {% empty %}
+  <li class="py-3.5 text-[13px] text-muted">{{ v.empty }}</li>
+  {% endfor %}
+</ol>
