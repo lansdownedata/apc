@@ -30,7 +30,15 @@ if TYPE_CHECKING:
 _TEXT_MAX = 255
 _COORD = Decimal("0.000001")
 _MAX_HEADCOUNT = 32767
-_RATE_CARD_FIELDS = ["trip_type", "vehicle", "rate", "min_hours", "hours"]
+_RATE_CARD_FIELDS = [
+    "trip_type",
+    "vehicle",
+    "rate",
+    "min_hours",
+    "hours",
+    "travel_hours",
+    "garage_hours",
+]
 
 
 def build(payload: dict, company: Company, *, summary: Summary) -> tuple[Lead, Reservation]:
@@ -122,6 +130,8 @@ def _apply_rate_card(reservation: Reservation, summary: Summary) -> None:
         vehicle.hourly_min_hours if summary.hourly else vehicle.transfer_min_hours
     )
     reservation.hours = 0
+    reservation.travel_hours = vehicle.travel_hours
+    reservation.garage_hours = vehicle.garage_hours
 
 
 def _write_stops_and_passengers(reservation: Reservation, payload: dict, summary: Summary) -> None:

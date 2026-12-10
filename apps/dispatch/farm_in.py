@@ -134,9 +134,11 @@ def is_hourly(payload: dict) -> bool:
 
 
 def price_quote(payload: dict) -> Decimal | None:
-    """Rate-card price of a payload: rate x the applicable minimum hours; None when unpriceable.
+    """Rate-card price of a payload: rate x (the applicable minimum hours + the vehicle's
+    travel and garage time, APC-142); None when unpriceable.
 
-    The same figure `farm_in_order.build` gives a new trip as its `line_total`.
+    The same figure `farm_in_order.build` gives a new trip as its `line_total`: each part
+    is cent-rounded on its own, as `Reservation.subtotal` does.
     """
     summary = summarize(payload)
     vehicle = summary.vehicle
@@ -145,7 +147,8 @@ def price_quote(payload: dict) -> Decimal | None:
     hours = vehicle.hourly_min_hours if summary.hourly else vehicle.transfer_min_hours
     if hours <= 0:
         return None
-    return (vehicle.rate * hours).quantize(_CENT)
+    parts = (hours, vehicle.travel_hours, vehicle.garage_hours)
+    return sum(((vehicle.rate * h).quantize(_CENT) for h in parts), Decimal("0.00"))
 
 
 def ensure_requester(payload: dict) -> tuple[Company, bool]:
