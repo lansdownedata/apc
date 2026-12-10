@@ -2180,3 +2180,18 @@ def test_a_stop_error_from_the_server_opens_the_row_it_is_about():
         helpers=("formatAddressLine",),
     )
     assert out == {"flight": [3, 2], "address": 1, "airport": 2}
+
+
+def test_enter_with_results_and_none_highlighted_picks_the_first():
+    out = _route_run(
+        """
+      const street = (line1) => ({ landmark_name: "", line1, city: "Washington", state: "DC",
+                                    postal: "20006" });
+      ed._stopResults[1] = { open: true, list: [street("800 16th St NW"), street("1 Elm St")],
+                             active: -1 };
+      ed.chooseStop(1, ed.stopRow(1).active);
+      out.address = ed.draft.stops[1].address;
+    """,
+        stops=[{"address": "Dulles"}, {"address": ""}, {"address": "Home"}],
+    )
+    assert out["address"].startswith("800 16th St NW")

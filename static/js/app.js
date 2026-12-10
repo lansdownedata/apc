@@ -3859,8 +3859,9 @@ function reservationEditor(opts = {}) {
      * an empty name, or the one this editor filled in last time for this stop (`autoName`,
      * client-only). A plain street clears that auto-filled name and leaves a typed one.
      * The shared formatAddressLine is untouched: the public widget and portals use it. */
+    /* `j` -1 (Enter with the list showing and nothing highlighted) takes the first result. */
     chooseStop(i, j) {
-      const row = this.stopRow(i); const r = row.list[j]; if (!r) return;
+      const row = this.stopRow(i); const r = row.list[j < 0 ? 0 : j]; if (!r) return;
       const s = this.draft.stops[i];
       const place = r.is_airport
         ? [r.airport_code, r.landmark_name].filter(Boolean).join(" - ")
