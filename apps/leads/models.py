@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
-from django.core.validators import MinValueValidator
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models.functions import Lower
 from django.utils import dateformat, timezone
@@ -80,6 +80,24 @@ class VehicleType(TimeStampedModel):
     rate = MoneyField(blank=True)  # per-hour rate for this vehicle (both trip types)
     hourly_min_hours = models.DecimalField(max_digits=5, decimal_places=2, default=0, blank=True)
     transfer_min_hours = models.DecimalField(max_digits=5, decimal_places=2, default=1, blank=True)
+    # APC-142: hours getting to and from the job, charged at `rate` on their own price
+    # lines. Cost, not service time: they never move a drop-off or the overtime clock.
+    travel_hours = models.DecimalField(
+        "Travel time (hours)",
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        blank=True,
+        validators=[MinValueValidator(0), MaxValueValidator(24)],
+    )
+    garage_hours = models.DecimalField(
+        "Garage time (hours)",
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        blank=True,
+        validators=[MinValueValidator(0), MaxValueValidator(24)],
+    )
     overtime_class = models.CharField(
         max_length=10,
         choices=OvertimeClass.choices,

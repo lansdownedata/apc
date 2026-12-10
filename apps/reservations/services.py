@@ -43,12 +43,14 @@ def solve_rate_from_cost(reservation: Reservation) -> Decimal | None:
     Rounding lands on the rate, not the derived total, which keeps it idempotent —
     re-applying to a saved trip returns the same number instead of walking the price up a
     dime at a time. For a transfer (`billed_hours == 1`) the rate *is* the total.
+
+    The price is spread over the travel and garage hours too, since they are charged at the
+    same rate (APC-142); without billed hours there is still nothing to solve.
     """
     target = reservation.target_price
-    hours = reservation.billed_hours
-    if target <= 0 or hours <= 0:
+    if target <= 0 or reservation.billed_hours <= 0:
         return None
-    return round_to_dime(target / hours)
+    return round_to_dime(target / (reservation.billed_hours + reservation.positioning_hours))
 
 
 def is_wedding_trip(reservation: Reservation) -> bool:

@@ -49,15 +49,21 @@ def _hours(hours: Decimal) -> str:
 
 
 def _kind(trip) -> str:
-    """ "Hourly, 4 hrs + 1 hr overtime" or "Transfer + 2 hrs overtime"."""
+    """ "Hourly, 4 hrs + 1 hr overtime" or "Transfer + 0.5 hrs travel + 2 hrs overtime".
+    Travel and garage time (APC-142) are named so the extra money reads as what it is."""
     hourly = trip.trip_type == "hourly"
     kind = "Hourly" if hourly else "Transfer"
     if hourly:
         billed = Decimal(trip.billed_hours)
         kind += f", {_hours(billed)} {'hr' if billed == 1 else 'hrs'}"
-    overtime = Decimal(trip.overtime_hours or 0)
-    if overtime > 0:
-        kind += f" + {_hours(overtime)} {'hr' if overtime == 1 else 'hrs'} overtime"
+    for hours, what in (
+        (trip.travel_hours, "travel"),
+        (trip.garage_hours, "garage"),
+        (trip.overtime_hours, "overtime"),
+    ):
+        hours = Decimal(hours or 0)
+        if hours > 0:
+            kind += f" + {_hours(hours)} {'hr' if hours == 1 else 'hrs'} {what}"
     return kind
 
 

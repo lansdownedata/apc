@@ -185,3 +185,14 @@ def test_pickup_at_for_a_pacific_trip_carries_the_pacific_offset():
     res.pickup_timezone = "America/Los_Angeles"
     res.save(update_fields=["pickup_timezone"])
     assert la_sync._pickup_at(res) == "2026-07-15T10:00:00-07:00"
+
+
+def test_travel_and_garage_time_never_reach_the_la_duration():
+    """APC-142: positioning is charged, not service time."""
+    res = _geocoded_reservation(
+        trip_type=Reservation.TripType.HOURLY,
+        hours=Decimal("3"),
+        travel_hours=Decimal("1"),
+        garage_hours=Decimal("1"),
+    )
+    assert la_sync.build_rate_lookup_payload(res)["scheduled_duration_in_minutes"] == 180
