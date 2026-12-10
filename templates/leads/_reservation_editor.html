@@ -330,171 +330,247 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
                 </label>
               </div>
             </div>
-            <div class="mt-2">
+            {% comment %}
+            One quiet line per stop (APC-143, option D): dot, type, place, airport code, time.
+            One row is open at a time. The uppercase type label is the type control on a middle
+            row (a menu, below, on <body>); the first and last rows are locked to Pickup and
+            Drop-off. A row folds when a street is picked or focus leaves it, and the next row
+            still missing an address opens. Every row's fields stay in the DOM (x-show): the
+            airline Tom Select and the time picker keep their instances.
+            {% endcomment %}
+            <div class="mt-2 -mx-3">
               <template x-for="(s, i) in draft.stops" :key="i">
-                <div class="flex gap-2.5">
-                  <div class="flex flex-col items-center pt-[7px]">
-                    <span class="w-2.5 h-2.5 rounded-full ring-2 ring-white shadow shrink-0"
-                          :class="i === 0 ? 'bg-gold' : (i === draft.stops.length - 1 ? 'bg-charcoal' : 'bg-slate-300')"></span>
-                    <span x-show="i < draft.stops.length - 1" class="route-line w-[2px] flex-1 min-h-[1rem] mt-1 -mb-1"></span>
-                  </div>
-                  {# the gap to the next stop sits inside the row, so the line above runs through it #}
-                  <div class="flex-1 min-w-0 pb-2">
-                    <div class="flex items-baseline gap-2 mb-0.5">
-                      <span class="text-[10px] font-medium uppercase tracking-wide"
-                            :class="i === 0 ? 'text-goldd' : (i === draft.stops.length - 1 ? 'text-ink' : 'text-muted')"
-                            x-text="stopTypeLabel(s.type)"></span>
-                      {# the endpoints happen at the trip's own times — echoed, never asked for twice #}
-                      <span x-show="stopTime(i, draft.stops.length)" class="text-[10.5px] text-muted num"
-                            x-text="stopTime(i, draft.stops.length)"></span>
-                      <span x-show="s.airportCode" x-cloak class="text-[10.5px] text-goldd num flex items-center gap-0.5">
-                        <i class="ti ti-plane text-[12px]"></i><span x-text="s.airportCode"></span>
-                      </span>
+                <div data-stop-row class="rounded-xl transition-colors" :class="openStop === i ? 'bg-surface2 my-1' : ''"
+                     @focusout="stopFocusOut(i, $event)">
+                  <div class="flex items-center gap-2 sm:gap-3 px-3 rounded-xl" :class="openStop === i ? '' : 'hover:bg-surface2'">
+                    <span aria-hidden="true" class="w-2.5 h-2.5 rounded-full shrink-0"
+                          :class="s.type === 'pickup' ? 'bg-gold' : (s.type === 'dropoff' ? 'bg-charcoal' : 'bg-surface border-2 border-slate-400')"></span>
+                    <div class="w-20 shrink-0 flex items-center">
+                      <template x-if="isEndStop(i)">
+                        <span class="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap"
+                              :class="s.type === 'pickup' ? 'text-goldd' : 'text-ink'"
+                              :title="i === 0 ? 'A trip always starts with a pickup' : 'A trip always ends with a drop-off'">
+                          <span x-text="stopTypeLabel(s.type)"></span><i class="ti ti-lock text-[11px] text-muted" aria-hidden="true"></i>
+                        </span>
+                      </template>
+                      <template x-if="!isEndStop(i)">
+                        <button type="button" :data-stop-type-btn="i" aria-haspopup="menu"
+                                :aria-expanded="typeMenu === i ? 'true' : 'false'"
+                                :aria-label="'Type: ' + stopTypeLabel(s.type) + '. Change type'"
+                                @click="toggleTypeMenu(i)"
+                                @keydown.escape="if (typeMenu === i) { $event.stopPropagation(); closeTypeMenu(true) }"
+                                class="-ml-2 inline-flex items-center gap-0.5 rounded-lg py-1 pl-2 pr-1 text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold"
+                                :class="(s.type === 'pickup' ? 'text-goldd' : (s.type === 'dropoff' ? 'text-ink' : 'text-muted')) + (typeMenu === i ? ' bg-surface' : '')">
+                          <span x-text="stopTypeLabel(s.type)"></span><i class="ti ti-chevron-down text-[12px] text-muted" aria-hidden="true"></i>
+                        </button>
+                      </template>
                     </div>
-                    <div class="flex items-center gap-1.5">
-                      {% comment %} An open list takes Escape for itself: the editor (and a drawer
-                         under it) stays. {% endcomment %}
-                      <div class="sa-search flex-1" @keydown.escape="if (stopRow(i).open) { $event.stopPropagation(); closeStopRow(i) }"
-                           @keydown.down.prevent="stopRow(i).list.length && (stopRow(i).active = (stopRow(i).active + 1) % stopRow(i).list.length)"
-                           @keydown.enter.prevent="chooseStop(i, stopRow(i).active)">
-                        <input x-model="s.address"
-                          :placeholder="i === 0 ? 'Pickup address' : (i === draft.stops.length - 1 ? 'Drop-off address' : 'Stop address')"
-                          autocomplete="off" data-1p-ignore data-lpignore="true"
-                          @input="onStopAddressInput(s)"
-                          @input.debounce.300ms="searchStop(i)"
-                          @focus="stopRow(i).list.length && (stopRow(i).open = true)"
-                          @blur="closeStopRow(i)"
-                          :data-stop-input="i"
-                          :data-field="i === 0 ? 'pickup' : (i === draft.stops.length - 1 ? 'dropoff' : null)"
-                          class="field text-[12.5px]">
-                        {% comment %}
-                        The suggestions open on <body>, like the Service dropdown: nested here, the
-                        step body's overflow cut the list off under the last stop once the panel
-                        fit its content (fix wave C, I-1). placeStopList() fixes it to the input
-                        and follows it on scroll and resize (`body > .sa-drop` in app.css). A
-                        mousedown anywhere on the list (a row, its scrollbar) keeps focus in the
-                        input, so the input's blur, which closes the list, never beats a pick
-                        or a scroll.
-                        {% endcomment %}
-                        <template x-teleport="body">
-                          <div class="sa-drop" data-stop-list role="listbox" x-show="editorOpen && step === 3 && stopRow(i).open" x-cloak
-                               x-effect="stopRow(i).open && placeStopList($el, i)"
-                               @scroll.window.capture="placeStopList($el, i)" @resize.window="placeStopList($el, i)"
-                               @mousedown.prevent
-                               @click.outside="closeStopRow(i)">
-                            <template x-for="(r, j) in stopRow(i).list" :key="j">
-                              {% include "components/_ac_result_row.html" with idx="j" active_expr="stopRow(i).active" choose_expr="chooseStop(i, j)" %}
-                            </template>
-                          </div>
+                    <button type="button" @click="toggleStop(i)" :data-stop-line="i"
+                            :aria-expanded="openStop === i ? 'true' : 'false'"
+                            class="flex-1 min-w-0 flex items-center gap-2 sm:gap-3 py-2.5 text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold">
+                      <span class="flex-1 min-w-0 truncate text-[12.5px]">
+                        <span x-show="stopMissing(i)" x-cloak class="font-semibold text-rose-600">Address missing</span>
+                        <span x-show="!stopMissing(i)" class="text-muted"><span class="font-medium" :class="(s.name || s.address) ? 'text-ink' : ''" x-text="s.name || s.address || 'No address yet'"></span><span x-show="s.name && s.address" x-text="' · ' + s.address"></span></span>
+                      </span>
+                      <span x-show="s.airportCode" x-cloak class="shrink-0 inline-flex items-center gap-0.5 text-[11px] text-goldd num">
+                        <i class="ti ti-plane text-[12px]" aria-hidden="true"></i><span x-text="s.airportCode"></span>
+                      </span>
+                      <span x-show="stopClock(i)" class="shrink-0 text-[12px] text-muted num" x-text="stopClock(i)"></span>
+                      <i class="ti ti-chevron-down shrink-0 text-[14px] text-muted transition-transform" :class="openStop === i ? 'rotate-180' : ''" aria-hidden="true"></i>
+                    </button>
+                  </div>
+                  <div x-show="openStop === i" class="px-3 pb-3 sm:pl-[34px]">
+                <div class="flex items-center gap-1.5">
+                  {% comment %} An open list takes Escape for itself: the editor (and a drawer
+                     under it) stays. {% endcomment %}
+                  <div class="sa-search flex-1" @keydown.escape="if (stopRow(i).open) { $event.stopPropagation(); closeStopRow(i) }"
+                       @keydown.down.prevent="stopRow(i).list.length && (stopRow(i).active = (stopRow(i).active + 1) % stopRow(i).list.length)"
+                       @keydown.enter.prevent="stopRow(i).open && stopRow(i).list.length ? chooseStop(i, stopRow(i).active) : foldStop(i)">
+                    <input x-model="s.address"
+                      :placeholder="stopTypeLabel(s.type) + ' address'" :aria-label="stopTypeLabel(s.type) + ' address'"
+                      autocomplete="off" data-1p-ignore data-lpignore="true"
+                      @input="onStopAddressInput(s)"
+                      @input.debounce.300ms="searchStop(i)"
+                      @focus="stopRow(i).list.length && (stopRow(i).open = true)"
+                      @blur="closeStopRow(i)"
+                      :data-stop-input="i"
+                      :data-field="i === 0 ? 'pickup' : (i === draft.stops.length - 1 ? 'dropoff' : null)"
+                      class="field text-[12.5px]">
+                    {% comment %}
+                    The suggestions open on <body>, like the Service dropdown: nested here, the
+                    step body's overflow cut the list off under the last stop once the panel
+                    fit its content (fix wave C, I-1). placeStopList() fixes it to the input
+                    and follows it on scroll and resize (`body > .sa-drop` in app.css). A
+                    mousedown anywhere on the list (a row, its scrollbar) keeps focus in the
+                    input, so the input's blur, which closes the list, never beats a pick
+                    or a scroll.
+                    {% endcomment %}
+                    <template x-teleport="body">
+                      <div class="sa-drop" data-stop-list role="listbox" x-show="editorOpen && step === 3 && stopRow(i).open" x-cloak
+                           x-effect="stopRow(i).open && placeStopList($el, i)"
+                           @scroll.window.capture="placeStopList($el, i)" @resize.window="placeStopList($el, i)"
+                           @mousedown.prevent
+                           @click.outside="closeStopRow(i)">
+                        <template x-for="(r, j) in stopRow(i).list" :key="j">
+                          {% include "components/_ac_result_row.html" with idx="j" active_expr="stopRow(i).active" choose_expr="chooseStop(i, j)" %}
                         </template>
                       </div>
-                      <button x-show="i !== 0 && i !== draft.stops.length - 1" @click="removeStop(i)" class="text-muted hover:text-rose-600 p-1">
-                        <i class="ti ti-trash text-[16px]"></i>
-                      </button>
-                    </div>
-                    <p x-cloak x-show="!(s.address || '').trim() && invalidField === (i === 0 ? 'pickup' : (i === draft.stops.length - 1 ? 'dropoff' : 'none'))"
-                       role="alert" class="mt-1 text-[11.5px] text-rose-600"
-                       x-text="i === 0 ? 'Enter the pickup address' : 'Enter the drop-off address'"></p>
-                    <div class="mt-1 flex items-start gap-1.5">
-                      <input x-model="s.name" placeholder="Place name or label (optional)"
-                        class="field flex-1 min-w-0 text-[12.5px]">
-                      {% comment %}
-                      Only the in-between stops carry a time of their own — and the wrapper,
-                      not the input, owns x-show: flatpickr hides the real input behind an
-                      altInput sibling, so hiding the input alone would leave the picker visible.
-                      {% endcomment %}
-                      <div class="shrink-0 w-[128px]" x-show="i !== 0 && i !== draft.stops.length - 1">
-                        <input type="text" data-flatpickr-time placeholder="Arrive"
-                          x-model="s.time" x-init="initFlatpickr($el)" x-effect="fpSync($el, s.time)"
-                          class="field text-[12.5px]">
-                      </div>
-                    </div>
-                    {% comment %}
-                    Flight row — only for a stop picked from the airport results (s.airport is
-                    the Airport pk; typing in the address clears it). The airline select is a
-                    Tom Select inside this x-for, so each row enhances its own element; the
-                    generated id is dropped first so rows don't share one. x-effect keeps the
-                    picker in step with the draft when a saved stop is opened for editing.
-                    {% endcomment %}
-                    <div x-show="s.airport" x-cloak class="mt-1.5 flex items-center gap-1.5">
-                      <div class="flex-1 min-w-0"
-                           x-init="$el.querySelector('select').removeAttribute('id'); initTomSelects($el)"
-                           x-effect="const el = $el.querySelector('select'); if (el && el.tomselect && el.tomselect.getValue() !== String(s.airline || '')) el.tomselect.setValue(String(s.airline || ''), true)"
-                           @change="s.airline = $event.target.value">
-                        {% include "components/searchable_select.html" with name="airline" field_id="f-res-airline" options=airline_options empty_label="Airline" %}
-                      </div>
-                      {# the wrapper owns the width: .field is width:100% and app.css loads after Tailwind #}
-                      {% comment %} pattern accepts both digits (real carrier) and a tail number like "N561FX"
-                         (seeded Private carrier) — see Stop.flight_number / drafts.TAIL_RE. {% endcomment %}
-                      <div class="shrink-0 w-[110px]">
-                        <input x-model="s.flight" :inputmode="isPrivateAirline(i) ? 'text' : 'numeric'"
-                          pattern="[0-9A-Za-z]*" maxlength="6"
-                          :placeholder="isPrivateAirline(i) ? 'Tail #' : 'Flight #'"
-                          class="field text-[12.5px] num">
-                      </div>
-                      {% comment %} A middle stop chooses which side of the flight it meets;
-                           the ends are fixed by position (mirrored server-side). {% endcomment %}
-                      <div x-show="i !== 0 && i !== draft.stops.length - 1"
-                           class="shrink-0 inline-flex rounded-lg ring-1 ring-line overflow-hidden">
-                        <button type="button" @click="s.direction = 'arrival'"
-                                :class="s.direction === 'arrival' ? 'bg-goldl text-goldd font-semibold' : 'text-muted hover:text-ink'"
-                                class="px-2 py-1.5 text-[11.5px] font-medium inline-flex items-center gap-1">
-                          <i class="ti ti-plane-arrival text-[13px]"></i> Arriving
-                        </button>
-                        <button type="button" @click="s.direction = 'departure'"
-                                :class="s.direction === 'departure' ? 'bg-goldl text-goldd font-semibold' : 'text-muted hover:text-ink'"
-                                class="px-2 py-1.5 text-[11.5px] font-medium inline-flex items-center gap-1">
-                          <i class="ti ti-plane-departure text-[13px]"></i> Departing
-                        </button>
-                      </div>
-                      {% if flight_verify_enabled %}
-                      {% comment %} Verify → becomes the pill once checked; any edit to the key reverts it (spec §7.3).
-                         Never offered for the Private carrier — a tail number has no scheduled flight
-                         number for aviationstack to look up (2026-08-29 §3). {% endcomment %}
-                      <button type="button" x-show="!verifyPill(i) && s.airportCode && s.airportCode.length === 3 && s.hasScheduledService && !isPrivateAirline(i)"
-                              @click="verifyStop(i)" :disabled="!canVerify(i)" :title="verifyReason(i)"
-                              class="btn-ghost shrink-0 text-[12px] font-medium text-muted hover:text-ink px-2.5 py-2 rounded-lg ring-1 ring-line inline-flex items-center gap-1 disabled:opacity-45 disabled:cursor-not-allowed">
-                        <i class="ti text-[14px]" :class="s.verifying ? 'ti-loader-2 animate-spin' : (stopDirection(i) === 'departure' ? 'ti-plane-departure' : 'ti-plane-arrival')"></i> Verify
-                      </button>
-                      <button type="button" x-show="verifyPill(i)" x-cloak @click="verifyStop(i)"
-                              :class="FLIGHT_CHIP_BASE + ' ' + (verifyPill(i) ? verifyPill(i).chip : '')"
-                              :title="verifyPill(i) ? verifyPill(i).detail : ''" class="shrink-0 px-2 py-1">
-                        <i class="ti text-[13px]" :class="verifyPill(i) ? verifyPill(i).icon : ''"></i>
-                        <span x-text="verifyPill(i) ? verifyPill(i).label : ''"></span>
-                        <i class="ti ti-refresh text-[12px] opacity-60"></i>
-                      </button>
-                      {% endif %}
-                    </div>
-                    {% if flight_verify_enabled %}
-                    {% comment %} The pill's warning (feedback A7): a flight that moves the other way
-                       here, or none found. Read-only; it never blocks Next or Save, and it goes
-                       with the pill when anything in the flight's key changes. {% endcomment %}
-                    <p x-show="verifyPill(i) && verifyPill(i).warning" x-cloak role="status"
-                       class="mt-1.5 flex items-start gap-1.5 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
-                      <i class="ti ti-alert-triangle text-[13px] mt-px"></i>
-                      <span x-text="verifyPill(i) ? verifyPill(i).warning : ''"></span>
-                    </p>
-                    {% comment %} A pickup set before its flight lands (2026-12-05): a warning, never a block. {% endcomment %}
-                    <template x-if="i === 0 && pickupBeforeLanding()">
-                      <div role="status" data-landing-warning
-                           class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
-                        <span class="flex items-start gap-1.5"><i class="ti ti-alert-triangle text-[13px] mt-px"></i>
-                          <span x-text="landingWarningText()"></span></span>
-                        <button type="button" @click="matchLanding()"
-                                class="ml-auto rounded-full ring-1 ring-amber-600/30 bg-white px-2.5 py-0.5 font-semibold text-amber-800 transition-colors hover:ring-amber-600/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold">Match landing time</button>
-                      </div>
                     </template>
-                    {% endif %}
-                    <input x-show="i !== 0 && i !== draft.stops.length - 1" x-model="s.note"
-                      placeholder="Note (e.g. 20-min photo stop)"
-                      class="field mt-1 text-[11.5px] py-1.5 text-muted">
+                  </div>
+                </div>
+                <p x-cloak x-show="!(s.address || '').trim() && invalidField === (i === 0 ? 'pickup' : (i === draft.stops.length - 1 ? 'dropoff' : 'none'))"
+                   role="alert" class="mt-1 text-[11.5px] text-rose-600"
+                   x-text="i === 0 ? 'Enter the pickup address' : 'Enter the drop-off address'"></p>
+                <div class="mt-1 flex items-start gap-1.5">
+                  <input x-model="s.name" placeholder="Place name or label (optional)" aria-label="Place name"
+                    @keydown.enter.prevent="foldStop(i)"
+                    class="field flex-1 min-w-0 text-[12.5px]">
+                  {% comment %}
+                  Only the in-between stops carry a time of their own — and the wrapper,
+                  not the input, owns x-show: flatpickr hides the real input behind an
+                  altInput sibling, so hiding the input alone would leave the picker visible.
+                  {% endcomment %}
+                  <div class="shrink-0 w-[128px]" x-show="i !== 0 && i !== draft.stops.length - 1">
+                    <input type="text" data-flatpickr-time placeholder="Arrive"
+                      x-model="s.time" x-init="initFlatpickr($el)" x-effect="fpSync($el, s.time)"
+                      class="field text-[12.5px]">
+                  </div>
+                </div>
+                {% comment %}
+                Flight row — only for a stop picked from the airport results (s.airport is
+                the Airport pk; typing in the address clears it). The airline select is a
+                Tom Select inside this x-for, so each row enhances its own element; the
+                generated id is dropped first so rows don't share one. x-effect keeps the
+                picker in step with the draft when a saved stop is opened for editing.
+                {% endcomment %}
+                <div x-show="s.airport" x-cloak class="mt-1.5 flex items-center gap-1.5">
+                  <div class="flex-1 min-w-0"
+                       x-init="$el.querySelector('select').removeAttribute('id'); initTomSelects($el)"
+                       x-effect="const el = $el.querySelector('select'); if (el && el.tomselect && el.tomselect.getValue() !== String(s.airline || '')) el.tomselect.setValue(String(s.airline || ''), true)"
+                       @change="s.airline = $event.target.value">
+                    {% include "components/searchable_select.html" with name="airline" field_id="f-res-airline" options=airline_options empty_label="Airline" %}
+                  </div>
+                  {# the wrapper owns the width: .field is width:100% and app.css loads after Tailwind #}
+                  {% comment %} pattern accepts both digits (real carrier) and a tail number like "N561FX"
+                     (seeded Private carrier) — see Stop.flight_number / drafts.TAIL_RE. {% endcomment %}
+                  <div class="shrink-0 w-[110px]">
+                    <input x-model="s.flight" :data-stop-flight="i" aria-label="Flight number" :inputmode="isPrivateAirline(i) ? 'text' : 'numeric'"
+                      pattern="[0-9A-Za-z]*" maxlength="6"
+                      :placeholder="isPrivateAirline(i) ? 'Tail #' : 'Flight #'"
+                      class="field text-[12.5px] num">
+                  </div>
+                  {% comment %} A middle stop chooses which side of the flight it meets;
+                       the ends are fixed by position (mirrored server-side). {% endcomment %}
+                  <div x-show="i !== 0 && i !== draft.stops.length - 1"
+                       class="shrink-0 inline-flex rounded-lg ring-1 ring-line overflow-hidden">
+                    <button type="button" @click="s.direction = 'arrival'"
+                            :class="s.direction === 'arrival' ? 'bg-goldl text-goldd font-semibold' : 'text-muted hover:text-ink'"
+                            class="px-2 py-1.5 text-[11.5px] font-medium inline-flex items-center gap-1">
+                      <i class="ti ti-plane-arrival text-[13px]"></i> Arriving
+                    </button>
+                    <button type="button" @click="s.direction = 'departure'"
+                            :class="s.direction === 'departure' ? 'bg-goldl text-goldd font-semibold' : 'text-muted hover:text-ink'"
+                            class="px-2 py-1.5 text-[11.5px] font-medium inline-flex items-center gap-1">
+                      <i class="ti ti-plane-departure text-[13px]"></i> Departing
+                    </button>
+                  </div>
+                  {% if flight_verify_enabled %}
+                  {% comment %} Verify → becomes the pill once checked; any edit to the key reverts it (spec §7.3).
+                     Never offered for the Private carrier — a tail number has no scheduled flight
+                     number for aviationstack to look up (2026-08-29 §3). {% endcomment %}
+                  <button type="button" x-show="!verifyPill(i) && s.airportCode && s.airportCode.length === 3 && s.hasScheduledService && !isPrivateAirline(i)"
+                          @click="verifyStop(i)" :disabled="!canVerify(i)" :title="verifyReason(i)"
+                          class="btn-ghost shrink-0 text-[12px] font-medium text-muted hover:text-ink px-2.5 py-2 rounded-lg ring-1 ring-line inline-flex items-center gap-1 disabled:opacity-45 disabled:cursor-not-allowed">
+                    <i class="ti text-[14px]" :class="s.verifying ? 'ti-loader-2 animate-spin' : (stopDirection(i) === 'departure' ? 'ti-plane-departure' : 'ti-plane-arrival')"></i> Verify
+                  </button>
+                  <button type="button" x-show="verifyPill(i)" x-cloak @click="verifyStop(i)"
+                          :class="FLIGHT_CHIP_BASE + ' ' + (verifyPill(i) ? verifyPill(i).chip : '')"
+                          :title="verifyPill(i) ? verifyPill(i).detail : ''" class="shrink-0 px-2 py-1">
+                    <i class="ti text-[13px]" :class="verifyPill(i) ? verifyPill(i).icon : ''"></i>
+                    <span x-text="verifyPill(i) ? verifyPill(i).label : ''"></span>
+                    <i class="ti ti-refresh text-[12px] opacity-60"></i>
+                  </button>
+                  {% endif %}
+                </div>
+                {% if flight_verify_enabled %}
+                {% comment %} The pill's warning (feedback A7): a flight that moves the other way
+                   here, or none found. Read-only; it never blocks Next or Save, and it goes
+                   with the pill when anything in the flight's key changes. {% endcomment %}
+                <p x-show="verifyPill(i) && verifyPill(i).warning" x-cloak role="status"
+                   class="mt-1.5 flex items-start gap-1.5 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
+                  <i class="ti ti-alert-triangle text-[13px] mt-px"></i>
+                  <span x-text="verifyPill(i) ? verifyPill(i).warning : ''"></span>
+                </p>
+                {% comment %} A pickup set before its flight lands (2026-12-05): a warning, never a block. {% endcomment %}
+                <template x-if="i === 0 && pickupBeforeLanding()">
+                  <div role="status" data-landing-warning
+                       class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
+                    <span class="flex items-start gap-1.5"><i class="ti ti-alert-triangle text-[13px] mt-px"></i>
+                      <span x-text="landingWarningText()"></span></span>
+                    <button type="button" @click="matchLanding()"
+                            class="ml-auto rounded-full ring-1 ring-amber-600/30 bg-white px-2.5 py-0.5 font-semibold text-amber-800 transition-colors hover:ring-amber-600/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold">Match landing time</button>
+                  </div>
+                </template>
+                {% endif %}
+                <input x-show="i !== 0 && i !== draft.stops.length - 1" x-model="s.note" aria-label="Note"
+                  @keydown.enter.prevent="foldStop(i)"
+                  placeholder="Note (e.g. 20-min photo stop)"
+                  class="field mt-1 text-[11.5px] py-1.5 text-muted">
+                    <div class="mt-2 -ml-2 flex flex-wrap items-center gap-1">
+                      <button type="button" @click="moveStop(i, -1)" :data-stop-up="i" aria-label="Move up"
+                              :disabled="isEndStop(i) || i <= 1"
+                              :title="isEndStop(i) ? 'The first and last stop stay in place' : 'Move up'"
+                              class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent">
+                        <i class="ti ti-chevron-up text-[15px]" aria-hidden="true"></i>
+                      </button>
+                      <button type="button" @click="moveStop(i, 1)" :data-stop-down="i" aria-label="Move down"
+                              :disabled="isEndStop(i) || i >= draft.stops.length - 2"
+                              :title="isEndStop(i) ? 'The first and last stop stay in place' : 'Move down'"
+                              class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent">
+                        <i class="ti ti-chevron-down text-[15px]" aria-hidden="true"></i>
+                      </button>
+                      <button type="button" @click="insertStopAt(i === draft.stops.length - 1 ? i : i + 1)"
+                              class="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-semibold text-muted transition-colors hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold">
+                        <i class="ti ti-plus text-[14px]" aria-hidden="true"></i>
+                        <span x-text="i === draft.stops.length - 1 ? 'Add stop before' : 'Add stop after'"></span>
+                      </button>
+                      <button type="button" x-show="!isEndStop(i)" @click="removeStop(i)"
+                              class="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-semibold text-muted transition-colors hover:bg-surface hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold">
+                        <i class="ti ti-trash text-[14px]" aria-hidden="true"></i> Remove
+                      </button>
+                    </div>
                   </div>
                 </div>
               </template>
             </div>
-            <button type="button" @click="addStop()" class="btn-ghost ml-5 inline-flex items-center gap-1.5 text-[12px] font-semibold text-muted hover:text-ink hover:bg-surface2 px-2.5 py-1.5 rounded-lg ring-1 ring-line focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold">
-              <i class="ti ti-plus text-[14px]"></i> Add stop
+            <button type="button" @click="addStop()" class="btn-ghost mt-1 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-semibold text-muted transition-colors hover:bg-surface2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold">
+              <i class="ti ti-plus text-[14px]" aria-hidden="true"></i> Add stop
             </button>
+            {% comment %}
+            The type menu of the middle row in `typeMenu`, on <body> like the suggestions so the
+            step body's scroll cannot cut it off. Picking a type, Escape or a click elsewhere
+            closes it and leaves the row open or folded as it was.
+            {% endcomment %}
+            <template x-teleport="body">
+              <div data-stop-type-menu role="menu" aria-label="Stop type" class="stop-menu"
+                   x-show="editorOpen && step === 3 && typeMenu !== null" x-cloak
+                   x-effect="typeMenu !== null && placeTypeMenu($el)"
+                   @scroll.window.capture="typeMenu !== null && placeTypeMenu($el)" @resize.window="typeMenu !== null && placeTypeMenu($el)"
+                   @click.outside="if (typeMenu !== null && !$event.target.closest('[data-stop-type-btn]')) closeTypeMenu()"
+                   @keydown.escape.stop.prevent="closeTypeMenu(true)"
+                   @keydown.down.prevent="moveTypeFocus($event, 1)" @keydown.up.prevent="moveTypeFocus($event, -1)">
+                <template x-for="t in stopTypes" :key="t">
+                  <button type="button" role="menuitemradio" @click="setStopType(typeMenu, t)"
+                          :aria-checked="typeMenu !== null && draft.stops[typeMenu] && draft.stops[typeMenu].type === t ? 'true' : 'false'"
+                          class="flex w-full items-center gap-2 rounded-lg p-2 text-left text-[12.5px] text-ink transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:bg-surface2">
+                    <span aria-hidden="true" class="w-2.5 h-2.5 rounded-full shrink-0"
+                          :class="t === 'pickup' ? 'bg-gold' : (t === 'dropoff' ? 'bg-charcoal' : 'bg-surface border-2 border-slate-400')"></span>
+                    <span x-text="stopTypeLabel(t)" :class="typeMenu !== null && draft.stops[typeMenu] && draft.stops[typeMenu].type === t ? 'font-semibold' : ''"></span>
+                    <i x-show="typeMenu !== null && draft.stops[typeMenu] && draft.stops[typeMenu].type === t" class="ti ti-check ml-auto text-[14px] text-goldd" aria-hidden="true"></i>
+                  </button>
+                </template>
+              </div>
+            </template>
           </div>
         </section>
 

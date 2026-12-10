@@ -3792,6 +3792,12 @@ function reservationEditor(opts = {}) {
       if (i === len - 1) return staffClock(this.draft.dropoffTime);
       return "";
     },
+    /* The time a folded row shows: the trip's own at the ends, a middle stop's own. */
+    stopClock(i) {
+      const n = this.draft.stops.length, s = this.draft.stops[i];
+      if (i === 0 || i === n - 1) return this.stopTime(i, n);
+      return s.time ? staffClock(s.time) : "";
+    },
     /** Hourly drop-off is derived from hours — read out rather than edited. */
     dropoffLabel() {
       const d = this.draft.dropoffDate, t = this.draft.dropoffTime;
