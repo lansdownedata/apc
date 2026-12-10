@@ -13,6 +13,12 @@ from apps.audit.children import track_children
 
 from .models import FlightDirection, Reservation, Stop
 
+_REVERSED_TYPE = {
+    Stop.StopType.PICKUP: Stop.StopType.DROPOFF,
+    Stop.StopType.DROPOFF: Stop.StopType.PICKUP,
+    Stop.StopType.STOP: Stop.StopType.STOP,
+}
+
 
 @transaction.atomic
 def reverse_route(reservation: Reservation, *, propagate: bool = False) -> Reservation:
@@ -24,6 +30,9 @@ def reverse_route(reservation: Reservation, *, propagate: bool = False) -> Reser
       a middle airport stop keeps the side the agent chose.
     - A flight cache row on a stop whose direction flipped is dropped — it answered a
       question ("UA 123 arriving at IAD") that no longer applies.
+    - Types swap with the direction of travel (APC-143): a pickup becomes a drop-off and
+      back, a plain stop stays a stop, so the new first stop is the Pickup and the new
+      last the Drop-off.
     - Intermediate `scheduled_time`s are cleared (they would otherwise run backwards);
       the endpoints take the trip's own pickup / drop-off time, matching
       `drafts._derive_endpoint_stop_times`.
@@ -38,6 +47,7 @@ def reverse_route(reservation: Reservation, *, propagate: bool = False) -> Reser
             stop.sequence = last - i
 
         for stop in stops:
+            stop.stop_type = _REVERSED_TYPE[stop.stop_type]
             before = stop.flight_direction
             if stop.airport_id is None:
                 stop.flight_direction = ""
@@ -57,7 +67,7 @@ def reverse_route(reservation: Reservation, *, propagate: bool = False) -> Reser
                 stop.scheduled_time = None
 
         Stop.objects.bulk_update(
-            stops, ["sequence", "flight_direction", "flight_id", "scheduled_time"]
+            stops, ["sequence", "stop_type", "flight_direction", "flight_id", "scheduled_time"]
         )
     reservation.refresh_pickup_timezone()
 

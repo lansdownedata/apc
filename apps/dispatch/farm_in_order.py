@@ -22,7 +22,7 @@ from apps.core.phone import to_e164
 from apps.dispatch import farm_in
 from apps.leads.models import Lead
 from apps.reservations.flights import link_flights
-from apps.reservations.models import Passenger, Reservation, Stop
+from apps.reservations.models import Passenger, Reservation, Stop, position_type
 
 if TYPE_CHECKING:
     from apps.dispatch.farm_in import Summary
@@ -132,6 +132,7 @@ def _write_stops_and_passengers(reservation: Reservation, payload: dict, summary
         Stop(
             reservation=reservation,
             sequence=i,
+            stop_type=position_type(i, len(stops)),
             address=s["address"],
             note=s["note"],
             name=s["name"],

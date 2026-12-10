@@ -251,3 +251,11 @@ def test_apply_update_locks_the_reservation_row_before_writing(sedan):
         if q["sql"].startswith("UPDATE") and Reservation._meta.db_table in q["sql"]
     )
     assert first_lock < first_res_write
+
+
+def test_build_types_the_stops_by_position(sedan):
+    """GNet has no stop types: the ends are the pickup and drop-off, the rest are stops."""
+    payload = sample_payload()
+    payload["locations"]["stops"] = [{"address": "First stop", "stopNumber": "1"}]
+    stops = _req(payload).reservation.stops.order_by("sequence")
+    assert [s.stop_type for s in stops] == ["pickup", "stop", "dropoff"]

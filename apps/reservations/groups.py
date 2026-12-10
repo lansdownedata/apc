@@ -143,6 +143,7 @@ def _write_stops(target: Reservation, stops: list[Stop]) -> None:
                 Stop(
                     reservation=target,
                     sequence=s.sequence,
+                    stop_type=s.stop_type,
                     address=s.address,
                     note=s.note,
                     name=s.name,

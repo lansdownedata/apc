@@ -28,7 +28,7 @@ from apps.notifications.models import Notification
 from apps.planners.services import RequestRefused
 from apps.public.wedding import format_clock
 from apps.reservations.flights import link_flights
-from apps.reservations.models import Passenger, Reservation, Stop
+from apps.reservations.models import Passenger, Reservation, Stop, position_type
 from apps.reservations.passengers import NAME_MAX
 from apps.tasks.models import Task
 
@@ -198,6 +198,7 @@ def request_trip(account: CustomerAccount, data: dict) -> Lead:
                     Stop(
                         reservation=reservation,
                         sequence=i,
+                        stop_type=position_type(i, len(stops)),
                         address=s.get("address", ""),
                         latitude=s.get("lat"),
                         longitude=s.get("lng"),

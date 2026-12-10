@@ -13,7 +13,7 @@ from apps.core.clock import staff_clock
 from apps.leads.models import Lead, ServiceType
 from apps.notifications.models import Notification
 from apps.reservations.flights import link_flights
-from apps.reservations.models import Reservation, Stop
+from apps.reservations.models import Reservation, Stop, position_type
 
 from .wedding import build_notes, is_time_sensitive, wedding_answers
 
@@ -62,6 +62,7 @@ def create_lead_from_booking(data: dict) -> Lead:
                     Stop(
                         reservation=reservation,
                         sequence=i,
+                        stop_type=position_type(i, len(stops)),
                         address=s.get("address", ""),
                         latitude=s.get("lat"),
                         longitude=s.get("lng"),

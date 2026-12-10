@@ -170,3 +170,76 @@ def airport_pk():
     from apps.addresses.factories import AirportFactory
 
     return AirportFactory().pk
+
+
+# --- every other writer -------------------------------------------------------------
+
+
+def _typed_trip(*kinds):
+    trip = ReservationFactory(stops=[])
+    for i, kind in enumerate(kinds):
+        Stop.objects.create(reservation=trip, sequence=i, address=f"S{i}", stop_type=kind)
+    return trip
+
+
+def test_reverse_swaps_pickups_and_dropoffs_and_keeps_stops():
+    """Coming back, where a passenger was dropped is where they are picked up."""
+    from apps.reservations.routing import reverse_route
+
+    trip = _typed_trip("pickup", "dropoff", "stop", "dropoff")
+    reverse_route(trip)
+    rows = list(trip.stops.order_by("sequence").values_list("address", "stop_type"))
+    assert rows == [("S3", "pickup"), ("S2", "stop"), ("S1", "pickup"), ("S0", "dropoff")]
+
+
+def test_reverse_swaps_a_middle_pickup_and_dropoff():
+    from apps.reservations.routing import reverse_route
+
+    trip = _typed_trip("pickup", "pickup", "dropoff", "dropoff")
+    reverse_route(trip)
+    assert _types(trip) == ["pickup", "pickup", "dropoff", "dropoff"]
+    assert list(trip.stops.order_by("sequence").values_list("address", flat=True)) == [
+        "S3",
+        "S2",
+        "S1",
+        "S0",
+    ]
+
+
+def test_a_clone_copies_each_stop_type():
+    from apps.reservations import groups
+
+    trip = _typed_trip("pickup", "dropoff", "stop", "dropoff")
+    clone = groups.clone_reservation(trip, sort_order=1)
+    assert _types(clone) == ["pickup", "dropoff", "stop", "dropoff"]
+
+
+def test_a_public_booking_types_its_stops_by_position():
+    from apps.public.services import create_lead_from_booking
+
+    lead = create_lead_from_booking(
+        {
+            "name": "Jane Rider",
+            "email": "jane@example.com",
+            "stops": [{"address": "A"}, {"address": "B"}, {"address": "C"}],
+        }
+    )
+    assert _types(lead.reservations.get()) == ["pickup", "stop", "dropoff"]
+
+
+def test_a_customer_request_types_its_stops_by_position():
+    from apps.contacts.factories import ContactFactory
+    from apps.customers.factories import CustomerAccountFactory
+    from apps.customers.requests import request_trip
+
+    account = CustomerAccountFactory(contact=ContactFactory(phone="+17035550188"))
+    lead = request_trip(
+        account,
+        {
+            "trip_type": "transfer",
+            "passengers": 1,
+            "rider": "me",
+            "stops": [{"address": "A"}, {"address": "B"}, {"address": "C"}],
+        },
+    )
+    assert _types(lead.reservations.get()) == ["pickup", "stop", "dropoff"]
