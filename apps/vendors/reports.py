@@ -5,7 +5,7 @@ Charged is the trip's sale (`reports.sales`, so it matches Sales to date), $0 on
 trip that kept nothing (the affiliate may still have been paid). Paid out is the
 payable marked Paid, at its invoice amount when one is on file, else the expected amount.
 Still owed is every other payable at the same figure, and the agreed payout for a trip not
-in review yet (no payable)."""
+in review yet (no payable; a plain cancellation never gets one, so it owes nothing)."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from apps.reports.ranges import DateRange
 from apps.reports.registry import Card, Column, Row
 from apps.reports.revenue import TOP, percent, share
 from apps.reports.sales import ZERO, sale_lines, sold_trips
+from apps.reservations.models import Reservation
 
 AFFILIATE_COLUMNS = (
     Column("affiliate", "Affiliate", visible=True),
@@ -105,7 +106,9 @@ def affiliate_rows(rng: DateRange, now: datetime) -> list[Row]:
         tally.days.append(a.reservation.pickup_date)
         payable = getattr(a, "payable", None)
         if payable is None:
-            tally.owed += Decimal(a.payout or 0)
+            # A plain cancellation gets no payable (`payables.ensure_payable`): owes nothing.
+            if a.reservation.trip_status != Reservation.TripStatus.CANCELLED:
+                tally.owed += Decimal(a.payout or 0)
         elif payable.status == AffiliatePayable.Status.PAID:
             tally.paid += _bill(payable)
         else:

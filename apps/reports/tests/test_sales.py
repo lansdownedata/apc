@@ -8,6 +8,7 @@ import pytest
 from django.urls import reverse
 
 from apps.contacts.factories import CompanyFactory, ContactFactory
+from apps.customers.receipts import customer_total
 from apps.leads.factories import LeadFactory
 from apps.leads.models import Lead
 from apps.payments.factories import ChargeFactory, PaymentPlanFactory
@@ -99,7 +100,23 @@ def test_a_reversed_trip_does_not_count():
     assert sale_lines(JAN1, DEC31) == []
 
 
-def test_a_plain_cancellation_counts_nothing():
+def test_a_cancellation_that_kept_money_counts_what_the_order_shows():
+    """Cancelled by a status change (drawer, GNet, driver link) with a trip charge kept:
+    the order page shows that money, so the reports do too."""
+    trip = booked_trip(trip_status=S.CANCELLED)
+    PaymentPlanFactory(lead=trip.lead, quote_total=Decimal("200.00"))
+    ChargeFactory(
+        plan=trip.lead.payment,
+        kind=Charge.Kind.TRIP,
+        reservation=trip,
+        status=Charge.Status.SUCCEEDED,
+        amount=Decimal("60.00"),
+    )
+    assert _amounts() == {trip.pk: Decimal("60.00")}
+    assert customer_total(trip) == Decimal("60.00")
+
+
+def test_a_cancellation_that_kept_nothing_counts_nothing():
     trip = booked_trip(trip_status=S.CANCELLED)
     PaymentPlanFactory(lead=trip.lead, quote_total=Decimal("200.00"))
     ChargeFactory(plan=trip.lead.payment, status=Charge.Status.SUCCEEDED, amount=Decimal("100.00"))

@@ -4,7 +4,8 @@ read, so Sales to date, Sales by month and Sales by year can never disagree.
 A sale is a trip on an order that booked (Booked, or Lost because a booked order was
 cancelled), not reversed, priced at the figure staff and the customer see for it
 (`customers.receipts.customer_total`): the trip's live total, overtime included, or on a
-late cancel not yet processed the money kept. A plain cancellation counts nothing. Each
+cancellation (or a late cancel not yet processed) the money kept, which is $0 when the
+customer got it all back. Each
 sale falls on the trip's own local pickup date, so no UTC maths happens here."""
 
 from __future__ import annotations
@@ -57,7 +58,6 @@ def sold_trips(start: date, end: date):
             pickup_date__lte=end,
         )
         .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
-        .exclude(trip_status=Reservation.TripStatus.CANCELLED)
         .select_related("lead__contact__company", "review")
         .order_by("pickup_date", "pk")
     )

@@ -11,7 +11,8 @@ from apps.accounts.factories import UserFactory
 from apps.accounts.models import User
 from apps.dispatch.factories import AssignmentFactory
 from apps.dispatch.models import Assignment
-from apps.payments.models import AffiliatePayable
+from apps.payments.factories import ChargeFactory, PaymentPlanFactory
+from apps.payments.models import AffiliatePayable, Charge
 from apps.reports import registry
 from apps.reports.query import ReportQuery
 from apps.reports.ranges import resolve
@@ -171,3 +172,27 @@ def test_a_paid_affiliate_on_a_trip_that_kept_nothing_still_shows():
     )
     assert row.cells["margin"] == "−$100.00"
     assert row.cells["margin_pct"] == ""
+
+
+def test_a_plain_cancellation_owes_the_affiliate_nothing():
+    """A cancelled trip still holding a confirmed farm-out (and kept money) is charged
+    what was kept, but nothing is owed: processing never makes a payable for it."""
+    v = VendorFactory(name="Acme Limo")
+    trip = booked_trip(date(2026, 5, 1), trip_status=S.CANCELLED)
+    PaymentPlanFactory(lead=trip.lead, quote_total=Decimal("200.00"))
+    ChargeFactory(
+        plan=trip.lead.payment,
+        kind=Charge.Kind.TRIP,
+        reservation=trip,
+        status=Charge.Status.SUCCEEDED,
+        amount=Decimal("60.00"),
+    )
+    AssignmentFactory(
+        reservation=trip, vendor=v, status=Assignment.Status.CONFIRMED, payout="100.00"
+    )
+    (row,) = reports.affiliate_rows(YTD, NOW)
+    assert (row.cells["charged"], row.cells["paid"], row.cells["owed"]) == (
+        "$60.00",
+        "$0.00",
+        "$0.00",
+    )
