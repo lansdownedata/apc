@@ -118,3 +118,94 @@ def test_zero_positioning_lines_are_omitted():
     labels = [line.label for line in _trip(garage_hours=0).price_lines()]
     assert "Travel time (0.5 hrs)" in labels
     assert not any(label.startswith("Garage time") for label in labels)
+
+
+# --- the editor's read and write side ------------------------------------------------
+
+
+def _payload(**over):
+    base = {
+        "tripType": "transfer",
+        "date": "2026-07-04",
+        "time": "10:00",
+        "vehicle": "",
+        "pax": 2,
+        "rate": 100,
+        "hours": 0,
+        "minHours": 1,
+        "stops": [{"address": "Dulles", "note": ""}, {"address": "The Ritz", "note": ""}],
+    }
+    base.update(over)
+    return base
+
+
+def test_draft_saves_travel_and_garage():
+    from apps.leads.factories import LeadFactory
+    from apps.reservations.drafts import save_reservation_from_draft
+
+    trip = save_reservation_from_draft(LeadFactory(), _payload(travelHours="0.5", garageHours="1"))
+    trip.refresh_from_db()
+    assert trip.travel_hours == Decimal("0.5")
+    assert trip.garage_hours == Decimal("1")
+
+
+@pytest.mark.parametrize("value", [25, -1, "abc"])
+@pytest.mark.parametrize("key", ["travelHours", "garageHours"])
+def test_draft_refuses_out_of_range_positioning(key, value):
+    from apps.reservations.drafts import DraftError, parse_draft
+
+    with pytest.raises(DraftError):
+        parse_draft(_payload(**{key: value}))
+
+
+def test_hourly_dropoff_ignores_positioning():
+    from apps.reservations.drafts import parse_draft
+
+    data = parse_draft(_payload(tripType="hourly", minHours=4, travelHours=1, garageHours=1))
+    assert data["dropoff_time"].strftime("%H:%M") == "14:00"
+
+
+def test_transfer_dropoff_ignores_positioning(monkeypatch):
+    from apps.reservations.drafts import parse_draft
+
+    monkeypatch.setattr("apps.integrations.geocoding.drive_seconds", lambda *a: None)
+    data = parse_draft(_payload(minHours=1, travelHours=2, garageHours=1))
+    assert data["dropoff_time"].strftime("%H:%M") == "11:00"
+
+
+def test_editor_round_trips_positioning():
+    from apps.reservations.editor import reservation_draft
+
+    draft = reservation_draft(_trip(travel_hours=Decimal("0.75"), garage_hours=1))
+    assert draft["travelHours"] == 0.75
+    assert draft["garageHours"] == 1.0
+
+
+def test_editor_vehicles_carry_positioning(rf):
+    from apps.reservations.editor import editor_context
+
+    vehicle = VehicleTypeFactory(
+        name="Positioned Coach", travel_hours=Decimal("0.5"), garage_hours=Decimal("1.25")
+    )
+    trip = ReservationFactory(vehicle=vehicle)
+    row = next(
+        v
+        for v in editor_context(rf.get("/"), trip.lead, [trip])["vehicles_json"]
+        if v["id"] == vehicle.pk
+    )
+    assert row["travelHours"] == 0.5
+    assert row["garageHours"] == 1.25
+
+
+def test_group_copies_and_return_trip_keep_positioning():
+    from apps.reservations import groups, routing
+    from apps.reservations.models import Reservation
+
+    trip = _trip(garage_hours=1)
+    groups.set_group_size(trip, 3)
+    trip.refresh_from_db()
+    copies = Reservation.objects.filter(group_key=trip.group_key).exclude(pk=trip.pk)
+    assert copies.count() == 2
+    assert {(c.travel_hours, c.garage_hours) for c in copies} == {(Decimal("0.5"), Decimal("1"))}
+    back = routing.create_return_trip(trip)
+    assert (back.travel_hours, back.garage_hours) == (Decimal("0.5"), Decimal("1"))

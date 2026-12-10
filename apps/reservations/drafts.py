@@ -42,6 +42,17 @@ def _whole_hours(value) -> Decimal:
     return hours
 
 
+POSITIONING_RANGE = "travel and garage time must be between 0 and 24 hours"
+
+
+def _positioning_hours(value) -> Decimal:
+    """Travel or garage time (APC-142): 0 to 24 hours, the Settings range."""
+    hours = _money(value)
+    if not hours.is_finite() or hours > 24:
+        raise DraftError(POSITIONING_RANGE)
+    return hours.quantize(Decimal("0.01"))
+
+
 def _extras(raw) -> list[dict]:
     """The editor posts the full list of a trip's extras; each row is a kind, a label and a
     positive amount. Garbled input raises, never coerces. Only a Custom ("other") extra
@@ -255,6 +266,9 @@ def parse_draft(payload: dict, *, grandfathered_airline_ids: frozenset[int] = fr
         "rate": _money(payload.get("rate")),
         "hours": _money(payload.get("hours")),
         "min_hours": _money(payload.get("minHours")),
+        # Priced at the rate, never part of the billed hours the drop-off is derived from.
+        "travel_hours": _positioning_hours(payload.get("travelHours")),
+        "garage_hours": _positioning_hours(payload.get("garageHours")),
         "gratuity_pct": _money(payload.get("gratuityPct")),
         "gratuity_flat": _money(payload.get("gratuityFlat")),
         "discount_pct": _money(payload.get("discountPct")),
