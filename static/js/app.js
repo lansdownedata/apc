@@ -3436,6 +3436,26 @@ function reservationEditor(opts = {}) {
       return hit ? hit[1] : null;
     },
 
+    /* The route row a refused save is about. The server's message names the problem, not
+     * the stop, so this finds the first row it can be: a flight number that does not
+     * fit, an airport row for airline and airport errors, else a row with no address.
+     * -1 = none to point at. */
+    stopForError(message) {
+      const stops = this.draft.stops;
+      const blank = (v) => !String(v || "").trim();
+      const find = (test) => stops.findIndex(test);
+      const airport = (s) => !!s.airport;
+      if (message.startsWith("flight number"))
+        return find((s) => airport(s) && !blank(s.flight) && !/^\d{1,6}$/.test(String(s.flight).trim()));
+      if (message.startsWith("tail number"))
+        return find((s) => airport(s) && !blank(s.flight) && !/^N[0-9A-Z]{1,5}$/i.test(String(s.flight).trim()));
+      if (message.startsWith("choose an airline")) return find((s) => airport(s) && s.airline);
+      if (message.startsWith("unknown airport")) return find(airport);
+      if (message.startsWith("choose arriving or departing"))
+        return find((s, i) => airport(s) && !this.isEndStop(i));
+      return find((s) => blank(s.address));
+    },
+
     /* ---- passenger list (spec C §1) ----------------------------------------------
      * Who passenger texts reach: the lead if marked, else everyone with a mobile, else
      * the booking contact. The server decides again at send time; this only says so. */
@@ -4238,6 +4258,14 @@ function reservationEditor(opts = {}) {
         return r.text().then((message) => {
           const owner = r.status === 400 ? this.stepForError(message) : null;
           if (owner) this.showStep(owner);
+          // A route error opens the row it is about, cursor in the field to fix.
+          const row = owner === 3 ? this.stopForError(message) : -1;
+          if (row !== -1) {
+            this.typeMenu = null;
+            this.openStop = row;
+            const flight = /^(flight|tail) number/.test(message);
+            this.focusStopField(row, flight ? "data-stop-flight" : "data-stop-input");
+          }
           Alpine.store("toast").push({
             type: "danger",
             title: "Could not save reservation",
