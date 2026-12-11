@@ -29,12 +29,14 @@ from .flights import FlightLookupError
 from .groups import (
     DUPLICATE_MAX,
     FARM_IN_TRIP_REFUSAL,
+    PAID_ORDER_TRIP_REFUSAL,
     apply_to_group,
     clone_reservation,
     copy_to_dates,
     delete_group,
     group_size,
     has_farm_in,
+    order_took_money,
     set_group_size,
 )
 from .models import PILL_POSITIONS, FlightDirection, Reservation, Stop
@@ -131,6 +133,10 @@ def reservation_save(request) -> HttpResponse:
                 return HttpResponseBadRequest(
                     "A trip in this set is processed; edit the trips one at a time."
                 )
+        quantity = _quantity(payload)
+        if quantity is not None and quantity < group_size(instance) and order_took_money(lead):
+            # Checked before the save: refused after it, the edit would half-apply.
+            return HttpResponseBadRequest(PAID_ORDER_TRIP_REFUSAL)
     try:
         saved = save_reservation_from_draft(lead, payload, instance=instance, user=request.user)
     except DraftError as exc:
@@ -315,6 +321,9 @@ def reservation_delete(request, pk) -> HttpResponse:
             request,
             "This trip has charges or refunds on it and can't be removed. Cancel it instead.",
         )
+        return redirect("lead_detail", pk=lead_id)
+    if order_took_money(res.lead):
+        messages.error(request, PAID_ORDER_TRIP_REFUSAL)
         return redirect("lead_detail", pk=lead_id)
     _alert_la_stale(res)
     # The trip is about to stop existing — pull any affiliate offer first, so coverage is

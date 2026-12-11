@@ -350,6 +350,22 @@ def set_group_size(reservation: Reservation, count: int) -> list[Reservation]:
 
 
 FARM_IN_TRIP_REFUSAL = "Decline the GNet request instead of removing the trip"
+PAID_ORDER_TRIP_REFUSAL = (
+    "This order has taken payment, so its trips can't be removed. "
+    "Cancel the trip instead: that refunds its share."
+)
+
+
+def order_took_money(lead) -> bool:
+    """Whether the order holds the customer's money: cash in the ledger net of refunds, or a
+    payment taken in LimoAnywhere. The deposit and balance are order-level, so deleting a
+    trip would strand its share of them; Cancel trip refunds that share instead."""
+    from apps.core.choices import Account
+    from apps.payments import ledger
+
+    if lead.paid_outside_amount > 0:
+        return True
+    return ledger.account_balance(lead, Account.CASH) > 0
 
 
 def has_farm_in(reservations: list[Reservation]) -> bool:
@@ -378,6 +394,8 @@ def _delete_members(doomed: list[Reservation]) -> None:
         raise DraftError(
             "A trip with charges or refunds on it can't be removed. Cancel it instead."
         )
+    if order_took_money(doomed[0].lead):
+        raise DraftError(PAID_ORDER_TRIP_REFUSAL)
     from . import processing
 
     if processing.any_processed(doomed):
