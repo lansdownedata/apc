@@ -5067,7 +5067,8 @@ function dispatchGrid(opts = {}) {
     },
 
     // A cell value is compared numerically when both sides parse as finite numbers
-    // (pax, total, conf#), lexically otherwise (names, "07:15", "airport").
+    // (pax, total, conf#, PU — the pickup instant in epoch seconds, so trips in different
+    // zones sort by when they actually run), lexically otherwise (names, "airport").
     _cmp(a, b, col) {
       const x = a.dataset[col] ?? "";
       const y = b.dataset[col] ?? "";

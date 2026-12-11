@@ -52,6 +52,19 @@ def test_board_trips_are_ordered_by_date_then_time():
     assert [t.pk for t in trips] == [early.pk, mid.pk, late.pk]
 
 
+def test_a_day_across_zones_is_ordered_by_the_real_pickup_instant():
+    """9:00 in Los Angeles is noon in New York: it runs after a 10:00 New York pickup,
+    and an untimed trip still leads its day. Days stay trip-local."""
+    la_nine = _trip(MON, pickup_time=time(9, 0), pickup_timezone="America/Los_Angeles")
+    ny_ten = _trip(MON, pickup_time=time(10, 0), pickup_timezone="America/New_York")
+    untimed = _trip(MON, pickup_time=None, pickup_timezone="America/Los_Angeles")
+    next_day = _trip(MON + timedelta(days=1), pickup_time=time(1, 0))
+
+    trips = selectors.board_trips(_f())
+
+    assert [t.pk for t in trips] == [untimed.pk, ny_ten.pk, la_nine.pk, next_day.pk]
+
+
 def test_board_trips_filters_by_vehicle_type():
     sedan = VehicleTypeFactory(name="Sedan")
     coach = VehicleTypeFactory(name="56-Passenger Coach")

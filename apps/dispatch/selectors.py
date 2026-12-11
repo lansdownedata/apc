@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -111,11 +111,12 @@ def board_trips(filters: BoardFilters) -> list[Reservation]:
     `pickup_stop`/`dropoff_stop` exist so the template never has to.
 
     `pickup_date` is a naive, trip-local date on the row (never re-derived), so a plain
-    `__range` on it already respects the trip's own date boundary. NULL pickup times are
-    pinned to the top of each day explicitly: MySQL (dev/test) sorts NULLs first and
-    Postgres (prod) sorts them last, so without saying which the same day reads
-    differently in the two environments. A booked trip with no pickup time is an exception
-    the dispatcher has to resolve, so it belongs at the top.
+    `__range` on it already respects the trip's own date boundary. Within a day, trips run
+    in order of the real pickup instant: a local clock would put 9:00 in Los Angeles ahead
+    of 10:00 in New York, three hours before it happens. The instant needs each trip's
+    zone, so that sort is done here rather than in SQL. NULL pickup times are pinned to the
+    top of each day: a booked trip with no pickup time is an exception the dispatcher has
+    to resolve, so it belongs at the top.
     """
     qs = (
         Reservation.objects.filter(
@@ -151,6 +152,7 @@ def board_trips(filters: BoardFilters) -> list[Reservation]:
         qs = qs.filter(group_key=filters.group_key)
 
     trips = attach_coverage(qs)
+    trips.sort(key=_board_order)
     for trip in trips:
         stops = list(trip.stops.all())  # prefetched, already in sequence order
         trip.pickup_stop = stops[0] if stops else None
@@ -159,6 +161,13 @@ def board_trips(filters: BoardFilters) -> list[Reservation]:
             (e.tier for e in trip.open_exceptions), key=_TIER_RANK.get, default=""
         )
     return task_selectors.attach_green_lit(trips)
+
+
+def _board_order(trip: Reservation) -> tuple:
+    """Trip-local day, untimed first, then the pickup instant in UTC, then pk."""
+    timed = trip.pickup_time is not None
+    instant = trip.pickup_at.astimezone(UTC) if timed else datetime.min.replace(tzinfo=UTC)
+    return (trip.pickup_date, timed, instant, trip.pk)
 
 
 def exception_tally(trips: list[Reservation]) -> dict[str, int]:
