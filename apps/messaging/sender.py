@@ -777,6 +777,10 @@ def _send(
             )
     if click is None:
         _alert(tp, row.name, failed_now, reached=bool(sent_now or sent_here or held))
+    # A click that built the link itself (Send quote, Send payment link) extends it in its
+    # own service; every other send whose wording carries the link is extended here.
+    if sent_now and not (click is not None and _LINK_FIELDS & click.extra_ctx.keys()):
+        _keep_link_working(tp, row)
     if held:
         # The email part went now: its readers were told these driver details.
         stamped = bool(sent_now) and _stamp_driver(tp, row)
@@ -786,6 +790,23 @@ def _send(
     return _finish(
         tp, row, sent_now=sent_now, sent_before=bool(sent_here), errors=errors, covered=covered
     )
+
+
+# The placeholders that hand the customer their token link (`rules.fill_links`).
+_LINK_FIELDS = frozenset({"quote_link", "pay_link"})
+
+
+def _keep_link_working(tp: TouchPoint, row: MessageTemplate) -> None:
+    """A customer message whose wording carries the quote or pay link went out: while the
+    order still owes money, that link works for 31 more days, as after a staff send of it
+    (`leads.services.extend_link_while_owed`). A message that asks for money never carries
+    a dead link; one on an order that owes nothing revives nothing."""
+    from apps.leads import services as lead_services
+
+    if tp.lead_id is None or row.audience not in (_A.CUSTOMER, _A.PLANNER):
+        return
+    if any(rules.uses_field(row, name) for name in _LINK_FIELDS):
+        lead_services.extend_link_while_owed(tp.lead)
 
 
 def _review(

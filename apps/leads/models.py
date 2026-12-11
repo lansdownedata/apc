@@ -137,6 +137,10 @@ HISTORY_CLOSED = "This order was imported from LimoAnywhere as history; it's clo
 # ...and what the customer's own pages (quote, pay, terms) say about the same order.
 HISTORY_CLOSED_CUSTOMER = "This reservation is closed and paid in full. Nothing further is due."
 
+# How long the customer's quote and pay link outlives the order's final trip, and how long
+# a send of that link keeps it working (`Lead.link_expires_at`).
+LINK_VALID_DAYS = 31
+
 
 def archive_cutoff(today: date) -> date:
     """One year before `today`: an order last active before this date is archived. Feb 28
@@ -257,6 +261,9 @@ class Lead(TimeStampedModel):
     # First time the public quote page was opened (not every view — see quote_view_count).
     quote_viewed_at = models.DateTimeField(null=True, blank=True)
     quote_expires_at = models.DateTimeField(null=True, blank=True)
+    # A send of the quote or pay link after the final trip keeps the customer's link working
+    # until then (`leads.services.extend_link`). Only ever lengthens `link_natural_expiry`.
+    link_valid_until = models.DateTimeField(null=True, blank=True)
     billing_contact = models.ForeignKey(
         "contacts.Contact",
         related_name="billing_leads",
@@ -370,6 +377,36 @@ class Lead(TimeStampedModel):
         if self.status in (self.Status.ENGAGED, self.Status.BOOKED):
             return False
         return self.quote_expires_at is not None and self.quote_expires_at <= timezone.now()
+
+    @property
+    def link_natural_expiry(self) -> datetime | None:
+        """When the customer's quote and pay link dies on its own: `LINK_VALID_DAYS` days
+        after the end of the final trip's last day, in that trip's zone. The final trip is
+        the latest dated trip that isn't cancelled (the latest dated one when all are).
+        None while no trip has a date: nothing to count from, so no expiry."""
+        dated = [r for r in self.reservations.all() if r.pickup_date is not None]
+        ends = [r.last_day_ends_at for r in dated if not r.is_cancelled] or [
+            r.last_day_ends_at for r in dated
+        ]
+        return max(ends) + timedelta(days=LINK_VALID_DAYS) if ends else None
+
+    @property
+    def link_expires_at(self) -> datetime | None:
+        """When the public quote and pay pages stop opening for this order's link: the
+        later of `link_natural_expiry` and `link_valid_until` (a send since). None while
+        the order has no dated trip. Read in the final trip's zone either way. Not
+        `quote_expires_at`, which only stops a quote being booked."""
+        natural = self.link_natural_expiry
+        if natural is None:
+            return None
+        if self.link_valid_until is None or self.link_valid_until <= natural:
+            return natural
+        return self.link_valid_until.astimezone(natural.tzinfo)
+
+    @property
+    def link_expired(self) -> bool:
+        expires = self.link_expires_at
+        return expires is not None and expires <= timezone.now()
 
     def _order_day(self, at) -> str:
         """`at` as a date in the order's own zone (its first trip's), e.g. `Sep 4, 2026`."""
