@@ -325,10 +325,10 @@ def _card_label(hold: Charge) -> str:
 
 
 def unpaid_deposit_leads(today: date | None = None, rng: DateRange | None = None):
-    """Booked orders whose deposit isn't paid and whose earliest pickup is inside the
-    balance window (`today + BALANCE_CHARGE_DAYS_BEFORE`), annotated with `earliest`.
-    With `rng` (the Unpaid deposits report) the window is replaced by the range, judged on
-    the earliest trip that isn't cancelled, with the range's own overdue rule.
+    """Booked orders whose deposit isn't paid and whose earliest pickup of a trip that
+    isn't cancelled is inside the balance window (`today + BALANCE_CHARGE_DAYS_BEFORE`),
+    annotated with `earliest`. With `rng` (the Unpaid deposits report) the window is
+    replaced by the range, with the range's own overdue rule.
     A booked lead with no plan at all counts as unpaid; one billed to an account owes no
     deposit (APC-105) and never counts, nor does a farm-in order booked for an affiliate
     account (APC-92, PAY-12). The deposit report lists these;
@@ -342,12 +342,13 @@ def unpaid_deposit_leads(today: date | None = None, rng: DateRange | None = None
         .exclude(imported_run__isnull=False, awaiting_billing_account=False)
         .filter(Q(payment__isnull=True) | unpaid)
     )
+    # Judged on the earliest trip that isn't cancelled, like the balance due date.
+    live = ~Q(reservations__trip_status=Reservation.TripStatus.CANCELLED)
     if rng is None:
         cutoff = today + timedelta(days=settings.BALANCE_CHARGE_DAYS_BEFORE)
-        return leads.annotate(earliest=Min("reservations__pickup_date")).filter(
+        return leads.annotate(earliest=Min("reservations__pickup_date", filter=live)).filter(
             earliest__isnull=False, earliest__lte=cutoff
         )
-    live = ~Q(reservations__trip_status=Reservation.TripStatus.CANCELLED)
     in_range = Q(earliest__gte=rng.start, earliest__lte=rng.end)
     if rng.include_overdue:
         in_range |= Q(earliest__lt=today)
@@ -429,8 +430,8 @@ def _newest_failed_balance(plan: PaymentPlan) -> Charge | None:
 
 def _balance_rank(plan: PaymentPlan, today: date) -> int:
     """Which status applies, first match wins (spec §8.1). The due date is the charge
-    run's own rule (`balance_due_date`: earliest pickup over every trip, less the window),
-    against the `today` passed in rather than the server's date."""
+    run's own rule (`balance_due_date`: earliest pickup of a trip that isn't cancelled, less
+    the window), against the `today` passed in rather than the server's date."""
     Bal = PaymentPlan.BalanceStatus
     if plan.balance_status == Bal.FAILED:
         failed = _newest_failed_balance(plan)

@@ -67,6 +67,37 @@ def test_balance_due_now_when_inside_window():
     assert plan.balance_due_now is True
 
 
+def test_a_cancelled_trip_does_not_set_the_balance_due_date():
+    from apps.reservations.models import Reservation
+
+    lead = LeadFactory()
+    TransferReservationFactory(
+        lead=lead,
+        pickup_date=date.today() + timedelta(days=5),
+        trip_status=Reservation.TripStatus.CANCELLED,
+    )
+    TransferReservationFactory(lead=lead, pickup_date=date.today() + timedelta(days=60))
+    plan = PaymentPlanFactory(lead=lead)
+    assert plan.earliest_pickup == date.today() + timedelta(days=60)
+    assert plan.balance_due_date == date.today() + timedelta(days=30)
+    assert plan.balance_due_now is False
+
+
+def test_a_no_show_still_counts_toward_the_balance_due_date():
+    # Chargeable, like a trip that ran: the order owes for it.
+    from apps.reservations.models import Reservation
+
+    lead = LeadFactory()
+    TransferReservationFactory(
+        lead=lead,
+        pickup_date=date.today() - timedelta(days=1),
+        trip_status=Reservation.TripStatus.NO_SHOW,
+    )
+    TransferReservationFactory(lead=lead, pickup_date=date.today() + timedelta(days=60))
+    plan = PaymentPlanFactory(lead=lead)
+    assert plan.earliest_pickup == date.today() - timedelta(days=1)
+
+
 def test_balance_due_date_none_without_pickups():
     plan = PaymentPlanFactory()
     assert plan.balance_due_date is None

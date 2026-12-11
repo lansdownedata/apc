@@ -73,7 +73,16 @@ class PaymentPlan(TimeStampedModel):
     # --- balance schedule ---
     @property
     def earliest_pickup(self):
-        dates = [r.pickup_date for r in self.lead.reservations.all() if r.pickup_date]
+        """The first pickup the order still owes for. A cancelled trip owes nothing and
+        never pulls the balance forward; a no-show or late cancel is chargeable, so it
+        counts like a trip that ran. Read from `reservations.all()` so a prefetch serves it."""
+        from apps.reservations.models import Reservation
+
+        dates = [
+            r.pickup_date
+            for r in self.lead.reservations.all()
+            if r.pickup_date and r.trip_status != Reservation.TripStatus.CANCELLED
+        ]
         return min(dates) if dates else None
 
     @property
