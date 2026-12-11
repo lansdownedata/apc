@@ -109,11 +109,11 @@ runs in batches (tripImport() in static/js/app.js) and reloads when done. Undo a
   </form>
   {% endif %}
 
-  {% if counts.largest %}
+  {% if largest %}
   <section class="mt-8" data-section="largest">
     <h2 class="text-[13px] font-semibold text-ink mb-1">Largest orders</h2>
     <ul class="text-[12.5px] text-ink">
-      {% for order in counts.largest %}<li class="py-1 num">{{ order.customer }} · {{ order.trips }} trips · {{ order.first }} to {{ order.last }}</li>{% endfor %}
+      {% for order in largest %}<li class="py-1 num">{{ order.customer }} · {{ order.trips }} trip{{ order.trips|pluralize }} · {{ order.first|date:"M j, Y" }}{% if order.last != order.first %} to {{ order.last|date:"M j, Y" }}{% endif %}</li>{% endfor %}
     </ul>
   </section>
   {% endif %}

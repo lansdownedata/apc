@@ -475,12 +475,18 @@ def _la_run(request: HttpRequest, run: ImportRun) -> HttpResponse:
     orders = run.lookups.get("orders", []) if not failed else []
     made = sum(1 for o in orders if o.get("lead"))
     trips_to_go = sum(1 for r in run.rows if r["outcome"] == "new") if not failed else 0
+    # Stored as ISO text in the run's counts; dates here so the page reads "Nov 20, 2026".
+    largest = [
+        o | {"first": date.fromisoformat(o["first"]), "last": date.fromisoformat(o["last"])}
+        for o in (counts or {}).get("largest", [])
+    ]
     return render(
         request,
         "imports/la_run.html",
         {
             "run": run,
             "counts": counts,
+            "largest": largest,
             "errors": [r for r in run.rows if r["outcome"] == "error"] if not failed else [],
             "sections": sections,
             "matched_customers": matched_customers,

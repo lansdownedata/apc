@@ -121,6 +121,21 @@ def test_settings_menu_has_the_import(client, admin):
     assert "LimoAnywhere import" in labels
 
 
+def test_largest_orders_read_in_the_staff_date_style(client, admin):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    run = preview([trip_pair("50001", -30)], user=admin)
+    page = client.get(reverse("import_run", args=[run.pk])).content.decode()
+    day = timezone.localdate() - timedelta(days=30)
+    section = page[page.index('data-section="largest"') :]
+    section = section[: section.index("</section>")]
+    assert f"Jordan Example · 1 trip · {day:%b} {day.day}, {day.year}</li>" in section
+    assert "1 trips" not in section
+    assert day.isoformat() not in section
+
+
 def test_an_imported_trip_shows_no_zero_rate_and_its_la_hours(client, admin):
     from .la_helpers import apply_all
 
