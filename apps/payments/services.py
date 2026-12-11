@@ -202,17 +202,17 @@ def charge_balance(plan: PaymentPlan) -> Charge:
 
     Clamped to what the order still owes: once trips are charged on their own (APC-101) the
     frozen `balance_amount` can exceed the live remainder, and a retry must not collect
-    money the trips already did."""
+    money the trips already did. An attempt still in flight is re-sent under its own key
+    rather than doubled (`_balance_attempt`)."""
     _live_order_only(plan.lead)
     _card_order_only(plan.lead)
-    amount = min(Decimal(plan.balance_amount), remaining_balance(plan.lead))
-    if amount <= ZERO:
+    charge = _balance_attempt(plan)
+    if charge is None:
         sync_plan_from_collected(plan)  # the flags catch up: this balance is settled
         raise PaymentError("Nothing is owed on this order.")
-    charge = plan.record_charge(kind=Charge.Kind.BALANCE, amount=amount)
     try:
         intent = _stripe().PaymentIntent.create(
-            amount=_cents(amount),
+            amount=_cents(charge.amount),
             currency="usd",
             customer=plan.stripe_customer_id,
             payment_method=plan.stripe_payment_method_id,
@@ -236,6 +236,46 @@ def charge_balance(plan: PaymentPlan) -> Charge:
     # Settled through the one reconcile every path shares (APC-126): the webhook for this
     # same intent may already have finished the row, and then this is a no-op.
     return record_payment(plan, intent.id, intent=intent, balance_settled=True)
+
+
+IN_FLIGHT = "A card charge on this order is still going through. Reload in a minute."
+
+
+def _balance_attempt(plan: PaymentPlan, amount: Decimal | None = None) -> Charge | None:
+    """The off-session balance attempt to send now, chosen under a lock on the plan (the
+    `trip_money.charge_trip` pattern): a double-click, or a retry after a timeout, finds the
+    PENDING attempt still in flight and gets it back, to re-send under its own idempotency
+    key, so Stripe replays the first result instead of charging the card again. Other
+    attempts in flight count as collected. `amount` None is the scheduled balance, clamped
+    to what is still owed; None comes back when nothing is. An attempt the pay page or the
+    staff Payment element opened (it carries a client secret) is not off-session and
+    never counts here."""
+    with transaction.atomic():
+        locked = PaymentPlan.objects.select_for_update().get(pk=plan.pk)
+        in_flight = list(
+            locked.charges.filter(
+                kind=Charge.Kind.BALANCE, status=Charge.Status.PENDING, stripe_client_secret=""
+            ).order_by("pk")
+        )
+        if amount is None:
+            reusable = in_flight[0] if in_flight else None
+        else:
+            reusable = next((c for c in in_flight if Decimal(c.amount) == amount), None)
+        others = sum((Decimal(c.amount) for c in in_flight if c is not reusable), ZERO)
+        owed = remaining_balance(locked.lead) - others
+        if reusable is not None:
+            if Decimal(reusable.amount) > owed:
+                raise PaymentError(IN_FLIGHT)
+            return reusable
+        if amount is None:
+            amount = min(Decimal(locked.balance_amount), owed)
+            if amount <= ZERO:
+                if others:
+                    raise PaymentError(IN_FLIGHT)
+                return None
+        elif amount > owed:
+            raise PaymentError(IN_FLIGHT if others else f"This order only owes ${owed:,.2f}.")
+        return locked.record_charge(kind=Charge.Kind.BALANCE, amount=amount)
 
 
 # Newest money back first (Moe, 2026-10-24): the trip's own charges (APC-101), then a
@@ -1419,16 +1459,17 @@ def expire_authorization(charge: Charge) -> Charge:
 
 
 def charge_saved_card(plan: PaymentPlan, amount) -> Charge:
-    """Off-session charge of the card already on the plan."""
+    """Off-session charge of the card already on the plan. A second press while the first
+    is still in flight re-sends that attempt (`_balance_attempt`), never a new charge."""
     _live_order_only(plan.lead)
     _card_order_only(plan.lead)
     amount = _owed_amount(plan, amount)
     if not plan.stripe_payment_method_id or not plan.stripe_customer_id:
         raise PaymentError("No card on file.")
-    charge = plan.record_charge(kind=Charge.Kind.BALANCE, amount=amount)
+    charge = _balance_attempt(plan, amount)
     try:
         intent = _stripe().PaymentIntent.create(
-            amount=_cents(amount),
+            amount=_cents(charge.amount),
             currency="usd",
             customer=plan.stripe_customer_id,
             payment_method=plan.stripe_payment_method_id,
