@@ -313,6 +313,46 @@ def test_a_second_lapse_is_told_again(clock):
     assert _tps(lead, kind=K.ORDER_AUTH_EXPIRED).count() == 2
 
 
+def _hold_lapsed(lead, expires) -> None:
+    """What `payments.expire_authorization` does to the order: Quoted again, a fresh
+    expiry, then the event."""
+    lead.status = Lead.Status.QUOTED
+    lead.quote_expires_at = expires
+    lead.save(update_fields=["status", "quote_expires_at"])
+    events.emit("deposit_hold_released", lead)
+
+
+def test_a_lapsed_hold_brings_back_the_expiry_nudges_for_the_fresh_expiry(clock):
+    lead = _lead(Lead.Status.QUOTED, quote_expires_at=NOW + timedelta(days=3))
+    events.emit("quote_sent", lead)
+    lead.status = Lead.Status.ENGAGED
+    lead.save(update_fields=["status"])
+    events.cancel(lead)  # the deposit was authorized: the quote program stops
+
+    fresh = NOW + timedelta(days=10)
+    _hold_lapsed(lead, fresh)
+
+    queued = _tps(lead, kind__in=[K.TP7_EXPIRING, K.TP8_EXPIRED], status=S.SCHEDULED)
+    assert sorted(queued.values_list("kind", "scheduled_for")) == [
+        (K.TP7_EXPIRING, fresh - timedelta(hours=24)),
+        (K.TP8_EXPIRED, fresh + timedelta(hours=24)),
+    ]
+
+
+def test_a_lapsed_hold_re_times_expiry_nudges_still_queued_for_the_old_expiry(clock):
+    lead = _lead(Lead.Status.QUOTED, quote_expires_at=NOW + timedelta(days=3))
+    events.emit("quote_sent", lead)
+
+    fresh = NOW + timedelta(days=10)
+    _hold_lapsed(lead, fresh)
+
+    queued = _tps(lead, kind__in=[K.TP7_EXPIRING, K.TP8_EXPIRED], status=S.SCHEDULED)
+    assert sorted(queued.values_list("kind", "scheduled_for")) == [
+        (K.TP7_EXPIRING, fresh - timedelta(hours=24)),
+        (K.TP8_EXPIRED, fresh + timedelta(hours=24)),
+    ]
+
+
 def test_a_held_review_request_is_never_queued_again(clock):
     lead = _lead()
     _trip(lead, trip_status=Reservation.TripStatus.DONE)

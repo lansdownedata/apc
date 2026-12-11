@@ -196,7 +196,8 @@ def emit(trigger_key: str, lead, reservation=None) -> list[TouchPoint]:
 
     A trip-level trigger needs the trip; an order-level one ignores it. `quote_sent`
     withdraws the quote program still queued (sent, viewed and expiry nudges), queues its
-    rows afresh, and re-makes the quote's expiry rows. Rows due now go out on commit.
+    rows afresh, and re-makes the quote's expiry rows; `deposit_hold_released` re-makes the
+    expiry rows for the reopened quote's fresh expiry. Rows due now go out on commit.
     """
     trigger = catalog.get(trigger_key)
     if trigger.level == "trip" and reservation is None:
@@ -206,6 +207,10 @@ def emit(trigger_key: str, lead, reservation=None) -> list[TouchPoint]:
     if trigger_key == "quote_sent":
         # Withdrawn even with the master switch off, as the old `schedule_quote_sent` did.
         cancel(lead, triggers=_QUOTE_PROGRAM)
+    elif trigger_key == "deposit_hold_released":
+        # The quote is open again with a fresh expiry (`payments.expire_authorization`):
+        # nudges still timed from the old one are withdrawn and re-made below.
+        cancel(lead, triggers=["quote_expiry"])
     retimed = []
     if trigger_key == "trip_cancelled":
         # The balance due date runs from the earliest pickup: the pre-charge notice follows.
@@ -226,7 +231,7 @@ def emit(trigger_key: str, lead, reservation=None) -> list[TouchPoint]:
         if _website_worded_for_portal(row, lead):
             continue
         created.append(_create(row, lead, trip, at + row.offset))
-    if trigger_key == "quote_sent":
+    if trigger_key in ("quote_sent", "deposit_hold_released"):
         created += _quote_expiry(lead)
     _send_on_commit(created + retimed)
     return created
