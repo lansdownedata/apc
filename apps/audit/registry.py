@@ -251,6 +251,7 @@ SPECS: list[ModelSpec] = [
             "intake_payload",
             "fees_acknowledged_ip",
         ),
+        labels={"link_valid_until": "Customer link valid until"},
         parents=lambda lead: {"order_id": lead.pk},
         label=lambda lead: lead.quote_no,
         sentences={

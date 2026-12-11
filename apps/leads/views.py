@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from decimal import Decimal
+from functools import wraps
 from urllib.parse import urlencode
 
 import stripe
@@ -315,6 +316,8 @@ def lead_detail(request, pk):
         **billing_selectors.paid_by_context(lead),
         # The header's Payment button and the modal behind it (spec 2026-12-04 §5.5).
         **payment_summary,
+        # Whether the customer's quote and pay link has expired, beside what sends it.
+        "link_status": services.link_status(lead),
         "progress_items": [
             (key, key.capitalize(), state)
             for key, state in services.completion(
@@ -599,6 +602,40 @@ def lead_send_quote(request, pk: int) -> JsonResponse:
     return JsonResponse(result.as_dict(), status=result.http_status)
 
 
+class _LinkExpired(Exception):
+    """The token is genuine but its order's link has run out (`Lead.link_expired`)."""
+
+
+def _expiring_link(*, as_json: bool = False):
+    """Every public quote and pay view: once the order's link has expired (31 days after
+    its final trip, or after the last send of it), answer the expired page instead, or for
+    the pay page's own calls the error line its script shows. 410, and nothing about the
+    order: a forwarded link must stop showing the trips. Forged tokens still 404."""
+
+    def decorate(view):
+        @wraps(view)
+        def wrapped(request, token: str, *args, **kwargs):
+            try:
+                return view(request, token, *args, **kwargs)
+            except _LinkExpired:
+                if as_json:
+                    return JsonResponse({"ok": False, "error": services.LINK_EXPIRED}, status=410)
+                return render(
+                    request,
+                    "public/link_expired.html",
+                    {
+                        "company_phone": settings.COMPANY_PHONE,
+                        "company_email": settings.COMPANY_EMAIL,
+                    },
+                    status=410,
+                )
+
+        return wrapped
+
+    return decorate
+
+
+@_expiring_link()
 def quote_deposit_success(request, token: str) -> HttpResponse:
     """The landing page after a successful confirm. Also the `return_url` for a 3-D Secure
     challenge — Stripe appends `?payment_intent=…&redirect_status=succeeded`, and the
@@ -683,14 +720,12 @@ def _quote_page_opens(lead: Lead) -> bool:
 
 
 @require_GET
+@_expiring_link()
 def quote_page(request, token: str) -> HttpResponse:
     """The customer-facing quote page a `send_quote` link points to. Forged/stale
     tokens 404; NEW/LOST leads (never quoted / dead) 404 too — only QUOTED and
     BOOKED are shown."""
-    try:
-        lead = services.read_deposit_token(token)
-    except (BadSignature, Lead.DoesNotExist):
-        raise Http404 from None
+    lead = _lead_from_token(token)
     if not _quote_page_opens(lead):
         raise Http404
 
@@ -728,6 +763,8 @@ def _lead_from_token(token: str) -> Lead:
         raise Http404 from None
     if lead.status == Lead.Status.DRAFT:
         raise Http404
+    if lead.link_expired:
+        raise _LinkExpired
     return lead
 
 
@@ -742,6 +779,7 @@ def _hold_was_released(lead: Lead) -> bool:
 
 
 @require_http_methods(["GET", "POST"])
+@_expiring_link()
 def quote_terms(request, token: str) -> HttpResponse:
     """APC-93 — the customer accepts the T&Cs by link (staff and phone bookings never see
     the pay page). Stamps exactly what the pay page's checkbox stamps, then re-evaluates the
@@ -787,6 +825,7 @@ def quote_terms(request, token: str) -> HttpResponse:
 
 
 @require_POST
+@_expiring_link()
 def quote_book_on_account(request, token: str) -> HttpResponse:
     """APC-105: an order billed to an account books from its quote page with no pay step.
     The terms checkbox is still the contract (APC-55), stamped exactly as the pay page
@@ -820,6 +859,7 @@ def quote_book_on_account(request, token: str) -> HttpResponse:
 
 
 @require_GET
+@_expiring_link()
 def quote_pay(request, token: str) -> HttpResponse:
     """The customer pay page — deposit or balance, whichever is owed."""
     lead = _lead_from_token(token)
@@ -864,6 +904,7 @@ def quote_pay(request, token: str) -> HttpResponse:
 
 
 @require_POST
+@_expiring_link(as_json=True)
 def quote_pay_intent(request, token: str) -> JsonResponse:
     """Mint (or reuse) the PaymentIntent for whatever is owed. Token-keyed; CSRF still on."""
     lead = _lead_from_token(token)
@@ -905,6 +946,7 @@ def quote_pay_intent(request, token: str) -> JsonResponse:
 
 
 @require_POST
+@_expiring_link(as_json=True)
 def quote_pay_complete(request, token: str) -> JsonResponse:
     """Reconcile immediately after the customer confirms (the no-redirect path)."""
     lead = _lead_from_token(token)

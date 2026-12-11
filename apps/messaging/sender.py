@@ -775,6 +775,8 @@ def _send(
             )
     if click is None:
         _alert(tp, row.name, failed_now, reached=bool(sent_now or sent_here or held))
+        if sent_now:
+            _keep_link_working(tp, row)
     if held:
         # The email part went now: its readers were told these driver details.
         stamped = bool(sent_now) and _stamp_driver(tp, row)
@@ -784,6 +786,18 @@ def _send(
     return _finish(
         tp, row, sent_now=sent_now, sent_before=bool(sent_here), errors=errors, covered=covered
     )
+
+
+def _keep_link_working(tp: TouchPoint, row: MessageTemplate) -> None:
+    """An automated customer message whose wording carries the quote or pay link went out:
+    while the order still owes money, that link works for 31 more days, as after a staff
+    send (`leads.services.extend_link_while_owed`). A click's service extends its own."""
+    from apps.leads import services as lead_services
+
+    if tp.lead_id is None or row.audience not in (_A.CUSTOMER, _A.PLANNER):
+        return
+    if rules.uses_field(row, "pay_link") or rules.uses_field(row, "quote_link"):
+        lead_services.extend_link_while_owed(tp.lead)
 
 
 def _review(

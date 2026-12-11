@@ -1487,3 +1487,92 @@ def test_the_wedding_details_request_still_goes_to_another_order():
     with patch(SEND, side_effect=_ok):
         assert sender.deliver(_tp(row, first_lead, _trip(first_lead, wedding=True))) is True
         assert sender.deliver(_tp(row, second_lead, _trip(second_lead, wedding=True))) is True
+
+
+# --- a link that has outlived its order (quote and pay links expire 31 days after the
+# final trip, `Lead.link_expired`) -------------------------------------------------------
+
+
+def _old_order(**kw) -> Lead:
+    """A booked order whose only trip ran 40 days ago: its customer link has expired."""
+    lead = _booked(**kw)
+    _trip(lead, day=timezone.localdate() - timedelta(days=40))
+    assert lead.link_expired
+    return lead
+
+
+def test_an_automated_message_carrying_the_pay_link_revives_an_unpaid_orders_link():
+    lead = _old_order()
+    tp = _tp(_added(sms_body="You still owe us. Pay here: {pay_link}"), lead)
+
+    with _sends():
+        assert sender.deliver(tp) is True
+
+    lead.refresh_from_db()
+    assert lead.link_valid_until > timezone.now() + timedelta(days=30)
+    assert not lead.link_expired
+
+
+def test_an_automated_message_carrying_the_quote_link_revives_it_too():
+    lead = _old_order()
+    tp = _tp(_added(email_body="Review it here: {quote_link}"), lead)
+
+    with _sends():
+        sender.deliver(tp)
+
+    lead.refresh_from_db()
+    assert not lead.link_expired
+
+
+def test_an_automated_link_on_an_order_that_owes_nothing_stays_expired():
+    from apps.payments import ledger
+    from apps.payments.models import JournalEntry
+
+    lead = _old_order()
+    ledger.post_capture(
+        lead=lead,
+        amount=lead.quote_total,
+        kind=JournalEntry.Kind.DEPOSIT_CAPTURED,
+        idempotency_key=f"seed-{lead.pk}",
+    )
+    tp = _tp(_added(sms_body="Thanks again. Your receipt: {pay_link}"), lead)
+
+    with _sends():
+        sender.deliver(tp)
+
+    lead.refresh_from_db()
+    assert lead.link_valid_until is None and lead.link_expired
+
+
+def test_an_automated_message_with_no_link_extends_nothing():
+    lead = _old_order()
+    tp = _tp(_added(), lead)
+
+    with _sends():
+        sender.deliver(tp)
+
+    lead.refresh_from_db()
+    assert lead.link_valid_until is None
+
+
+def test_an_automated_link_that_reached_nobody_extends_nothing():
+    lead = _old_order()
+    tp = _tp(_added(sms_body="Pay here: {pay_link}", send_email=False), lead)
+
+    with patch(SEND, side_effect=PodiumAPIError("422 invalid number")):
+        sender.deliver(tp)
+
+    lead.refresh_from_db()
+    assert lead.link_valid_until is None
+
+
+def test_an_automated_link_before_the_final_trip_leaves_the_field_alone():
+    lead = _booked()
+    _trip(lead)
+    tp = _tp(_added(sms_body="Pay here: {pay_link}"), lead)
+
+    with _sends():
+        sender.deliver(tp)
+
+    lead.refresh_from_db()
+    assert lead.link_valid_until is None

@@ -1634,8 +1634,20 @@ def send_terms_link(lead, *, base_url: str, sender_name: str) -> str:
         raise PaymentError("Only a booked order needs the terms link.")
     if lead.accepted_terms_at is not None:
         raise PaymentError("The customer has already accepted the terms.")
+    _link_sendable(lead)
     link = lead_services.make_terms_page_url(lead, base_url=base_url)
-    return _send_link(lead, "send_terms_link", {"terms_link": link}, sender_name=sender_name)
+    channel = _send_link(lead, "send_terms_link", {"terms_link": link}, sender_name=sender_name)
+    lead_services.extend_link(lead)  # the terms page opens on the same link
+    return channel
+
+
+def _link_sendable(lead) -> None:
+    """The customer's link goes out again after it has expired only while the order still
+    owes money (`leads.services.link_send_refusal`)."""
+    from apps.leads import services as lead_services
+
+    if refusal := lead_services.link_send_refusal(lead):
+        raise PaymentError(refusal)
 
 
 def _reach(key: str, lead):
@@ -1722,18 +1734,22 @@ def send_pay_link(lead, *, base_url: str, sender_name: str) -> str:
 
     if not outbound.enabled():
         raise PaymentError(outbound.OFF_MESSAGE)
+    _link_sendable(lead)
     plan, earlier = _claim_pay_link(lead)
     try:
         link = lead_services.make_pay_page_url(lead, base_url=base_url)
         trip = _open_trip_for(lead)
         what = f"trip {trip.reference}" if trip is not None else f"reservation {lead.quote_no}"
         values = {"pay_link": link, "payment_for": what}
-        return _send_link(lead, "send_pay_link", values, sender_name=sender_name)
+        channel = _send_link(lead, "send_pay_link", values, sender_name=sender_name)
     except (PaymentError, PodiumAPIError):
         # Raised only when nobody got the link. Anything else may come after a send that
         # went out, so the stamp stays and the order stays undiscardable.
         _unclaim_pay_link(lead, plan, earlier)
         raise
+    # Sent after the final trip, it keeps the customer's link working 31 more days.
+    lead_services.extend_link(lead)
+    return channel
 
 
 def _claim_pay_link(lead) -> tuple[PaymentPlan, datetime | None]:

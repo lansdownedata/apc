@@ -122,6 +122,8 @@ def order_detail(request, lead_id):
             **billing_selectors.paid_by_context(lead),
             # The header's Payment button and the modal behind it (spec 2026-12-04 §5.5).
             **reports.payment_summary(lead),
+            # Whether the customer's quote and pay link has expired, beside what sends it.
+            "link_status": lead_services.link_status(lead),
             "profile_cards": reports.profile_cards(lead),
             "message_history": message_history.for_lead(lead),
         },
@@ -487,7 +489,11 @@ def order_send_pay_link(request, lead_id):
         # A timeout or refused connection never reaches PodiumAPIError (that wraps HTTP
         # errors only); report it as the gateway failure it is, not a 500.
         return _json_error("Could not reach Podium. Please try again.", status=502)
-    return JsonResponse({"ok": True, "channel": channel, **_payment_button(lead.pk)})
+    answer = {"ok": True, "channel": channel, **_payment_button(lead.pk)}
+    # The send may have brought an expired link back: the panel's line says until when.
+    if line := lead_services.link_status(lead).line:
+        answer["link_line"] = line
+    return JsonResponse(answer)
 
 
 @login_required

@@ -1,0 +1,50 @@
+{# templates/public/link_expired.html #}
+{% load static phone_filters %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<title>Link expired · All Pro Charter</title>
+<link rel="icon" href="{% static 'brand/favicon.svg' %}" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{% static 'brand/apple-touch-icon.png' %}">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{--gold:199 162 78;--text:23 25 29;--muted:107 114 124;--surface:255 255 255;--border:229 226 217}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;
+       font-family:'Inter',system-ui,sans-serif;color:rgb(var(--text));
+       background:radial-gradient(900px 520px at 50% -8%,#20262f 0%,#14181f 58%,#0e1117 100%)}
+  .card{width:100%;max-width:440px;background:rgb(var(--surface));border:1px solid rgb(var(--border));
+        border-radius:20px;padding:40px 36px;text-align:center;
+        box-shadow:0 30px 80px -30px rgba(0,0,0,.7)}
+  .logo{height:64px;margin:0 auto 18px;display:block}
+  .badge{width:56px;height:56px;border-radius:50%;display:grid;place-items:center;margin:0 auto 14px;
+         background:rgb(var(--gold)/.14);color:rgb(var(--gold))}
+  h1{font-family:'Playfair Display',Georgia,serif;font-size:24px;font-weight:600;margin:.2rem 0 .4rem}
+  p{color:rgb(var(--muted));font-size:14px;line-height:1.6;margin:.2rem 0}
+  .reach{margin-top:18px;font-size:14px;line-height:1.9}
+  .reach a{color:rgb(var(--text));font-weight:600;text-decoration:none}
+  .reach a:hover,.reach a:focus-visible{text-decoration:underline}
+</style>
+</head>
+<body>
+  {% comment %}
+    Shown for every public quote and pay page once the order's link has run out
+    (Lead.link_expired). It must say nothing about the order: no name, trip, amount or
+    reference. Whoever holds the link may not be the customer.
+  {% endcomment %}
+  <div class="card">
+    <img class="logo" src="{% static 'brand/apc-logo-color.svg' %}" alt="All Pro Charter">
+    <div class="badge">{% icon "clock-x" attrs='width="26" height="26"' %}</div>
+    <h1>This link has expired</h1>
+    <p>Please contact our office and we'll send you a new one.</p>
+    <div class="reach">
+      {% if company_phone %}<div><a href="tel:{{ company_phone }}">{{ company_phone|phone_display }}</a></div>{% endif %}
+      {% if company_email %}<div><a href="mailto:{{ company_email }}">{{ company_email }}</a></div>{% endif %}
+    </div>
+  </div>
+</body>
+</html>
