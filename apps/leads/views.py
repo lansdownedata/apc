@@ -16,8 +16,8 @@ from django.core.paginator import Paginator
 from django.core.signing import BadSignature
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
-from django.db.models import CharField, F, Prefetch, Q, Value
-from django.db.models.functions import Cast, Concat
+from django.db.models import CharField, Count, F, Prefetch, Q, Value, Window
+from django.db.models.functions import Cast, Concat, RowNumber
 from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -52,6 +52,7 @@ from apps.reservations.models import Reservation, Stop
 from apps.tasks import schedule as task_schedule
 from apps.tasks import selectors as task_selectors
 
+from . import came_in as came_in_filter
 from . import contact_roles, services
 from .forms import ChangeCustomerForm, NewLeadForm, PortalWeddingForm
 from .models import (
@@ -60,11 +61,14 @@ from .models import (
     QUOTE_PREFIX,
     Lead,
     LeadContact,
-    pipeline_value,
 )
 
 ZERO = Decimal("0.00")
 LEADS_PAGE_SIZE = 50
+# How many cards a pipeline column renders; the rest are a link to the Leads list.
+PIPELINE_COLUMN_CARDS = 100
+# The Leads list's tab of archived orders (`LeadQuerySet.archived`): not a status.
+ARCHIVED = "archived"
 ENGAGED_BOOK_REFUSED = "The deposit is on hold: book this order with Confirm & capture."
 ENGAGED_LOST_REFUSED = "The deposit is on hold: use Cancel order to release it."
 
@@ -84,14 +88,28 @@ def lead_list(request):
     # A draft shows only under its own tab: every other view, the counts included, reads
     # `real()`.
     drafts = Lead.objects.filter(status=Lead.Status.DRAFT)
+    everything = Lead.objects.real()
+    if status == Lead.Status.DRAFT:
+        leads = drafts
+    elif status == ARCHIVED:
+        leads = everything.archived()
+    else:
+        leads = everything
     leads = (
-        (drafts if status == Lead.Status.DRAFT else Lead.objects.real())
-        .select_related("contact__company", "assigned_agent")
+        leads.select_related("contact__company", "assigned_agent")
         .prefetch_related(_TRIPS_FOR_ROWS)
         .order_by("-created_at")
     )
     if status in Lead.Status.values:
         leads = leads.filter(status=status)
+
+    # What a pipeline column's "Show all N in the list" link carries, so the list it opens
+    # is that column: the board's date filter, and the archive left out.
+    came_in = came_in_filter.resolve(request.GET, timezone.localdate())
+    leads = leads.came_in(came_in.start, came_in.end)
+    archive_hidden = request.GET.get("archive") == "hide" and status != ARCHIVED
+    if archive_hidden:
+        leads = leads.not_archived()
 
     channel = request.GET.get("channel", "").strip().lower()
     if channel in Channel.values:
@@ -120,7 +138,6 @@ def lead_list(request):
             .distinct()
         )
 
-    everything = Lead.objects.real()
     counts = {
         "all": everything.count(),
         "new": everything.filter(status=Lead.Status.NEW).count(),
@@ -128,6 +145,7 @@ def lead_list(request):
         "booked": everything.filter(status=Lead.Status.BOOKED).count(),
         "lost": everything.filter(status=Lead.Status.LOST).count(),
         "draft": drafts.count(),
+        ARCHIVED: everything.archived().count(),
     }
 
     page_obj = Paginator(leads, LEADS_PAGE_SIZE).get_page(request.GET.get("page"))
@@ -148,6 +166,9 @@ def lead_list(request):
         "status_filter": status or "all",
         "channel_filter": channel or "",
         "q": query,
+        "came_in": came_in,
+        "archive_hidden": archive_hidden,
+        "narrowed_clear_url": _without(request, "range", "from", "to", "archive", "page"),
         "channels": Channel.choices,
         "agent_options": services.agent_options(),
     }
@@ -161,11 +182,18 @@ def _page_link(request: HttpRequest, page: int) -> str:
     return "?" + urlencode({k: v for k, v in query.items() if v})
 
 
+def _without(request: HttpRequest, *names: str) -> str:
+    """This list's URL with `names` dropped from its query string."""
+    query = {k: v for k, v in request.GET.items() if v and k not in names}
+    return request.path + ("?" + urlencode(query) if query else "")
+
+
 def _status_tabs(request: HttpRequest, current: str, counts: dict[str, int]) -> list[dict]:
     """The Leads list's status tabs as plain links, each keeping the search and channel (and
-    starting again at page one). The Drafts tab shows only while there are drafts."""
+    starting again at page one). The Drafts and Archived tabs show only while there are any."""
     tabs = [("all", "All"), ("new", "New"), ("quoted", "Quoted"), ("booked", "Booked")]
     tabs += [("lost", "Lost")] + ([("draft", "Drafts")] if counts["draft"] else [])
+    tabs += [(ARCHIVED, "Archived")] if counts[ARCHIVED] else []
     rows = []
     for value, label in tabs:
         query = request.GET.copy()
@@ -185,42 +213,95 @@ def _status_tabs(request: HttpRequest, current: str, counts: dict[str, int]) -> 
 
 @login_required
 def pipeline(request: HttpRequest) -> HttpResponse:
-    """Kanban of leads by status with per-column value (spec 2026-07-12 §1)."""
-    leads = (
-        Lead.objects.real()
-        .select_related("contact", "payment")
-        .prefetch_related(_TRIPS_FOR_ROWS)
-        .order_by("-created_at")
-    )
-    # A draft has no column: it isn't in the pipeline until its first trip makes it New.
-    statuses = [(s, label) for s, label in Lead.Status.choices if s != Lead.Status.DRAFT]
-    by_status: dict[str, list[Lead]] = {s: [] for s, _ in statuses}
-    for lead in leads:
-        by_status[lead.status].append(lead)
-    columns = [
-        {
-            "status": status,
-            "label": label,
-            "leads": by_status[status],
-            "value": pipeline_value(by_status[status]),
-        }
-        for status, label in statuses
-    ]
-    # New + Quoted, from the cards already loaded rather than a second pass over the orders.
-    open_value = sum(
-        (c["value"] for c in columns if c["status"] in (Lead.Status.NEW, Lead.Status.QUOTED)),
-        Decimal("0.00"),
-    )
+    """Kanban of leads by status with per-column value (spec 2026-07-12 §1).
+
+    Archived orders never show; `?range=` or `?from=`/`?to=` narrows the rest by the day
+    they came in."""
+    came_in = came_in_filter.resolve(request.GET, timezone.localdate())
     return render(
         request,
         "leads/pipeline.html",
         {
             "nav": "pipeline",
             "page_title": "Pipeline",
-            "columns": columns,
-            "open_value": open_value,
+            "came_in": came_in,
+            "came_in_chips": came_in_filter.chips(came_in, request.path),
+            "archive_url": _list_link(status=ARCHIVED),
+            **_pipeline_board(came_in),
         },
     )
+
+
+def _pipeline_board(came_in: came_in_filter.CameIn) -> dict:
+    """The board's columns, its open value and how many orders sit in the archive.
+
+    A column holds its newest `PIPELINE_COLUMN_CARDS` cards, while its count and value are
+    the whole column's. Five queries however many leads there are: the counts, the trips
+    behind the values, the cards, the cards' trips, the archive count."""
+    board = Lead.objects.real().not_archived().came_in(came_in.start, came_in.end)
+    # A draft has no column: it isn't in the pipeline until its first trip makes it New.
+    statuses = [(s, label) for s, label in Lead.Status.choices if s != Lead.Status.DRAFT]
+    counts = dict(board.values_list("status").annotate(n=Count("pk")))
+    values = _column_values(board)
+    newest = Window(
+        RowNumber(), partition_by=F("status"), order_by=[F("created_at").desc(), F("pk").desc()]
+    )
+    cards: dict[str, list[Lead]] = {s: [] for s, _ in statuses}
+    for lead in (
+        board.annotate(place=newest)
+        .filter(place__lte=PIPELINE_COLUMN_CARDS)
+        .select_related("contact", "payment")
+        .prefetch_related(_TRIPS_FOR_ROWS)
+        .order_by("-created_at", "-pk")
+    ):
+        cards[lead.status].append(lead)
+    columns = [
+        {
+            "status": status,
+            "label": label,
+            "leads": cards[status],
+            "count": counts.get(status, 0),
+            "value": values.get(status, ZERO),
+            "more_url": (
+                _list_link(status=status, archive="hide", **came_in.params)
+                if counts.get(status, 0) > len(cards[status])
+                else ""
+            ),
+        }
+        for status, label in statuses
+    ]
+    return {
+        "columns": columns,
+        "open_value": sum(
+            (values.get(s, ZERO) for s in (Lead.Status.NEW, Lead.Status.QUOTED)), ZERO
+        ),
+        "archived_count": Lead.objects.real().archived().count(),
+    }
+
+
+def _column_values(board) -> dict[str, Decimal]:
+    """What each status's orders on `board` add up to: the sum of `Lead.quote_total`.
+
+    One query for the trips, added up here. A trip's `line_total` is not a column: it is
+    rate x hours, travel and garage time, a flat-or-percent discount, overtime at the
+    discounted rate and gratuity, each rounded to the cent and the whole floored at zero.
+    Rebuilding that in SQL would be a second copy of the pricing rules, free to drift from
+    the one every quote and invoice uses. So the trip rows are read, never the orders."""
+    values: dict[str, Decimal] = {}
+    trips = (
+        Reservation.objects.filter(lead__in=board)
+        .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
+        .annotate(lead_status=F("lead__status"))
+        .order_by()
+    )
+    for trip in trips.iterator(chunk_size=2000):
+        values[trip.lead_status] = values.get(trip.lead_status, ZERO) + trip.line_total
+    return values
+
+
+def _list_link(**params: str) -> str:
+    """The Leads list with these filters."""
+    return reverse("lead_list") + "?" + urlencode(params)
 
 
 def _wedding_state(lead) -> dict | None:
