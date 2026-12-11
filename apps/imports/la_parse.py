@@ -283,6 +283,23 @@ def coordinate(text: str, limit: int) -> str:
     return str(value.quantize(Decimal("0.000001")))
 
 
+def duration(text: str) -> str:
+    """LimoAnywhere's Duration in hours ("4", "4.5" or "4:30") as text, or "" when blank,
+    zero or unreadable. It only describes the trip, so it never fails the row."""
+    text = (text or "").strip()
+    try:
+        if ":" in text:
+            whole, minutes = text.split(":", 1)
+            value = Decimal(int(whole or 0)) + Decimal(int(minutes)) / 60
+        else:
+            value = Decimal(text)
+    except (InvalidOperation, ValueError):
+        return ""
+    if not value.is_finite() or value <= 0 or value >= 1000:
+        return ""
+    return str(value.quantize(Decimal("0.01")))
+
+
 def norm_name(name: str) -> str:
     """The matching key for a person or company name: casefold, no dots, single spaces."""
     return re.sub(r"\s+", " ", (name or "").replace(".", "").casefold()).strip()
@@ -367,6 +384,7 @@ def parse_trip(c: dict, b: dict) -> dict:
         "drop_time": drop_at.strftime("%H:%M") if drop_at else "",
         "created": created.isoformat(),
         "pax": pax,
+        "hours": duration(b.get("Duration", "")),
         "vehicle": c.get("Vehicle Type", ""),
         "service": c.get("Service Type", ""),
         "total": str(total),

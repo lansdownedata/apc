@@ -119,3 +119,28 @@ def test_settings_menu_has_the_import(client, admin):
 
     labels = [item.label for s in sections() for item in s.items]
     assert "LimoAnywhere import" in labels
+
+
+def test_an_imported_trip_shows_no_zero_rate_and_its_la_hours(client, admin):
+    from .la_helpers import apply_all
+
+    apply_all(preview([trip_pair("50001", -30, Duration="4")], user=admin), admin)
+    lead = Lead.objects.get()
+    page = client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
+    assert "$0/hr" not in page
+    assert "4 hrs" in page
+
+
+def test_a_trip_with_no_hours_and_no_rate_shows_neither(client, admin):
+    from decimal import Decimal
+
+    from apps.leads.factories import LeadFactory
+    from apps.reservations.factories import ReservationFactory
+
+    lead = LeadFactory()
+    ReservationFactory(
+        lead=lead, trip_type="hourly", rate=Decimal("0"), hours=Decimal("0"), min_hours=Decimal("0")
+    )
+    page = client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
+    assert "$0/hr" not in page
+    assert " 0 hrs" not in page

@@ -428,15 +428,21 @@ def _trip(ctx: _Context, lead: Lead, trip: dict, index: int, past: bool) -> Rese
     total = Decimal(trip["total"])
     vendor = ctx.vendor(trip)
     net_pay = Decimal(trip["net_pay"])
+    trip_type = la_match.trip_type(trip["service"])
+    # LimoAnywhere's Duration as the hourly trip's hours. The rate stays 0, so the price is
+    # still only the one extra below; the hours are what the trip line, receipts and the
+    # overtime review read. A run previewed before rows carried "hours" has none.
+    hours = trip.get("hours") if trip_type == Reservation.TripType.HOURLY else ""
     row = Reservation(
         lead=lead,
         vehicle=vehicle,
-        trip_type=la_match.trip_type(trip["service"]),
+        trip_type=trip_type,
         service_type=service,
         pickup_date=date.fromisoformat(trip["date"]),
         pickup_time=clock.fromisoformat(trip["time"]),
         pickup_timezone=trip["zone"],
         passengers=trip["pax"],
+        hours=Decimal(hours or 0),
         dropoff_date=date.fromisoformat(trip["drop_date"]) if trip["drop_date"] else None,
         dropoff_time=clock.fromisoformat(trip["drop_time"]) if trip["drop_time"] else None,
         la_confirmation=trip["conf"],

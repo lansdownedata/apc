@@ -397,3 +397,34 @@ def test_past_due_messages_are_skipped_even_with_the_switch_off(user):
     )
     assert not due.exists()
     assert TouchPoint.objects.filter(lead=lead, status="skipped").exists()
+
+
+# ---- hours ----------------------------------------------------------------------------
+
+
+def test_an_hourly_trip_keeps_las_duration_and_its_price(user):
+    apply_all(preview([trip_pair("50001", -30, Duration="4.5")], user=user), user)
+    trip = Lead.objects.get().reservations.get()
+    assert trip.trip_type == Reservation.TripType.HOURLY
+    assert trip.hours == Decimal("4.50") and trip.billed_hours == Decimal("4.50")
+    assert trip.rate == 0
+    assert trip.line_total == trip.booked_total == Decimal("1681.63")
+    assert trip.lead.quote_total == Decimal("1681.63")
+
+
+def test_a_transfer_or_an_unreadable_duration_stores_no_hours(user):
+    apply_all(
+        preview(
+            [
+                trip_pair("50001", -30, **{"Service Type": "Point-to-Point", "Duration": "2"}),
+                trip_pair("50002", -31, Duration="soon"),
+            ],
+            user=user,
+        ),
+        user,
+    )
+    transfer = Reservation.objects.get(la_confirmation="50001")
+    hourly = Reservation.objects.get(la_confirmation="50002")
+    assert transfer.trip_type == Reservation.TripType.TRANSFER
+    assert transfer.hours == 0 and hourly.hours == 0
+    assert transfer.line_total == hourly.line_total == Decimal("1681.63")
