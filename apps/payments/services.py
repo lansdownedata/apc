@@ -1109,22 +1109,46 @@ def cancel_order(lead, *, user=None, reason: str = "") -> Charge:
 # --- cancel & refund by trip (APC-127) ---------------------------------------------------
 
 
-def _live_trips(lead) -> list:
-    """The order's trips not yet cancelled, in pickup order."""
-    from apps.dispatch.selectors import CANCELLED_STATUSES
-
-    trips = [r for r in lead.reservations.all() if r.trip_status not in CANCELLED_STATUSES]
+def _by_pickup(trips) -> list:
     return sorted(trips, key=lambda t: (t.pickup_date is None, t.pickup_date, t.pickup_time, t.pk))
 
 
+def _live_trips(lead) -> list:
+    """The order's trips not yet cancelled, in pickup order: the ones Cancel & refund can
+    still cancel."""
+    from apps.dispatch.selectors import CANCELLED_STATUSES
+
+    return _by_pickup(r for r in lead.reservations.all() if r.trip_status not in CANCELLED_STATUSES)
+
+
+def _earned_exits(lead) -> list:
+    """The order's no-shows and late cancels: in the Cancelled phase, so never cancelled
+    again, but chargeable (spec 2026-10-25 §4.1). Their money stays on the order."""
+    from apps.dispatch.selectors import CANCELLED_STATUSES
+
+    return [
+        r
+        for r in lead.reservations.all()
+        if r.trip_status in CANCELLED_STATUSES and r.trip_status != Reservation.TripStatus.CANCELLED
+    ]
+
+
 def cancel_shares(lead) -> dict[int, Decimal]:
-    """What comes back to the card for each live trip if it alone is cancelled: the
-    refundable money on its own charges, plus the order-level money (deposit, balance)
-    split across the live trips in proportion to their prices, rounded down to cents with
-    the remainder on the last trip by pickup, so the shares add up to everything refundable
+    """What comes back to the card for each live trip if it alone is cancelled.
+
+    Every trip's own refundable charges are its own. Of the order-level money (deposit,
+    balance), a no-show or late cancel keeps its prepaid share (`trip_money.allocation`)
+    and a processed trip keeps the share it was settled against: none of that is any
+    other trip's refund. The rest is split across the unprocessed live trips in
+    proportion to their prices, rounded down to cents with the remainder on the last of
+    them by pickup. With nothing kept, the shares add up to everything refundable
     (`refundable_total`, net of money paid back off-card)."""
     from collections import defaultdict
     from decimal import ROUND_DOWN
+
+    from apps.reservations.models import TripReview
+
+    from . import trip_money
 
     cents = Decimal("0.01")
     live = _live_trips(lead)
@@ -1134,20 +1158,39 @@ def cancel_shares(lead) -> dict[int, Decimal]:
     if plan is None:
         return {t.pk: Decimal("0.00") for t in live}
     total = refundable_total(plan)
+    kept = _earned_exits(lead)
+    # A plain-cancelled trip's own money left on the card is the order's, as it always was.
+    owners = {t.pk for t in live} | {t.pk for t in kept}
     own: dict[int, Decimal] = defaultdict(lambda: Decimal("0.00"))
-    live_ids = {t.pk for t in live}
     for src, left in _refundable_sources(plan):
-        if src.reservation_id in live_ids:
+        if src.reservation_id in owners:
             own[src.reservation_id] += left
     pool = max(total - sum(own.values(), Decimal("0.00")), Decimal("0.00"))
-    weights = {t.pk: t.line_total for t in live}
-    weight_sum = sum(weights.values(), Decimal("0.00"))
+    prepaid = trip_money.allocation(lead)
+    for trip in kept:
+        pool = max(pool - prepaid.get(trip.pk, Decimal("0.00")), Decimal("0.00"))
+    processed = set(
+        TripReview.objects.filter(
+            reservation__in=live, processed_at__isnull=False, prepaid_share__isnull=False
+        ).values_list("reservation_id", flat=True)
+    )
     shares: dict[int, Decimal] = {}
-    for trip in live[:-1]:
-        slice_ = pool * weights[trip.pk] / weight_sum if weight_sum else pool / len(live)
+    for trip in live:
+        if trip.pk in processed:
+            settled = min(prepaid.get(trip.pk, Decimal("0.00")), pool)
+            shares[trip.pk] = (own[trip.pk] + settled).quantize(cents)
+            pool -= settled
+    open_ = [t for t in live if t.pk not in processed]
+    if not open_:
+        return shares
+    weights = {t.pk: t.line_total for t in open_}
+    weight_sum = sum(weights.values(), Decimal("0.00"))
+    for trip in open_[:-1]:
+        slice_ = pool * weights[trip.pk] / weight_sum if weight_sum else pool / len(open_)
         shares[trip.pk] = (own[trip.pk] + slice_).quantize(cents, rounding=ROUND_DOWN)
-    last = live[-1]
-    shares[last.pk] = max(total - sum(shares.values(), Decimal("0.00")), Decimal("0.00"))
+    last = open_[-1]
+    split = sum((shares[t.pk] - own[t.pk] for t in open_[:-1]), Decimal("0.00"))
+    shares[last.pk] = max(own[last.pk] + pool - split, Decimal("0.00")).quantize(cents)
     return shares
 
 
@@ -1188,8 +1231,9 @@ class CancelResult:
 def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> CancelResult:
     """Cancel the chosen trips of a booked order and refund each one's share (APC-127).
 
-    Every live trip chosen is today's whole-order cancellation: everything refundable comes
-    back in one refund and the order is lost. Otherwise each trip's share (`cancel_shares`)
+    Every live trip chosen, with no no-show or late cancel on the order, is today's
+    whole-order cancellation: everything refundable comes back in one refund and the order
+    is lost. Otherwise each trip's share (`cancel_shares`)
     is refunded against that trip, and the order stays booked with the rest. A trip whose
     pickup has passed takes an Admin. A refund Stripe refuses raises before anything is
     cancelled (what did refund is on the books), as the order console always has. Each
@@ -1213,7 +1257,9 @@ def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> Canc
         t.pickup_at is not None and t.pickup_at <= now for t in chosen
     ):
         raise PaymentError("Only an Admin can cancel a trip whose pickup has passed.")
-    whole = len(chosen) == len(live)
+    # A no-show or late cancel left on the order is chargeable: the order isn't wholly
+    # cancelled, and its money is not refunded with the rest.
+    whole = len(chosen) == len(live) and not _earned_exits(lead)
     plan = getattr(lead, "payment", None)
     refunded = Decimal("0.00")
     if plan is not None:

@@ -105,6 +105,53 @@ def test_a_cancelled_trip_has_no_share_and_no_longer_counts_toward_the_order():
     assert plan.lead.quote_total == b.line_total
 
 
+@pytest.mark.parametrize(
+    "earned", [Reservation.TripStatus.NO_SHOW, Reservation.TripStatus.LATE_CANCEL]
+)
+def test_cancelling_the_last_live_trip_beside_an_earned_one_keeps_the_earned_money(earned):
+    # A no-show and a late cancel are chargeable: their money is no refund, and the order
+    # they sit on is not wholly cancelled when the other trip goes.
+    plan = _plan("2670.00")
+    kept, b = _trip(plan.lead, days=-2), _trip(plan.lead)
+    Reservation.objects.filter(pk=kept.pk).update(trip_status=earned)
+
+    assert services.cancel_shares(plan.lead) == {b.pk: Decimal("1335.00")}
+    with _refunds():
+        result = services.cancel_trips(plan.lead, [b], user=_admin(), reason="Customer cancelled")
+
+    plan.lead.refresh_from_db(), kept.refresh_from_db()
+    assert result.order_cancelled is False and result.refunded == Decimal("1335.00")
+    assert plan.lead.status == Lead.Status.BOOKED
+    assert kept.trip_status == earned
+    assert ledger.order_balances(plan.lead)["collected"] == Decimal("1335.00")
+
+
+def test_a_processed_trip_keeps_the_share_it_was_settled_against():
+    from apps.reservations.models import TripReview
+
+    # Trip A ran and was processed with nothing prepaid: its $1,335 went on a trip charge.
+    # The order's $1,335 balance is B's alone, all of it back when B is cancelled.
+    plan = _plan("1335.00")
+    a, b = _trip(plan.lead, days=-2), _trip(plan.lead)
+    Reservation.objects.filter(pk=a.pk).update(trip_status=Reservation.TripStatus.DONE)
+    TripReview.objects.create(
+        reservation=a, processed_at=timezone.now(), prepaid_share=Decimal("0.00")
+    )
+    plan.charges.create(
+        kind=Charge.Kind.TRIP,
+        reservation=a,
+        amount=Decimal("1335.00"),
+        status=Charge.Status.SUCCEEDED,
+        stripe_payment_intent_id="pi_trip_a",
+        idempotency_key="seed-trip-a",
+    )
+
+    assert services.cancel_shares(plan.lead) == {
+        a.pk: Decimal("1335.00"),
+        b.pk: Decimal("1335.00"),
+    }
+
+
 # --- cancelling ----------------------------------------------------------------------------
 
 
