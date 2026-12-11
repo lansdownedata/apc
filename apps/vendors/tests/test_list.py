@@ -104,3 +104,18 @@ def test_list_is_query_flat(client, django_user_model, django_assert_max_num_que
     # +1 (APC-106): the nav's Billing badge, one COUNT on every page.
     with django_assert_max_num_queries(11):
         client.get(reverse("vendor_list"))
+
+
+def test_the_header_actions_wrap_on_a_narrow_screen(client, django_user_model):
+    """At ~500px Compliance / Performance / Excel / New vendor ran off the right edge:
+    the row couldn't wrap and the action group was told never to shrink."""
+    _login(client, django_user_model)
+    html = client.get(reverse("vendor_list")).content.decode()
+
+    def tag(marker):
+        start = html.rfind("<div", 0, html.index(marker))
+        return html[start : html.index(">", start)]
+
+    assert "flex-wrap" in tag("data-vendor-header")
+    actions = tag("data-vendor-actions")
+    assert "flex-wrap" in actions and "shrink-0" not in actions
