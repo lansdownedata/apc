@@ -196,7 +196,8 @@ def emit(trigger_key: str, lead, reservation=None) -> list[TouchPoint]:
 
     A trip-level trigger needs the trip; an order-level one ignores it. `quote_sent`
     withdraws the quote program still queued (sent, viewed and expiry nudges), queues its
-    rows afresh, and re-makes the quote's expiry rows. Rows due now go out on commit.
+    rows afresh, and re-makes the quote's expiry rows; `deposit_hold_released` re-makes the
+    expiry rows for the reopened quote's fresh expiry. Rows due now go out on commit.
     """
     trigger = catalog.get(trigger_key)
     if trigger.level == "trip" and reservation is None:
@@ -206,6 +207,14 @@ def emit(trigger_key: str, lead, reservation=None) -> list[TouchPoint]:
     if trigger_key == "quote_sent":
         # Withdrawn even with the master switch off, as the old `schedule_quote_sent` did.
         cancel(lead, triggers=_QUOTE_PROGRAM)
+    elif trigger_key == "deposit_hold_released":
+        # The quote is open again with a fresh expiry (`payments.expire_authorization`):
+        # nudges still timed from the old one are withdrawn and re-made below.
+        cancel(lead, triggers=["quote_expiry"])
+    retimed = []
+    if trigger_key == "trip_cancelled":
+        # The balance due date runs from the earliest pickup: the pre-charge notice follows.
+        retimed = _retime_balance_due(lead)
     if not _master_on():
         return []
     trip = reservation if trigger.level == "trip" else None
@@ -222,9 +231,9 @@ def emit(trigger_key: str, lead, reservation=None) -> list[TouchPoint]:
         if _website_worded_for_portal(row, lead):
             continue
         created.append(_create(row, lead, trip, at + row.offset))
-    if trigger_key == "quote_sent":
+    if trigger_key in ("quote_sent", "deposit_hold_released"):
         created += _quote_expiry(lead)
-    _send_on_commit(created)
+    _send_on_commit(created + retimed)
     return created
 
 
@@ -292,6 +301,41 @@ def _balance_due(lead, *, only: MessageTemplate | None = None) -> list[TouchPoin
         if rules.matches(row, lead) and not _ever_queued(row, lead):
             created.append(_create(row, lead, None, anchor + row.offset))
     return created
+
+
+def _retime_balance_due(lead) -> list[TouchPoint]:
+    """Re-time the order's queued pre-charge notice to the balance due date as it stands
+    now: the due date runs from the earliest pickup, so adding, moving or cancelling a trip
+    can move the charge, and the notice must still come before it. Returns the TouchPoints
+    moved. A notice that already went is left alone, as is one a sender holds right now,
+    and one holding its texts for quiet hours while its new time has passed anyway (it
+    goes when the window ends)."""
+    anchor = catalog.get("balance_due").anchor(lead, None)
+    if anchor is None:
+        return []
+    now = timezone.now()
+    held = Delivery.objects.filter(touchpoint=OuterRef("pk"), status=Delivery.Status.QUEUED)
+    moved = []
+    for row in _rows_on(["balance_due"], enabled_only=False):
+        at = anchor + row.offset
+        queued = (
+            TouchPoint.objects.filter(
+                _of_row(row), lead=lead, reservation=None, status=_S.SCHEDULED
+            )
+            .exclude(scheduled_for=at)
+            .annotate(held=Exists(held))
+        )
+        for tp in queued:
+            if tp.held and at <= now:
+                continue
+            # One conditional update that leaves `updated_at` alone, so a lease taken since
+            # the read (`sender._claim`) still stands and that send keeps it.
+            if TouchPoint.objects.filter(pk=tp.pk, status=_S.SCHEDULED, updated_at__lte=now).update(
+                scheduled_for=at
+            ):
+                tp.scheduled_for = at
+                moved.append(tp)
+    return moved
 
 
 def _manual_farm_out(reservation):
@@ -363,16 +407,19 @@ def schedule_dates(
     """(Re)ensure every date row's TouchPoint from its anchor. Idempotent.
 
     Trip-level rows for every trip of a booked order (only `reservation`, when given); the
-    order's expiry and balance-due rows when no trip is given. Rows already due go out on
-    commit, unless ``send_inline`` is False (the editor: the cron sends them). ``only``
-    limits it to that one row (the editor queueing the row it saved), and ``master`` is the
-    master switch already read, so a loop over orders reads it once.
+    order's expiry and balance-due rows when no trip is given, a queued pre-charge notice
+    re-timed to the balance due date (a trip added or removed can move it). Rows already
+    due go out on commit, unless ``send_inline`` is False (the editor: the cron sends
+    them). ``only`` limits it to that one row (the editor queueing the row it saved), and
+    ``master`` is the master switch already read, so a loop over orders reads it once.
     """
     if not (_master_on() if master is None else master) or lead.imported_history:
         return
     created = []
     if reservation is None:
         created += _quote_expiry(lead, only=only)
+        if only is None:
+            created += _retime_balance_due(lead)
         created += _balance_due(lead, only=only)
     if lead.status == lead.Status.BOOKED:
         trips = [reservation] if reservation is not None else list(lead.reservations.all())
@@ -387,7 +434,9 @@ def reschedule_trip(reservation) -> None:
     and it waits for both to confirm again.
 
     Every send of its pickup rows is withdrawn, sent ones and those skipped as covered or
-    failed too, so the trip gets a fresh confirmation for what holds now. Its driver
+    failed too, so the trip gets a fresh confirmation for what holds now; a once-per-order
+    ask that already reached anyone (`rules.asks_once`, the wedding details request) stays,
+    as its answers don't depend on the day. Its driver
     message is withdrawn once it has reached anyone, so it goes again when the trip is
     Dispatched again with its driver (`sync_waiting`); a driver change notice still queued
     goes with it, as the fresh message carries the details. The customer's and the
@@ -399,12 +448,17 @@ def reschedule_trip(reservation) -> None:
     lead = reservation.lead
     if lead.imported_history:
         return
-    rows = MessageTemplate.objects.filter(trigger__in=_PICKUP_TRIGGERS)
-    keys = list(rows.values_list("key", flat=True))
+    rows = list(MessageTemplate.objects.filter(trigger__in=_PICKUP_TRIGGERS))
+    keys = [row.key for row in rows]
+    once = [row for row in rows if rules.asks_once(row)]
+    reached = Delivery.objects.filter(touchpoint=OuterRef("pk"), status=Delivery.Status.SENT)
     TouchPoint.objects.filter(
         Q(message__in=rows) | Q(message__isnull=True, kind__in=keys),
         reservation=reservation,
-    ).exclude(status=_S.CANCELLED).update(status=_S.CANCELLED)
+    ).exclude(status=_S.CANCELLED).annotate(reached=Exists(reached)).exclude(
+        Q(message__in=once) | Q(message__isnull=True, kind__in=[row.key for row in once]),
+        Q(status=_S.SENT) | Q(reached=True),
+    ).update(status=_S.CANCELLED)
     _withdraw_driver_message(reservation)
     cancel(lead, triggers=["driver_changed"], reservation=reservation)
 
@@ -418,8 +472,9 @@ def reschedule_trip(reservation) -> None:
     if confirmed is not None and reservation.trip_status in rules.DRIVER_MESSAGE_STATUSES:
         _back_to_assigned(reservation)
 
+    retimed = _retime_balance_due(lead)
     if _master_on():
-        _send_on_commit(_pickup_rows(lead, list(lead.reservations.all())))
+        _send_on_commit(retimed + _pickup_rows(lead, list(lead.reservations.all())))
 
 
 def _withdraw_driver_message(reservation) -> None:

@@ -57,3 +57,27 @@ def test_the_breakdown_has_no_em_dash():
 
 def test_a_breakdown_with_no_pickup_has_no_em_dash():
     assert "\u2014" not in _breakdown(pickup_date=None, pickup_time=None)
+
+
+def test_each_line_carries_its_trips_zone():
+    """A customer in another zone must never be left guessing which clock a time is on."""
+    from datetime import date, time
+
+    lead = LeadFactory()
+    ReservationFactory(
+        lead=lead,
+        pickup_date=date(2027, 1, 15),
+        pickup_time=time(9, 0),
+        pickup_timezone="America/New_York",
+    )
+    ReservationFactory(
+        lead=lead,
+        pickup_date=date(2027, 1, 18),
+        pickup_time=time(17, 30),
+        pickup_timezone="America/Los_Angeles",
+    )
+
+    lines = build_context(lead)["quote_breakdown"].splitlines()
+
+    assert lines[0].startswith("Jan 15 · 9:00 AM EST · ")
+    assert lines[1].startswith("Jan 18 · 5:30 PM PST · ")

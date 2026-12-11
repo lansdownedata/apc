@@ -2,6 +2,7 @@ from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from django.core.cache import cache
 from django.utils import timezone
 
@@ -56,6 +57,18 @@ def test_send_message_posts_to_messages(settings):
     assert kwargs["json"]["channel"] == {"type": "phone", "identifier": "+15551234567"}
     assert kwargs["json"]["body"] == "hi"
     assert kwargs["json"]["locationUid"] == "loc-1"
+
+
+@pytest.mark.parametrize(
+    "error", [requests.Timeout("read timed out"), requests.ConnectionError("refused")]
+)
+def test_podium_out_of_reach_is_a_podium_error(error):
+    """A timeout or a dropped connection is a refusal like any other, so a caller that
+    handles `PodiumAPIError` records it instead of blowing up mid-send."""
+    _fresh_credential()
+    with patch.object(podium.requests, "request", side_effect=error):
+        with pytest.raises(podium.PodiumAPIError, match="Could not reach Podium"):
+            podium.send_message(identifier="+15551234567", body="hi", internal=True)
 
 
 def test_the_api_host_comes_from_the_podium_api_base_setting(settings):

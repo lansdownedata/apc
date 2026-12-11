@@ -92,17 +92,22 @@ def _request(
     method: str, path: str, *, json=None, params=None, timeout: float | None = None
 ) -> dict:
     cred = get_credential()
-    resp = requests.request(
-        method,
-        f"{api_base()}{path}",
-        headers={
-            "Authorization": f"Bearer {cred.access_token}",
-            "Accept": "application/json",
-        },
-        json=json,
-        params=params,
-        timeout=TIMEOUT if timeout is None else timeout,
-    )
+    try:
+        resp = requests.request(
+            method,
+            f"{api_base()}{path}",
+            headers={
+                "Authorization": f"Bearer {cred.access_token}",
+                "Accept": "application/json",
+            },
+            json=json,
+            params=params,
+            timeout=TIMEOUT if timeout is None else timeout,
+        )
+    except requests.RequestException as exc:
+        # A timeout or a dropped connection is a refusal like any other, so every caller
+        # that handles `PodiumAPIError` records it rather than blowing up mid-send.
+        raise PodiumAPIError(f"Could not reach Podium ({type(exc).__name__})") from exc
     try:
         resp.raise_for_status()
     except requests.HTTPError as exc:

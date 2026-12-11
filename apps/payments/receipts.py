@@ -213,9 +213,10 @@ def _sentence(name: str, context: dict) -> str:
 
 
 def message_values(context: dict) -> dict[str, str]:
-    """What the "Receipt" message row fills from this receipt (`fields._GROUPS["Receipt"]`)."""
+    """What the "Receipt" message row fills from this receipt (`fields._GROUPS["Receipt"]`).
+    Not the greeting: the sender greets each person it reaches by their own name, so a
+    booking contact standing in for a billing contact with no email reads their own."""
     return {
-        "first_name": context["first_name"] or "there",
         "receipt_name": f"{'refund' if context['is_refund'] else 'receipt'} {context['number']}",
         "receipt_intro": _sentence("_trip_receipt_intro", context),
         "receipt_explanation": _sentence("_trip_receipt_explanation", context),

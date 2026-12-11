@@ -205,6 +205,21 @@ def test_the_billing_contact_without_email_falls_back_to_the_booking_contact(
     assert mail.outbox[0].to == ["p@ex.com"]
 
 
+def test_the_stand_in_is_greeted_by_their_own_name(django_capture_on_commit_callbacks):
+    """The booking contact standing in for a billing contact with no email is the one
+    reading it: "Hi Priya", not the billing contact's name."""
+    trip = _trip(email="p@ex.com")
+    trip.lead.billing_contact = ContactFactory(name="Sam Payer", email="")
+    trip.lead.save(update_fields=["billing_contact"])
+    _paid(trip)
+    _overtime(trip)
+    with django_capture_on_commit_callbacks(execute=True):
+        _charge(trip)
+
+    assert "Hi Priya," in mail.outbox[0].body
+    assert "Sam" not in mail.outbox[0].body
+
+
 # --- what it says -------------------------------------------------------------------------
 
 
