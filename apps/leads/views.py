@@ -12,6 +12,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
+from django.core.paginator import Paginator
 from django.core.signing import BadSignature
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
@@ -47,7 +48,7 @@ from apps.public.wedding import (
 from apps.reservations import editor as reservation_editor
 from apps.reservations import groups
 from apps.reservations import services as reservation_services
-from apps.reservations.models import Stop
+from apps.reservations.models import Reservation, Stop
 from apps.tasks import schedule as task_schedule
 from apps.tasks import selectors as task_selectors
 
@@ -59,13 +60,22 @@ from .models import (
     QUOTE_PREFIX,
     Lead,
     LeadContact,
+    pipeline_value,
 )
 
 ZERO = Decimal("0.00")
+LEADS_PAGE_SIZE = 50
 ENGAGED_BOOK_REFUSED = "The deposit is on hold: book this order with Confirm & capture."
 ENGAGED_LOST_REFUSED = "The deposit is on hold: use Cancel order to release it."
 
 logger = logging.getLogger(__name__)
+
+
+# What a list row reads off its trips: the first one's service name and date, the count, and
+# every trip's price. One query for the page's trips, not one per row.
+_TRIPS_FOR_ROWS = Prefetch(
+    "reservations", queryset=Reservation.objects.select_related("service_type")
+)
 
 
 @login_required
@@ -76,8 +86,8 @@ def lead_list(request):
     drafts = Lead.objects.filter(status=Lead.Status.DRAFT)
     leads = (
         (drafts if status == Lead.Status.DRAFT else Lead.objects.real())
-        .select_related("contact", "assigned_agent")
-        .prefetch_related("reservations")
+        .select_related("contact__company", "assigned_agent")
+        .prefetch_related(_TRIPS_FOR_ROWS)
         .order_by("-created_at")
     )
     if status in Lead.Status.values:
@@ -120,10 +130,18 @@ def lead_list(request):
         "draft": drafts.count(),
     }
 
+    page_obj = Paginator(leads, LEADS_PAGE_SIZE).get_page(request.GET.get("page"))
     context = {
         "nav": "leads",
         "page_title": "Leads & Quotes",
-        "leads": leads,
+        "leads": page_obj.object_list,
+        "page_obj": page_obj,
+        "previous_link": (
+            _page_link(request, page_obj.previous_page_number()) if page_obj.has_previous() else ""
+        ),
+        "next_link": _page_link(request, page_obj.next_page_number())
+        if page_obj.has_next()
+        else "",
         "counts": counts,
         "status_tabs": _status_tabs(request, status or "all", counts),
         "open_pipeline": Lead.objects.open_pipeline_value(),
@@ -136,15 +154,23 @@ def lead_list(request):
     return render(request, "leads/lead_list.html", context)
 
 
+def _page_link(request: HttpRequest, page: int) -> str:
+    """This list at `page`, keeping its tab, channel and search."""
+    query = request.GET.copy()
+    query["page"] = str(page)
+    return "?" + urlencode({k: v for k, v in query.items() if v})
+
+
 def _status_tabs(request: HttpRequest, current: str, counts: dict[str, int]) -> list[dict]:
-    """The Leads list's status tabs as plain links, each keeping the search and channel. The
-    Drafts tab shows only while there are drafts."""
+    """The Leads list's status tabs as plain links, each keeping the search and channel (and
+    starting again at page one). The Drafts tab shows only while there are drafts."""
     tabs = [("all", "All"), ("new", "New"), ("quoted", "Quoted"), ("booked", "Booked")]
     tabs += [("lost", "Lost")] + ([("draft", "Drafts")] if counts["draft"] else [])
     rows = []
     for value, label in tabs:
         query = request.GET.copy()
         query["status"] = "" if value == "all" else value
+        query.pop("page", None)
         rows.append(
             {
                 "value": value,
@@ -163,7 +189,7 @@ def pipeline(request: HttpRequest) -> HttpResponse:
     leads = (
         Lead.objects.real()
         .select_related("contact", "payment")
-        .prefetch_related("reservations")
+        .prefetch_related(_TRIPS_FOR_ROWS)
         .order_by("-created_at")
     )
     # A draft has no column: it isn't in the pipeline until its first trip makes it New.
@@ -176,10 +202,15 @@ def pipeline(request: HttpRequest) -> HttpResponse:
             "status": status,
             "label": label,
             "leads": by_status[status],
-            "value": sum((lead.quote_total for lead in by_status[status]), Decimal("0")),
+            "value": pipeline_value(by_status[status]),
         }
         for status, label in statuses
     ]
+    # New + Quoted, from the cards already loaded rather than a second pass over the orders.
+    open_value = sum(
+        (c["value"] for c in columns if c["status"] in (Lead.Status.NEW, Lead.Status.QUOTED)),
+        Decimal("0.00"),
+    )
     return render(
         request,
         "leads/pipeline.html",
@@ -187,7 +218,7 @@ def pipeline(request: HttpRequest) -> HttpResponse:
             "nav": "pipeline",
             "page_title": "Pipeline",
             "columns": columns,
-            "open_value": Lead.objects.open_pipeline_value(),
+            "open_value": open_value,
         },
     )
 
