@@ -288,5 +288,5 @@ def test_different_months_are_cached_separately():
         with patch("apps.public.views.calendly.event_type_questions", return_value=[]):
             Client().get(f"{URL}?month={MONTH}")
             first = times.call_count
-            Client().get(f"{URL}?month=2026-11")
+            Client().get(f"{URL}?month={YEAR}-02")
     assert times.call_count > first
