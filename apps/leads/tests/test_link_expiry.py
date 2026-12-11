@@ -401,6 +401,15 @@ def test_a_paid_expired_order_shows_the_line_and_no_resend():
     assert status.expired and not status.can_resend
 
 
+def test_a_history_order_gets_no_line_and_no_resend(client):
+    lead = _lead(days_ago=40, imported_history=True)
+    status = services.link_status(lead)
+    assert status.line == "" and not status.can_resend
+    body = _staff(client).get(reverse("lead_detail", args=[lead.pk])).content.decode()
+    assert "Customer link expired" not in body
+    assert "Send payment link" not in body
+
+
 def test_the_workspace_shows_the_expired_line_and_the_resend(client):
     lead = _lead(days_ago=40)
     body = _staff(client).get(reverse("lead_detail", args=[lead.pk])).content.decode()

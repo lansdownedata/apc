@@ -211,21 +211,22 @@ class LinkStatus:
         return self.expired and not self.can_resend
 
 
-def link_status(lead: Lead) -> LinkStatus:
+def link_status(lead: Lead, *, remaining: Decimal | None = None) -> LinkStatus:
     """The one line staff read about the customer's link: that it has expired and when, or
     how long a send since keeps it working; "" while the original link is simply live.
     Dates are the final trip's own. `can_resend` is false only for an expired link on an
-    order that owes nothing (or is closed history)."""
+    order that owes nothing. An order imported as history never had a link: no line, and
+    its screens already offer no send. `remaining` is what the order still owes, from a
+    caller that has already read it (the screens' money card), to save reading it twice."""
     expires = lead.link_expires_at
     if expires is None:
         return LinkStatus(expired=False, can_resend=True, line="")
     day = date_filter(expires, "M j, Y")
     if expires <= timezone.now():
-        return LinkStatus(
-            expired=True,
-            can_resend=not lead.imported_history and link_owes(lead),
-            line=f"Customer link expired {day}",
-        )
+        if lead.imported_history:
+            return LinkStatus(expired=True, can_resend=False, line="")
+        owes = link_owes(lead) if remaining is None else remaining > 0
+        return LinkStatus(expired=True, can_resend=owes, line=f"Customer link expired {day}")
     extended = expires != lead.link_natural_expiry
     line = f"Customer link valid until {day}" if extended else ""
     return LinkStatus(expired=False, can_resend=True, line=line)

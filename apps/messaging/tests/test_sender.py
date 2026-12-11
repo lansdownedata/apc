@@ -1576,3 +1576,26 @@ def test_an_automated_link_before_the_final_trip_leaves_the_field_alone():
 
     lead.refresh_from_db()
     assert lead.link_valid_until is None
+
+
+def test_a_click_whose_wording_carries_the_link_revives_it_too():
+    """Send quote and Send payment link extend in their own services (they build the link
+    and hand it over); any other click whose row uses the link is extended here."""
+    lead = _old_order()
+    row = _added(sms_body="As discussed, pay here: {pay_link}")
+
+    with _sends():
+        assert sender.send_now(row.key, lead).sent
+
+    lead.refresh_from_db()
+    assert not lead.link_expired
+
+
+def test_a_click_that_hands_over_its_own_link_is_left_to_its_service():
+    lead = _old_order()
+
+    with _sends():
+        sender.send_now("send_pay_link", lead, extra_ctx={"pay_link": "https://x/pay/"})
+
+    lead.refresh_from_db()
+    assert lead.link_valid_until is None

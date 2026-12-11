@@ -283,6 +283,7 @@ def lead_detail(request, pk):
 
     wedding_state = _wedding_state(lead)
     payment_summary = payment_reports.payment_summary(lead)
+    balances = payment_reports.order_balances_with_remaining(lead)
     farm_in_req = lead.farm_in
     context = {
         "can_discard": services.can_discard(lead),
@@ -305,7 +306,7 @@ def lead_detail(request, pk):
         # Book now needs a trip still to run (a reopened order's trips stay cancelled).
         "has_live_trip": any(not r.is_cancelled for r in reservations),
         "payment": getattr(lead, "payment", None),
-        "balances": payment_reports.order_balances_with_remaining(lead),
+        "balances": balances,
         # The Cancel & refund dialog's trips (APC-127), as a JSON string for the attribute.
         "cancel_options_json": json.dumps(payment_services.cancel_options(lead, request.user)),
         "stripe_pk": settings.STRIPE_PUBLISHABLE_KEY,
@@ -317,7 +318,7 @@ def lead_detail(request, pk):
         # The header's Payment button and the modal behind it (spec 2026-12-04 §5.5).
         **payment_summary,
         # Whether the customer's quote and pay link has expired, beside what sends it.
-        "link_status": services.link_status(lead),
+        "link_status": services.link_status(lead, remaining=balances["remaining"]),
         "progress_items": [
             (key, key.capitalize(), state)
             for key, state in services.completion(
