@@ -15,6 +15,29 @@
     </div>
   </div>
 
+  {% comment %} Which orders the board shows, by the day they came in. Plain GET: the chips
+     are links and the two dates submit the form, so the URL holds the whole view and the
+     reload after a drag keeps it. {% endcomment %}
+  <div class="px-4 sm:px-6 pb-3 flex items-center gap-2.5 flex-wrap">
+    <div class="flex items-center gap-0.5 bg-surface rounded-full p-1 ring-1 ring-line shadow-sm" role="group" aria-label="Came in">
+      {% for chip in came_in_chips %}
+      <a href="{{ chip.url }}" data-range-chip="{{ chip.key }}"{% if chip.active %} aria-current="page"{% endif %}
+         class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold {% if chip.active %}bg-charcoal text-white{% else %}text-muted hover:text-ink{% endif %}">{{ chip.label }}</a>
+      {% endfor %}
+    </div>
+    <form method="get" class="flex items-center gap-2 flex-wrap" aria-label="Came in between">
+      <div class="w-32"><input type="text" name="from" class="field text-[12px]" data-flatpickr data-fp-past value="{% if came_in.key == 'custom' %}{{ came_in.start|date:'Y-m-d' }}{% endif %}" placeholder="From" aria-label="Came in from"></div>
+      <div class="w-32"><input type="text" name="to" class="field text-[12px]" data-flatpickr data-fp-past value="{% if came_in.key == 'custom' %}{{ came_in.end|date:'Y-m-d' }}{% endif %}" placeholder="To" aria-label="Came in to"></div>
+      <button type="submit" class="text-[12px] font-semibold px-3 py-2 rounded-lg ring-1 ring-line bg-surface hover:bg-surface2 focus-gold disabled:opacity-50">Filter</button>
+    </form>
+    {% if came_in.active %}
+    <a href="{% url 'pipeline' %}" data-clear-filter class="text-[12.5px] font-medium text-goldd rounded hover:underline focus-gold">Clear</a>
+    {% endif %}
+    {% if archived_count %}
+    <a href="{{ archive_url }}" class="ml-auto text-[12px] text-muted num rounded hover:text-ink hover:underline focus-gold">{{ archived_count|intcomma }} older order{{ archived_count|pluralize }} {{ archived_count|pluralize:"is,are" }} in the archive</a>
+    {% endif %}
+  </div>
+
   <div class="flex-1 overflow-x-auto overflow-y-hidden px-4 sm:px-6 pb-6">
     <div class="flex gap-4 h-full min-w-[820px]">
       {% for column in columns %}
@@ -27,7 +50,7 @@
         <div class="flex items-center gap-2 px-3 py-2.5 mb-1">
           <span class="w-2 h-2 rounded-full {% if column.status == 'new' %}bg-sky-500{% elif column.status == 'quoted' %}bg-amber-500{% elif column.status == 'booked' %}bg-emerald-500{% else %}bg-slate-400{% endif %}"></span>
           <span class="font-display text-[14px] font-semibold text-ink">{{ column.label }}</span>
-          <span class="text-[11px] font-semibold text-muted bg-surface ring-1 ring-line rounded-full px-1.5 num">{{ column.leads|length }}</span>
+          <span class="text-[11px] font-semibold text-muted bg-surface ring-1 ring-line rounded-full px-1.5 num">{{ column.count|intcomma }}</span>
           <span class="ml-auto text-[11.5px] text-muted num">${{ column.value|floatformat:2|intcomma }}</span>
         </div>
         <!-- cards -->
@@ -64,8 +87,11 @@
           </div>
           {% endwith %}
           {% empty %}
-          <div class="text-center text-[11.5px] text-muted/70 py-8 ring-1 ring-dashed ring-line rounded-xl">Drop quotes here</div>
+          <div class="text-center text-[11.5px] text-muted/70 py-8 ring-1 ring-dashed ring-line rounded-xl">{% if came_in.active %}Nothing came in during these dates{% else %}Drop quotes here{% endif %}</div>
           {% endfor %}
+          {% if column.more_url %}
+          <a href="{{ column.more_url }}" class="block text-center text-[12px] font-medium text-goldd num py-2.5 rounded-xl hover:bg-goldl focus-gold">Show all {{ column.count|intcomma }} in the list</a>
+          {% endif %}
         </div>
       </div>
       {% endfor %}

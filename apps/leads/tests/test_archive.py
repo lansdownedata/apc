@@ -4,8 +4,10 @@ pipeline and waits in the Leads list's Archived tab. One rule, on the Lead query
 from datetime import date, datetime, time, timedelta
 
 import pytest
+from django.urls import reverse
 from django.utils import timezone
 
+from apps.leads import views
 from apps.leads.factories import LeadFactory
 from apps.leads.models import Lead, archive_cutoff
 from apps.reservations.factories import ReservationFactory
@@ -108,3 +110,83 @@ def test_came_in_filters_by_the_local_date_both_ends_inclusive():
     assert set(Lead.objects.came_in(date(2026, 6, 1), None)) == {first, last, after}
     assert set(Lead.objects.came_in(None, date(2026, 6, 30))) == {before, first, last}
     assert Lead.objects.came_in(None, None).count() == 4
+
+
+# --- the Leads list's Archived tab ---
+
+
+def _old(status=Lead.Status.BOOKED, days: int = 500) -> Lead:
+    return _lead(status, came_in=timezone.localdate() - timedelta(days=days))
+
+
+def _tabs(resp) -> dict:
+    return {tab["value"]: tab for tab in resp.context["status_tabs"]}
+
+
+def test_the_archived_tab_lists_exactly_the_archived_orders_newest_first(logged_in_client):
+    older, newer = _old(days=900), _old(Lead.Status.LOST, days=500)
+    _old(Lead.Status.NEW)  # an open lead never archives
+    LeadFactory(status=Lead.Status.BOOKED)
+    resp = logged_in_client.get(reverse("lead_list"), {"status": "archived"})
+    assert list(resp.context["leads"]) == [newer, older]
+    assert _tabs(resp)["archived"]["active"]
+    assert _tabs(resp)["archived"]["count"] == 2
+    assert 'data-status-tab="archived" aria-current="page"' in resp.content.decode()
+
+
+def test_the_archived_tab_shows_only_while_something_is_archived(logged_in_client):
+    LeadFactory(status=Lead.Status.BOOKED)
+    assert "archived" not in _tabs(logged_in_client.get(reverse("lead_list")))
+    _old()
+    assert "archived" in _tabs(logged_in_client.get(reverse("lead_list")))
+
+
+def test_an_empty_archive_says_so(logged_in_client):
+    resp = logged_in_client.get(reverse("lead_list"), {"status": "archived"})
+    assert list(resp.context["leads"]) == []
+    assert "Nothing is archived." in resp.content.decode()
+
+
+def test_the_list_itself_still_shows_archived_orders(logged_in_client):
+    """The list is the whole record: an old order stays findable under All and its status."""
+    old, recent = _old(), LeadFactory(status=Lead.Status.BOOKED)
+    for params in ({}, {"status": "booked"}):
+        resp = logged_in_client.get(reverse("lead_list"), params)
+        assert set(resp.context["leads"]) == {old, recent}
+    assert "data-narrowed" not in resp.content.decode()
+
+
+def test_the_archived_tab_pages_like_the_rest(logged_in_client, monkeypatch):
+    monkeypatch.setattr(views, "LEADS_PAGE_SIZE", 2)
+    for _ in range(3):
+        _old()
+    resp = logged_in_client.get(reverse("lead_list"), {"status": "archived"})
+    assert len(resp.context["leads"]) == 2
+    assert "status=archived" in resp.context["next_link"]
+
+
+def test_a_pipeline_columns_link_opens_that_column_in_the_list(logged_in_client):
+    """`archive=hide` and the board's date filter make the list match the column."""
+    today = timezone.localdate()
+    _old()
+    month_old = _lead(Lead.Status.BOOKED, came_in=today - timedelta(days=40))
+    recent = _lead(Lead.Status.BOOKED, came_in=today)
+    url = reverse("lead_list")
+    resp = logged_in_client.get(url, {"status": "booked", "archive": "hide"})
+    assert set(resp.context["leads"]) == {month_old, recent}
+    resp = logged_in_client.get(url, {"status": "booked", "archive": "hide", "range": "30d"})
+    assert list(resp.context["leads"]) == [recent]
+    html = resp.content.decode()
+    assert "data-narrowed" in html and "Last 30 days" in html
+    assert resp.context["narrowed_clear_url"] == url + "?status=booked"
+    # The tabs and the search form keep the narrowing; Clear drops it.
+    assert "range=30d" in _tabs(resp)["lost"]["url"]
+    assert '<input type="hidden" name="range" value="30d">' in html
+    assert '<input type="hidden" name="archive" value="hide">' in html
+
+
+def test_the_list_ignores_unusable_dates(logged_in_client):
+    lead = LeadFactory(status=Lead.Status.NEW)
+    resp = logged_in_client.get(reverse("lead_list"), {"from": "soon", "to": "2026-99-99"})
+    assert resp.status_code == 200
+    assert list(resp.context["leads"]) == [lead]
