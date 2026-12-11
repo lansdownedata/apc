@@ -793,3 +793,19 @@ def test_a_card_saved_with_replace_card_joins_the_vault():
 
     attach.assert_called_once_with("pm_new", customer="cus_contact")
     assert SavedCard.objects.filter(contact=contact, stripe_payment_method_id="pm_new").exists()
+
+
+def test_removing_a_card_is_in_each_orders_history():
+    """Plans are in the audit log, so taking the card off an order is one save per plan,
+    never a queryset update that writes no entry (CLAUDE.local.md, audit log gotchas)."""
+    from apps.audit.models import AuditEntry
+
+    contact = _contact_with_customer()
+    card = _card(contact, stripe_payment_method_id="pm_gone", brand="visa", last4="4242")
+    plan = _booked_plan(contact, pm="pm_gone")
+
+    with patch.object(STRIPE.PaymentMethod, "detach"):
+        cards.remove_card(card)
+
+    changed = [e.changes for e in AuditEntry.objects.filter(order_id=plan.lead_id) if e.changes]
+    assert any(c.get("card_last4") == ["4242", ""] for c in changed), changed

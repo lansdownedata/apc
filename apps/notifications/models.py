@@ -51,6 +51,8 @@ class Notification(TimeStampedModel):
         HOLD_UNBOOKED = "hold_unbooked", "Cleaning hold not booked"
         # A customer asked, from their portal, to change or cancel a booked trip.
         CUSTOMER_REQUEST = "customer_request", "Customer request"
+        # An automated message (nobody clicked) failed for at least one of its recipients.
+        MESSAGE_FAILED = "message_failed", "Message not sent"
 
     # Every notification is about an order, except a vendor task's escalation (APC-71).
     lead = models.ForeignKey(

@@ -119,7 +119,8 @@ def test_golden(name):
             json.dumps(recorded, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         )
         return
-    want = restyle(recorded[name])
+    # Every scenario's trips run on Apr 20, 2027: Eastern, or Pacific where the name says.
+    want = restyle(recorded[name], zone="PDT" if name.endswith("_pacific") else "EDT")
     assert got["calls"] == want["calls"]
     assert (got["status"], got["error"]) == (want["status"], want["error"])
 

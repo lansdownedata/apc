@@ -69,7 +69,7 @@
   ],
   "send_quote": [
     {
-      "body": "Hi Dana Whitfield, Your quote is ready. Review the full itinerary and reserve your date below. QUOTE NO. <Q1> PREPARED FOR Dana Whitfield ESTIMATED TOTAL $370.00 A 50% deposit of $185.00 reserves your booking. View your quote & reserve: https://example.test/quote/<TOKEN lead=Dana Whitfield 2027-04-20 14:00>/ This quote is valid through April 6, 2027. Questions? Reply to this email or call (703) 555-0100. -- All Pro Charter Luxury charter & chauffeur service reservations@allprocharter.com · (703) 555-0100",
+      "body": "Hi Dana Whitfield, Your quote is ready. Review the full itinerary and reserve your date below. QUOTE NO. <Q1> PREPARED FOR Dana Whitfield ESTIMATED TOTAL $370.00 A 50% deposit of $185.00 reserves your booking. View your quote & reserve: https://example.test/quote/<TOKEN lead=Dana Whitfield 2027-04-20 14:00>/ This quote is valid through April 6, 2027 at 2:00 PM EDT. Questions? Reply to this email or call (703) 555-0100. -- All Pro Charter Luxury charter & chauffeur service reservations@allprocharter.com · (703) 555-0100",
       "email_to": [
         "dana.whitfield@example.com"
       ],
@@ -90,7 +90,7 @@
   ],
   "send_quote_on_account": [
     {
-      "body": "Hi Dana Whitfield, Your quote is ready. Review the full itinerary and reserve your date below. QUOTE NO. <Q1> PREPARED FOR Dana Whitfield ESTIMATED TOTAL $370.00 This booking is billed to your account. No payment is taken now. View your quote & reserve: https://example.test/quote/<TOKEN lead=Dana Whitfield 2027-04-20 14:00>/ This quote is valid through April 6, 2027. Questions? Reply to this email or call (703) 555-0100. -- All Pro Charter Luxury charter & chauffeur service reservations@allprocharter.com · (703) 555-0100",
+      "body": "Hi Dana Whitfield, Your quote is ready. Review the full itinerary and reserve your date below. QUOTE NO. <Q1> PREPARED FOR Dana Whitfield ESTIMATED TOTAL $370.00 This booking is billed to your account. No payment is taken now. View your quote & reserve: https://example.test/quote/<TOKEN lead=Dana Whitfield 2027-04-20 14:00>/ This quote is valid through April 6, 2027 at 2:00 PM EDT. Questions? Reply to this email or call (703) 555-0100. -- All Pro Charter Luxury charter & chauffeur service reservations@allprocharter.com · (703) 555-0100",
       "email_to": [
         "dana.whitfield@example.com"
       ],

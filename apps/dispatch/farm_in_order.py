@@ -161,7 +161,7 @@ def _write_stops_and_passengers(
             return default
         return kept_types.get((i, address), default)
 
-    link_flights(stops, reservation.pickup_date)
+    link_flights(stops, reservation.pickup_date, dropoff_date=reservation.dropoff_day)
     Stop.objects.bulk_create(
         Stop(
             reservation=reservation,

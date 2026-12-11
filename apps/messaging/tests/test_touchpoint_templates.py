@@ -74,11 +74,22 @@ def test_order_level_values_skip_a_cancelled_first_trip():
     )
     ctx = tpl.build_context(lead)
     assert ctx["pickup_date"] == "Nov 20, 2026"
-    assert ctx["pickup_time"] == "9:30 AM"
+    assert ctx["pickup_time"] == "9:30 AM EST"
     assert ctx["pickup_address"] == "Live pickup"
     assert ctx["dropoff_address"] == "Live drop-off"
     rendered = tpl.render(tpl.TEMPLATES["thank_you"].email_body, ctx)
     assert "booking with us for Nov 20, 2026." in rendered
+
+
+def test_the_order_pickup_time_carries_the_trips_zone():
+    lead = LeadFactory()
+    ReservationFactory(
+        lead=lead,
+        pickup_date=date(2027, 7, 4),
+        pickup_time=time(18, 15),
+        pickup_timezone="America/Los_Angeles",
+    )
+    assert tpl.build_context(lead)["pickup_time"] == "6:15 PM PDT"
 
 
 def test_order_level_values_fall_back_to_the_first_trip_when_all_are_cancelled():

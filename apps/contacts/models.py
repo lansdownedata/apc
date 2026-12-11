@@ -153,6 +153,7 @@ class ContactManager(models.Manager):
         phone: str = "",
         email: str = "",
         channel: str = Channel.WEBSITE,
+        trusted: bool = True,
     ) -> "Contact":
         """Find the customer by `find_match`, or create them.
 
@@ -160,6 +161,11 @@ class ContactManager(models.Manager):
         phone-only match never renames — shared numbers). Any new phone is added as an
         extra number — never a swap, so the number Podium texts only
         changes when an agent says so. Company and channel are left as they were.
+
+        `trusted=False` is for anything an anonymous visitor submits (the public forms, a
+        Calendly booking): typing an email proves nothing about who typed it, so a match
+        is returned untouched — no rename, no extra number. The caller keeps what was
+        typed on the lead instead.
         """
         from apps.contacts import services  # local import: services imports this module
 
@@ -172,6 +178,8 @@ class ContactManager(models.Manager):
                 email=(email or "").strip(),
                 channel=channel,
             )
+        if not trusted:
+            return existing
         name = (name or "").strip()
         if (email or "").strip() and name and name != existing.name:
             existing.name = name

@@ -81,11 +81,22 @@ def test_missing_signature_403_when_secret_set(client, settings):
     assert resp.status_code == 403
 
 
-def test_blank_secret_accepts_unsigned(client, settings):
+def test_blank_secret_refuses_every_callback(client, settings):
+    """A blank secret must not open the endpoint: `requesterResNo` is "apc-<pk>", so an
+    unsigned post could confirm, cancel or re-price any GNet coverage."""
     settings.GNET_CALLBACK_SECRET = ""
-    body = json.dumps({"transactionId": "unknown-tx", "status": "CONFIRMED"}).encode()
-    resp = _post(client, body)
-    assert resp.status_code == 200
+    assignment = _gnet_assignment()
+    payload = {
+        "transactionId": "TX-1",
+        "requesterResNo": f"apc-{assignment.pk}",
+        "status": "CONFIRMED",
+        "totalAmount": "1.00",
+    }
+    assert _post(client, json.dumps(payload).encode()).status_code == 403
+    assert _signed_post(client, payload, secret="").status_code == 403
+    assignment.refresh_from_db()
+    assert assignment.status == Assignment.Status.OFFERED
+    assert assignment.payout == Decimal("140.00")
 
 
 # --- Authorization: Bearer verification (defence in depth alongside the HMAC) ---

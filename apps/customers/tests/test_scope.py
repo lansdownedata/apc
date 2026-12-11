@@ -235,7 +235,7 @@ def test_a_booked_order_cancelled_outright_reads_cancelled_in_past(account):
     assert _labels(account) == [("Cancelled", "past"), ("Cancelled", "past")]
 
 
-def test_a_no_show_on_a_cancelled_order_stays_a_no_show(account):
+def test_a_no_show_stays_a_no_show_when_the_other_trip_is_cancelled(account):
     lead = _booked(account)
     no_show, rest = lead.reservations.order_by("pk")
     set_trip_status(no_show, S.NO_SHOW)
@@ -243,7 +243,8 @@ def test_a_no_show_on_a_cancelled_order_stays_a_no_show(account):
         payment_services.cancel_trips(lead, [rest], user=_admin(), reason="Customer cancelled")
     lead.refresh_from_db()
 
-    assert lead.status == Lead.Status.LOST  # the last live trip went, so the order did
+    # The no-show is chargeable and still to be processed, so the order stays booked.
+    assert lead.status == Lead.Status.BOOKED
     assert _labels(account) == [("No-show", "past"), ("Cancelled", "past")]
 
 

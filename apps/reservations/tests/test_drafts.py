@@ -1104,3 +1104,57 @@ def test_a_saved_preset_extra_keeps_its_stored_name_when_the_trip_is_saved_again
     saved = save_reservation_from_draft(r.lead, d, r)
 
     assert [(e.kind, e.label) for e in saved.extras.all()] == [("credit", "Refund: late pickup")]
+
+
+# --- the editor's save uses the trip's own clock (bug hunt 2026-12-11) ------------------
+
+DC = {"lat": "38.8977", "lng": "-77.0365"}
+
+
+def test_an_hourly_trip_across_the_fall_back_night_ends_when_its_hours_have_run():
+    """23:00 EDT + 4 h is 02:00 EST: the wall clock would say 03:00."""
+    res = save_reservation_from_draft(
+        LeadFactory(),
+        _payload(
+            tripType="hourly",
+            date="2027-11-06",
+            time="23:00",
+            hours="4",
+            minHours="0",
+            stops=[{"address": "Willard", **DC}, {"address": "The Ritz", **DC}],
+        ),
+    )
+    assert (res.dropoff_date, res.dropoff_time) == (date(2027, 11, 7), time(2, 0))
+
+
+def test_a_departure_at_an_overnight_drop_off_links_the_drop_off_days_flight(iad, united):
+    from apps.reservations.factories import FlightFactory
+    from apps.reservations.models import FlightDirection
+
+    flight = FlightFactory(
+        airline=united,
+        flight_number="918",
+        flight_date=date(2027, 1, 11),
+        airport=iad,
+        direction=FlightDirection.DEPARTURE,
+    )
+    res = save_reservation_from_draft(
+        LeadFactory(),
+        _payload(
+            date="2027-01-10",
+            time="23:30",
+            dropoffDate="2027-01-11",
+            dropoffTime="00:30",
+            stops=[
+                {"address": "Willard", **DC},
+                {
+                    "address": "Dulles",
+                    "airport": iad.pk,
+                    "airline": united.pk,
+                    "flight": "918",
+                    "direction": "departure",
+                },
+            ],
+        ),
+    )
+    assert res.stops.order_by("sequence").last().flight_id == flight.pk

@@ -170,6 +170,17 @@ def test_missing_start_time_still_creates_the_lead():
     assert Lead.objects.count() == 1
 
 
+def test_a_booking_with_a_known_email_never_rewrites_that_contact():
+    """Anyone can book a call under someone else's email; the contact keeps its name and
+    numbers (the invitee record stays verbatim on the lead's intake_payload)."""
+    sarah = ContactFactory(name="Sarah Jones", email="sarah@example.com", phone="+17035550100")
+    process_calendly_webhook(_created(name="Mallory"))
+    sarah.refresh_from_db()
+    assert sarah.name == "Sarah Jones"
+    assert set(sarah.phones.values_list("number", flat=True)) == {"+17035550100"}
+    assert Lead.objects.get().contact == sarah
+
+
 def test_nameless_invitee_gets_a_placeholder_not_a_blank_contact():
     process_calendly_webhook(_created(name=""))
     assert Contact.objects.get().name

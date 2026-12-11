@@ -247,9 +247,13 @@ def remove_card(card: SavedCard) -> list:
         live = PaymentPlan.objects.filter(
             stripe_payment_method_id=card.stripe_payment_method_id
         ).exclude(lead__status=_lead_status().LOST)
-        live.update(
-            stripe_payment_method_id="", card_brand="", card_last4="", updated_at=timezone.now()
-        )
+        # One save per plan, never a queryset update: plans are in the audit log, and each
+        # order's history should say its card was taken off.
+        for plan in live:
+            plan.stripe_payment_method_id = plan.card_brand = plan.card_last4 = ""
+            plan.save(
+                update_fields=["stripe_payment_method_id", "card_brand", "card_last4", "updated_at"]
+            )
         was_default = card.is_default
         contact_id = card.contact_id
         pm_id = card.stripe_payment_method_id

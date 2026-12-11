@@ -30,8 +30,9 @@ from django.utils import timezone
 from apps.core import outbound
 from apps.core.templatetags.phone_filters import phone_display
 from apps.integrations import podium
-from apps.integrations.podium import PodiumAPIError, PodiumNotConnected
+from apps.integrations.podium import PodiumAPIError, PodiumNotConnected, describe_error
 from apps.notifications import email as mail
+from apps.notifications.models import Notification
 
 from . import quiet, recipients, rendering, rules, triggers
 from .models import Delivery, MessageTemplate, NotificationConfig, Review, TouchPoint
@@ -217,6 +218,28 @@ def _mark(tp: TouchPoint, *, status: str, error: str = "") -> None:
     tp.status = status
     tp.error = error[:255]
     tp.save(update_fields=["status", "error", "updated_at"])
+
+
+_CHANNEL_WORD = {"sms": "text", "email": "email"}
+
+
+def _failure(person: Recipient, channel: str, reason: str) -> str:
+    """One failed send, as the staff alert lists it."""
+    return f"{person.label} · {_CHANNEL_WORD[channel]}: {describe_error(reason)}"
+
+
+def _alert(tp: TouchPoint, name: str, failures: list[str], *, reached: bool) -> None:
+    """Tell staff an automated send failed for someone (a click tells the person who
+    clicked instead). Nothing retries it, so this is how the office hears it needs a
+    follow-up by hand."""
+    if tp.lead_id is None or not failures:
+        return
+    Notification.notify(
+        tp.lead,
+        Notification.Kind.MESSAGE_FAILED,
+        title=f"{name} not sent to everyone" if reached else f"{name} not sent",
+        detail="; ".join(failures)[:255],
+    )
 
 
 # --- context ---------------------------------------------------------------------------
@@ -421,6 +444,7 @@ def _transport(
         identifier=address,
         channel_type=PODIUM_CHANNEL[channel],
         body=_podium_text(row, channel, texts),
+        internal=row.audience == _A.STAFF,
     )
     return _uid(resp)
 
@@ -716,6 +740,7 @@ def _send(
         if person not in contexts:
             contexts[person] = context(tp, row, person, extra)
     sent_now: list[Delivery] = []
+    failed_now: list[str] = []
     for channel, person, address, line in plan:
         try:
             provider_id = _transport(
@@ -730,6 +755,7 @@ def _send(
             )
         except _SEND_ERRORS as exc:
             errors.append(f"{channel}: {exc}")
+            failed_now.append(_failure(person, channel, str(exc)))
             _record(tp, row, channel, person, address, key, "failed", str(exc), line=line)
         else:
             sent_now.append(
@@ -747,6 +773,8 @@ def _send(
                     covers=contexts[person].get(COVERS),
                 )
             )
+    if click is None:
+        _alert(tp, row.name, failed_now, reached=bool(sent_now or sent_here or held))
     if held:
         # The email part went now: its readers were told these driver details.
         stamped = bool(sent_now) and _stamp_driver(tp, row)
@@ -783,6 +811,7 @@ def _review(
             return False
     sent_now: list[Delivery] = []
     errors: list[str] = []
+    failed_now: list[str] = []
     already = False
     for person, phone in recipients.addresses(people, "sms"):
         if phone in sent_here:
@@ -796,11 +825,13 @@ def _review(
                 _record(tp, row, "sms", person, phone, "", "skipped", ALREADY_INVITED, line=line)
                 continue
             errors.append(str(exc))
+            failed_now.append(_failure(person, "sms", str(exc)))
             _record(tp, row, "sms", person, phone, "", "failed", str(exc), line=line)
             continue
         link = invite.get("shortUrl") or invite.get("url") or ""
         if not link:
             errors.append(NO_REVIEW_LINK)
+            failed_now.append(_failure(person, "sms", NO_REVIEW_LINK))
             _record(tp, row, "sms", person, phone, "", "failed", NO_REVIEW_LINK, line=line)
             continue
         review = Review.objects.create(
@@ -816,6 +847,7 @@ def _review(
             provider_id = _transport(row, "sms", phone, ctx)
         except (PodiumAPIError, PodiumNotConnected) as exc:
             errors.append(str(exc))
+            failed_now.append(_failure(person, "sms", str(exc)))
             _record(tp, row, "sms", person, phone, "", "failed", str(exc), line=line)
             review.delivery_status = Review.DeliveryStatus.FAILED
             review.save(update_fields=["delivery_status", "updated_at"])
@@ -824,6 +856,7 @@ def _review(
                 _record(tp, row, "sms", person, phone, "", "sent", "", provider_id, line=line)
             )
     _close(waiting)
+    _alert(tp, row.name, failed_now, reached=bool(sent_now or sent_here))
     if already and not (sent_now or sent_here or errors):
         _mark(tp, status=TouchPoint.Status.SKIPPED, error=ALREADY_INVITED)
         return False
@@ -978,17 +1011,23 @@ def _due():
 def _send_batch(due) -> int:
     """Send a batch of due rows; returns the count sent.
 
-    With the go-live switch off (APC-90), each due row is closed as SKIPPED with the reason
-    rather than left SCHEDULED: left alone they would pile up and all send at once, weeks
-    stale, the moment the switch flips. A row someone holds the lease on (a click sending it
-    right now) is left to them. One bad row never stops the rest."""
+    With the go-live switch off (APC-90), each due row for a customer, planner, affiliate
+    or driver is closed as SKIPPED with the reason rather than left SCHEDULED: left alone
+    they would pile up and all send at once, weeks stale, the moment the switch flips.
+    Staff rows still go, as internal mail (`apps.core.outbound`). A row someone holds the
+    lease on (a click sending it right now) is left to them. One bad row never stops the
+    rest."""
     if not outbound.enabled():
-        held = due.filter(updated_at__lte=timezone.now()).update(
-            status=TouchPoint.Status.SKIPPED, error=OUTBOUND_OFF, updated_at=timezone.now()
+        staff_keys = MessageTemplate.objects.filter(audience=_A.STAFF).values("key")
+        staff = Q(message__audience=_A.STAFF) | Q(message__isnull=True, kind__in=staff_keys)
+        held = (
+            due.filter(updated_at__lte=timezone.now())
+            .exclude(staff)
+            .update(status=TouchPoint.Status.SKIPPED, error=OUTBOUND_OFF, updated_at=timezone.now())
         )
         if held:
             logger.info("outbound off: %d due touch-point(s) skipped, not sent", held)
-        return 0
+        due = due.filter(staff)
 
     config = NotificationConfig.load()
     master = config.enabled
@@ -1006,6 +1045,9 @@ def _send_batch(due) -> int:
         except Exception:  # noqa: BLE001 - one bad row must not kill the run
             logger.exception("touch-point %s failed to send", tp.pk)
             _settle_after_error(tp)
+            name = tp.message.name if tp.message_id else tp.kind
+            reached = tp.status == TouchPoint.Status.SENT
+            _alert(tp, name, ["unexpected error"], reached=reached)
     return sent
 
 

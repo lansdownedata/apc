@@ -36,16 +36,50 @@ def field_encryption_key_set(app_configs, **kwargs):
 
 @register(Tags.security, deploy=True)
 def gnet_callback_secret_set(app_configs, **kwargs):
-    """A blank GNET_CALLBACK_SECRET makes `/api/gnet/farm-in` refuse every delivery.
-    A Warning, not an Error: the farm-out callback still works without it."""
-    if settings.DEBUG or settings.GNET_CALLBACK_SECRET:
+    """A blank GNET_CALLBACK_SECRET refuses every request to `/api/gnet/callback` and
+    `/api/gnet/farm-in`. With GNet armed (farm-out or farm-in) nothing the gateway sends
+    would land, so the release fails, like payments.E001 for Stripe."""
+    armed = settings.GNET_ACTIVE or settings.GNET_FARM_IN_ENABLED
+    if settings.DEBUG or not armed or settings.GNET_CALLBACK_SECRET:
         return []
     return [
-        Warning(
-            "GNET_CALLBACK_SECRET is unset — every GNet farm-in is refused and the "
-            "farm-out callback accepts unsigned requests.",
+        Error(
+            "GNET_CALLBACK_SECRET is unset while GNet is on — every farm-out callback and "
+            "farm-in delivery is refused.",
             hint="Set GNET_CALLBACK_SECRET to the shared secret configured in the gateway.",
-            id="integrations.W001",
+            id="integrations.E003",
+        )
+    ]
+
+
+@register(Tags.security, deploy=True)
+def podium_webhook_secret_set(app_configs, **kwargs):
+    """A blank PODIUM_WEBHOOK_SECRET refuses every Podium webhook, so with Podium
+    configured no inbound message would reach the inbox."""
+    if settings.DEBUG or not settings.PODIUM_CLIENT_ID or settings.PODIUM_WEBHOOK_SECRET:
+        return []
+    return [
+        Error(
+            "PODIUM_WEBHOOK_SECRET is unset — every Podium webhook is refused, so no "
+            "customer message reaches the inbox.",
+            hint="Set it to the secret the webhook was registered with (podium_create_webhook).",
+            id="integrations.E004",
+        )
+    ]
+
+
+@register(Tags.security, deploy=True)
+def calendly_signing_key_set(app_configs, **kwargs):
+    """A blank CALENDLY_WEBHOOK_SIGNING_KEY refuses every Calendly webhook, so with
+    Calendly configured no booked chat would reach the pipeline."""
+    if settings.DEBUG or not settings.CALENDLY_API_TOKEN or settings.CALENDLY_WEBHOOK_SIGNING_KEY:
+        return []
+    return [
+        Error(
+            "CALENDLY_WEBHOOK_SIGNING_KEY is unset — every Calendly webhook is refused, so "
+            "no booked chat reaches the pipeline.",
+            hint="Set it to the key the subscription was created with (calendly_create_webhook).",
+            id="integrations.E005",
         )
     ]
 

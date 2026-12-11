@@ -151,7 +151,14 @@ class LeadQuerySet(models.QuerySet):
         return self.filter(status__in=[Lead.Status.NEW, Lead.Status.QUOTED])
 
     def open_pipeline_value(self) -> Decimal:
-        return sum((lead.quote_total for lead in self.open()), Decimal("0.00"))
+        """What the New and Quoted orders add up to. Two queries however many there are:
+        `quote_total` reads the prefetched trips."""
+        return pipeline_value(self.open().prefetch_related("reservations"))
+
+
+def pipeline_value(leads) -> Decimal:
+    """The sum of `quote_total` over `leads`; prefetch their `reservations` first."""
+    return sum((lead.quote_total for lead in leads), Decimal("0.00"))
 
 
 class Lead(TimeStampedModel):

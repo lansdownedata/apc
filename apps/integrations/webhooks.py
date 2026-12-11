@@ -393,6 +393,7 @@ def _calendly_lead(data: dict) -> Lead:
         email=(data.get("email") or "").strip(),
         phone=calendly_phone(data),
         channel=Channel.WEBSITE,
+        trusted=False,
     )
     existing = _open_lead_for(contact)
     if existing is not None:

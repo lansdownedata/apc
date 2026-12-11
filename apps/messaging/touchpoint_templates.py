@@ -678,9 +678,8 @@ def build_context(lead, reservation=None) -> dict[str, str]:
         passengers = f"{r.passengers} passengers"
         total = f"${r.line_total:,.2f}"
         if r.pickup_date and r.pickup_time:
-            date_fmt = f"{r.pickup_date:%b %-d}"
-            time_fmt = f"{r.pickup_time:%-I:%M %p}"
-            head = f"{date_fmt} · {time_fmt} · {vehicle} · {passengers} · {total}"
+            # The clock carries its trip's zone (`_clock`): one order can span zones.
+            head = f"{r.pickup_date:%b %-d} · {_clock(r)} · {vehicle} · {passengers} · {total}"
         else:
             head = f"{vehicle} · {passengers} · {total}"
         if not r.has_extras:
@@ -695,9 +694,7 @@ def build_context(lead, reservation=None) -> dict[str, str]:
     pickup_date = (
         f"{first_res.pickup_date:%b %-d, %Y}" if first_res and first_res.pickup_date else ""
     )
-    pickup_time = (
-        f"{first_res.pickup_time:%-I:%M %p}" if first_res and first_res.pickup_time else ""
-    )
+    pickup_time = _clock(first_res) if first_res else ""
     plan = getattr(lead, "payment", None)
     balance_due = plan.balance_due_date if plan else None
     return {

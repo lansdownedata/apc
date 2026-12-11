@@ -277,3 +277,31 @@ def test_resolving_an_offer_says_what_was_recorded(logged_in_client, action, exp
 def test_a_refused_offer_queues_no_message(logged_in_client):
     logged_in_client.post(reverse("dispatch_offer", args=[_trip().pk]), {"payout": "215.00"})
     assert _queued(logged_in_client) == []
+
+
+def test_a_direct_assignment_says_who_covers_it(logged_in_client):
+    trip, vendor = _trip(), VendorFactory(name="Capital Coaches")
+    logged_in_client.post(
+        reverse("dispatch_assign", args=[trip.pk]), {"vendor": vendor.pk, "payout": "215.00"}
+    )
+    assert _queued(logged_in_client) == [("success", "Capital Coaches assigned.")]
+
+
+def test_assigning_our_own_driver_says_who_drives(logged_in_client):
+    from apps.fleet.factories import DriverFactory
+
+    trip, driver = _trip(), DriverFactory(name="Ray Delgado")
+    logged_in_client.post(reverse("dispatch_assign_driver", args=[trip.pk]), {"driver": driver.pk})
+    assert _queued(logged_in_client) == [("success", "Ray Delgado assigned.")]
+
+
+def test_a_refused_driver_assignment_queues_no_message(logged_in_client):
+    logged_in_client.post(reverse("dispatch_assign_driver", args=[_trip().pk]), {"driver": ""})
+    assert _queued(logged_in_client) == []
+
+
+def test_setting_a_trip_status_says_what_it_is_now(logged_in_client):
+    trip = _trip(trip_status=Reservation.TripStatus.DISPATCHED)
+    services.assign_direct(trip, VendorFactory(), payout=Decimal("1"))
+    logged_in_client.post(reverse("dispatch_set_status", args=[trip.pk]), {"status": "on_the_way"})
+    assert _queued(logged_in_client) == [("success", "Trip marked On The Way.")]

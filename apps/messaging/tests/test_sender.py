@@ -9,6 +9,7 @@ from datetime import date, time, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from django.utils import timezone
 
 from apps.contacts.factories import ContactFactory
@@ -25,6 +26,7 @@ from apps.messaging.factories import DeliveryFactory, MessageRowFactory, TouchPo
 from apps.messaging.models import Delivery, MessageTemplate, Review, TouchPoint
 from apps.messaging.recipients import Recipient
 from apps.notifications.email import EmailNotSent
+from apps.notifications.models import Notification
 from apps.planners.models import PlannerAccount
 from apps.public.services import WEDDING_SERVICE_NAME
 from apps.reservations.factories import PassengerFactory, ReservationFactory
@@ -294,6 +296,100 @@ def test_a_provider_error_fails_the_delivery_with_its_text():
     tp.refresh_from_db()
     assert tp.status == TouchPoint.Status.FAILED
     assert tp.error == "sms: 422 invalid number; email: 406 inactive recipient"
+
+
+def _podium_reply(uid: str) -> MagicMock:
+    resp = MagicMock(content=b"{}")
+    resp.json.return_value = {"uid": uid}
+    return resp
+
+
+def test_podium_out_of_reach_fails_that_recipient_and_the_rest_still_go():
+    """A timeout on one text is that person's failed Delivery: the batch carries on to the
+    next person, and nobody is left with no line at all."""
+    lead = _booked()
+    couple = ContactFactory(name="Cal Couple", phone="(202) 555-0111", email="cal@example.com")
+    LeadContact.objects.create(lead=lead, contact=couple, role=LeadContact.Role.COUPLE)
+    tp = _tp(_added(recipients=["booking_contact", "role:couple"], send_email=False), lead)
+
+    def request(method, url, **kw):
+        if kw["json"]["channel"]["identifier"] == "+12025550100":
+            raise requests.Timeout("read timed out")
+        return _podium_reply("m-2")
+
+    with (
+        patch("apps.integrations.podium.get_credential", return_value=MagicMock(access_token="t")),
+        patch("apps.integrations.podium.requests.request", side_effect=request),
+    ):
+        sender.run_touchpoints()
+
+    lines = {d[1]: (d[3], d[4]) for d in _deliveries(tp)}
+    assert lines["+12025550111"] == ("sent", "")
+    status, reason = lines["+12025550100"]
+    assert status == "failed" and reason.startswith("Could not reach Podium")
+
+
+def test_a_failed_automated_send_alerts_staff():
+    lead = _booked()
+    row = _added(name="Trip reminder")
+    tp = _tp(row, lead)
+
+    with (
+        patch(SEND, side_effect=PodiumAPIError("422 invalid number")),
+        patch(POSTMARK, return_value="pm-1"),
+    ):
+        sender.run_touchpoints()
+
+    alert = Notification.objects.get(lead=lead, kind=Notification.Kind.MESSAGE_FAILED)
+    assert alert.title == "Trip reminder not sent to everyone"
+    assert "Bea Booker (booking contact) · text: 422 invalid number" in alert.detail
+    tp.refresh_from_db()
+    assert tp.status == TouchPoint.Status.SENT  # the email went
+
+
+def test_a_send_that_reached_nobody_alerts_staff():
+    lead = _booked()
+    _tp(_added(name="Trip reminder"), lead)
+
+    with (
+        patch(SEND, side_effect=PodiumAPIError("422 invalid number")),
+        patch(POSTMARK, side_effect=EmailNotSent("406 inactive recipient")),
+    ):
+        sender.run_touchpoints()
+
+    alert = Notification.objects.get(lead=lead, kind=Notification.Kind.MESSAGE_FAILED)
+    assert alert.title == "Trip reminder not sent"
+
+
+def test_a_send_that_blew_up_alerts_staff():
+    lead = _booked()
+    _tp(_added(name="Trip reminder"), lead)
+
+    with patch.object(sender, "_send", side_effect=RuntimeError("bad")):
+        sender.run_touchpoints()
+
+    alert = Notification.objects.get(lead=lead, kind=Notification.Kind.MESSAGE_FAILED)
+    assert alert.title == "Trip reminder not sent"
+
+
+def test_a_clean_send_raises_no_alert():
+    lead = _booked()
+    _tp(_added(), lead)
+
+    with _sends():
+        sender.run_touchpoints()
+
+    assert not Notification.objects.filter(lead=lead).exists()
+
+
+def test_a_click_that_fails_raises_no_alert():
+    """A staff click reports its failure to the person who clicked."""
+    lead = _booked()
+    with patch(SEND, side_effect=PodiumAPIError("422 invalid number")):
+        result = sender.send_now("send_pay_link", lead)
+
+    assert result.errors == ["422 invalid number"]
+    assert not Notification.objects.filter(lead=lead).exists()
 
 
 def test_one_channel_failing_still_marks_it_sent():
@@ -942,6 +1038,45 @@ def test_outbound_off_closes_due_rows_unsent(settings):
     assert (due.status, due.error) == (TouchPoint.Status.SKIPPED, sender.OUTBOUND_OFF)
     assert sender.OUTBOUND_OFF == "outbound messaging off"
     assert later.status == TouchPoint.Status.SCHEDULED
+
+
+def test_outbound_off_still_sends_staff_rows_as_internal_mail(settings):
+    """The go-live switch keeps customers and affiliates from hearing from us; the office
+    still gets its own messages (`apps.core.outbound`)."""
+    settings.OUTBOUND_ENABLED = False
+    lead = _booked()
+    staff = _tp(
+        _added(audience=MessageTemplate.Audience.STAFF, staff_emails=["ops@apc.test"]), lead
+    )
+    customer = _tp(_added(), lead)
+
+    with patch(SEND) as send, patch(POSTMARK, return_value="pm-1") as mail:
+        assert sender.run_touchpoints() == 1
+
+    send.assert_not_called()
+    assert mail.call_args.kwargs["to"] == "ops@apc.test"
+    assert mail.call_args.kwargs["internal"] is True
+    staff.refresh_from_db()
+    customer.refresh_from_db()
+    assert staff.status == TouchPoint.Status.SENT
+    assert (customer.status, customer.error) == (TouchPoint.Status.SKIPPED, sender.OUTBOUND_OFF)
+
+
+def test_a_staff_text_goes_as_internal():
+    lead = _booked()
+    row = _added(audience=MessageTemplate.Audience.STAFF, send_email=False)
+    tp = _tp(row, lead)
+    ops = Recipient(
+        name="Ops", label="Ops (staff)", phone="+12025550199", email="", contact_id=None
+    )
+
+    with (
+        patch.object(sender, "_people", return_value=[ops]),
+        patch(SEND, side_effect=_ok) as send,
+    ):
+        sender.deliver(tp)
+
+    assert send.call_args.kwargs["internal"] is True
 
 
 def test_one_bad_row_never_kills_the_run():

@@ -6,6 +6,24 @@
    - Tom Select auto-init         → every <select data-tom> (never native <select>)
    ========================================================================== */
 
+/* ------------------------------------------------- friendly network errors */
+/* A request that never reaches the server rejects with the browser's own words ("Failed to
+   fetch", "Load failed", "NetworkError when attempting to fetch resource.") and the catch
+   blocks below print e.message. That one case is reworded here, once. Whether the server
+   acted before the line dropped can't be known, so it says to reload and look. */
+if (window.fetch) {
+  const browserFetch = window.fetch;
+  window.fetch = (...args) =>
+    browserFetch.apply(window, args).catch((e) => {
+      if (!e || e.name !== "TypeError") throw e;
+      const err = new Error(
+        "We couldn't reach the server. Check your connection, then reload to see whether it went through."
+      );
+      err.network = true;
+      throw err;
+    });
+}
+
 /* -------------------------------------------------- Alpine stores + shell */
 document.addEventListener("alpine:init", () => {
   /* ---- reusable modal -------------------------------------------------- */
@@ -545,7 +563,7 @@ function assignPanel(panelUrl = "") {
         });
         data = await resp.json();
       } catch (e) {
-        data = { ok: false, error: "Network error — nothing was saved" };
+        data = { ok: false, error: e.message };
       }
       this.busy = false;
       if (!data.ok) {
@@ -606,7 +624,7 @@ function assignPanel(panelUrl = "") {
         });
         data = await resp.json();
       } catch (e) {
-        data = { ok: false, error: "Network error" };
+        data = { ok: false, error: e.message };
       }
       this.busy = false;
       const line = this.$refs.linkLine;
@@ -773,7 +791,7 @@ function coverageControls(opts = {}) {
         });
         data = await resp.json();
       } catch (e) {
-        data = { ok: false, error: "Network error — nothing was saved" };
+        data = { ok: false, error: e.message };
       }
       this.busy = false;
       if (data.ok) window.location.reload();
@@ -4032,9 +4050,19 @@ function reservationEditor(opts = {}) {
       const s = this.draft.stops[i];
       return (i === 0 ? this.draft.time : s.time) || this.draft.time || "";
     },
+    /* The day a stop's flight is looked up on: the drop-off's for a departure at the
+       drop-off (an overnight run to the airport flies the next morning), else the trip
+       date. Same rule as Stop.flight_lookup_date and flights.link_flights. */
+    verifyDate(i) {
+      const last = i > 0 && i === this.draft.stops.length - 1;
+      if (last && this.stopDirection(i) === "departure") {
+        return this.draft.dropoffDate || this.draft.date;
+      }
+      return this.draft.date;
+    },
     flightKey(i) {
       const s = this.draft.stops[i];
-      return [s.airport, s.airline, s.flight, this.stopDirection(i), this.draft.date,
+      return [s.airport, s.airline, s.flight, this.stopDirection(i), this.verifyDate(i),
               this.verifyTime(i)].join("|");
     },
     /* Words the warning under a flight that doesn't fit the stop (Flight.pill): its type. */
@@ -4116,7 +4144,7 @@ function reservationEditor(opts = {}) {
       s.verifying = true;
       const pill = await verifyFlight({
         airport: s.airport, airline: s.airline, flight: s.flight,
-        direction: this.stopDirection(i), date: this.draft.date,
+        direction: this.stopDirection(i), date: this.verifyDate(i),
         time: this.verifyTime(i), position: this.stopPosition(i), recheck,
       });
       s.verifying = false;
@@ -5039,7 +5067,8 @@ function dispatchGrid(opts = {}) {
     },
 
     // A cell value is compared numerically when both sides parse as finite numbers
-    // (pax, total, conf#), lexically otherwise (names, "07:15", "airport").
+    // (pax, total, conf#, PU — the pickup instant in epoch seconds, so trips in different
+    // zones sort by when they actually run), lexically otherwise (names, "airport").
     _cmp(a, b, col) {
       const x = a.dataset[col] ?? "";
       const y = b.dataset[col] ?? "";

@@ -50,14 +50,15 @@ def test_a_date_in_the_past_still_raises_an_alert():
     assert _lead(wedding_date=past).has_alert is True
 
 
-def test_a_returning_email_takes_the_name_on_the_wedding_form(db):
+def test_a_returning_email_joins_the_contact_without_renaming_it(db):
     from apps.contacts.factories import ContactFactory
 
     jane = ContactFactory(name="Jane Doe", email="jane@example.com")
     lead = _lead(name="Priya Whitfield")
     assert lead.contact == jane
-    assert lead.contact.name == "Priya Whitfield"
+    assert lead.contact.name == "Jane Doe"
     assert lead.notes.startswith("WEDDING — ")
+    assert lead.notes.endswith("Website form gave: Priya Whitfield")
 
 
 def test_a_confirmed_plan_carries_no_warning_line():

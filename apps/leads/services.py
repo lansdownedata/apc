@@ -9,10 +9,11 @@ from __future__ import annotations
 import hashlib
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from functools import lru_cache
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.core import signing
@@ -88,16 +89,37 @@ def compute_quote_expiry(lead: Lead) -> datetime:
     """Client rule: 14 days before first pickup; late lead => the pickup itself;
     no pickup date => 14 days from now."""
     days = settings.QUOTE_EXPIRY_DAYS_BEFORE_PICKUP
-    first = (
-        lead.reservations.filter(pickup_date__isnull=False)
-        .order_by("pickup_date", "pickup_time")
-        .first()
-    )
+    first = _first_dated_trip(lead)
     if first is None:
         return timezone.now() + timedelta(days=days)
     pickup = first.pickup_at
     cutoff = pickup - timedelta(days=days)
     return cutoff if cutoff > timezone.now() else pickup
+
+
+def _first_dated_trip(lead: Lead):
+    return (
+        lead.reservations.filter(pickup_date__isnull=False)
+        .order_by("pickup_date", "pickup_time")
+        .first()
+    )
+
+
+def quote_valid_through(lead: Lead) -> str:
+    """When the quote stops being good, as the customer reads it: the expiry in the first
+    trip's own zone with its abbreviation ("December 16, 2026 at 9:00 AM EST"), as the
+    quote page shows it. A date alone read "valid through December 16" for a quote gone at
+    that morning's pickup time. An expiry at midnight names the day before it instead."""
+    expires = lead.quote_expires_at
+    if not expires:
+        return ""
+    first = _first_dated_trip(lead)
+    local = expires.astimezone(
+        ZoneInfo((first.pickup_timezone if first else "") or settings.TIME_ZONE)
+    )
+    if local.time() == time(0, 0):
+        return date_filter(local - timedelta(days=1), "F j, Y")
+    return f"{date_filter(local, 'F j, Y')} at {date_filter(local, 'g:i A')} {local.tzname()}"
 
 
 class ReissueQuoteError(ValueError):
@@ -161,9 +183,7 @@ def _quote_values(lead: Lead, plan: PaymentPlan, link: str) -> dict[str, str]:
         "quote_total": f"${plan.quote_total:,.2f}",
         "deposit_pct": f"{plan.deposit_pct}",
         "deposit_amount": f"${plan.deposit_amount:,.2f}",
-        "quote_valid_through": (
-            date_filter(lead.quote_expires_at, "F j, Y") if lead.quote_expires_at else ""
-        ),
+        "quote_valid_through": quote_valid_through(lead),
         "quote_link": link,
     }
 
@@ -229,6 +249,8 @@ def send_quote(lead: Lead, *, base_url: str, channels: set[str] | None = None) -
             http_status=400,
             error="Add at least one reservation before sending the quote.",
         )
+    if not has_live_trip(lead):
+        return SendQuoteResult(ok=False, http_status=400, error=NO_LIVE_TRIP)
     # Who the Send-quote row reaches on this order (APC-129); each chosen channel needs
     # someone with an address on it.
     key = "send_quote_on_account" if lead.on_account else "send_quote"
@@ -394,12 +416,69 @@ def acknowledge_fees(lead: Lead, *, ip: str) -> bool:
     return bool(stamped)
 
 
+# What `Reservation.line_total` (and so `Lead.quote_total`) reads; `revenue_status` because a
+# trip refunded on cancel (Reversed) drops out of the total.
+PRICE_FIELDS = frozenset(
+    {
+        "rate",
+        "hours",
+        "min_hours",
+        "trip_type",
+        "travel_hours",
+        "garage_hours",
+        "discount_pct",
+        "discount_flat",
+        "gratuity_pct",
+        "gratuity_flat",
+        "overtime_hours",
+        "extras_total",
+        "revenue_status",
+    }
+)
+
+
+def refresh_deposit_basis(lead_id: int) -> None:
+    """Keep an open deposit plan's `quote_total` snapshot on the order's live total.
+
+    The deposit is a share of that snapshot. Send quote and a pay-link send take it, but a
+    trip edited, added or removed afterwards left the deposit worked out from the old total.
+    Until money moves (`payments.services._deposit_still_open`: New or Quoted, nothing paid,
+    held or collected) the snapshot follows every trip change; after that it is what the
+    customer agreed to and stays. Called from the `Reservation` signals in `signals.py`."""
+    from apps.payments.services import _deposit_still_open
+
+    from .models import Lead
+
+    plan = (
+        PaymentPlan.objects.select_related("lead")
+        .filter(lead_id=lead_id, lead__status__in=[Lead.Status.NEW, Lead.Status.QUOTED])
+        .first()
+    )
+    if plan is None or not _deposit_still_open(plan.lead, plan):
+        return
+    total = plan.lead.quote_total
+    if total != plan.quote_total:
+        plan.quote_total = total
+        plan.save(update_fields=["quote_total", "updated_at"])
+
+
 class LeadStateError(Exception):
     """A lead cannot make the status change asked of it; the message says why."""
 
 
 STALE_DRAFT_AFTER = timedelta(hours=24)
 CHANGE_CUSTOMER_REFUSED = "The customer on this order can no longer be changed."
+
+
+NO_LIVE_TRIP = "Every trip on this order is cancelled. Add a trip first."
+
+
+def has_live_trip(lead: Lead) -> bool:
+    """Whether any trip on the order is still to run: reopening a cancelled order (Lost ->
+    New) leaves its trips cancelled, and booking or quoting only those would sell nothing."""
+    from apps.dispatch.selectors import CANCELLED_STATUSES
+
+    return lead.reservations.exclude(trip_status__in=CANCELLED_STATUSES).exists()
 
 
 def can_discard(lead: Lead) -> bool:

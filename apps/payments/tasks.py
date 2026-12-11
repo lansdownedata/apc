@@ -162,11 +162,17 @@ def charge_due_balances() -> int:
     SQL-able part (scheduled, card on file) and check the date in Python. A plan with no
     saved card — a directly booked order, or one whose link was never paid — is skipped
     rather than failed: there is nothing to charge, and the daily unpaid-deposit report is
-    the nudge for those (spec 2026-08-29 §6).
+    the nudge for those (spec 2026-08-29 §6). Only a booked order is charged: a cancelled
+    one (Lost), or one reopened from it, keeps its card but owes no balance until it books
+    again.
     """
+    from apps.leads.models import Lead
+
     count = 0
     scheduled = (
-        PaymentPlan.objects.filter(balance_status=PaymentPlan.BalanceStatus.SCHEDULED)
+        PaymentPlan.objects.filter(
+            balance_status=PaymentPlan.BalanceStatus.SCHEDULED, lead__status=Lead.Status.BOOKED
+        )
         .exclude(stripe_payment_method_id="")
         .exclude(lead__billing_group__isnull=False)  # invoiced, never charged (APC-105)
         .exclude(lead__imported_history=True)  # closed in LimoAnywhere (APC-146)

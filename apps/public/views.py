@@ -489,17 +489,12 @@ def wedding_plan(request, token: str = ""):
 def _resume_state(lead) -> dict:
     """What the Alpine planner needs to open on the answers the couple already gave.
 
-    The contact comes off the lead rather than the payload: an agent may have corrected
-    a phone number since, and the form should not hand the old one back.
+    Only what the visitor typed (the payload), never `lead.contact`: the link is handed
+    to whoever submitted the form, and a submission can match a stored contact by email
+    alone, so echoing the contact would show a stranger that customer's name and mobile.
     """
     payload = dict(lead.intake_payload or {})
-    payload.update(
-        name=lead.contact.name,
-        email=lead.contact.email,
-        phone=lead.contact.phone,
-        resume=True,
-        quote_no=lead.quote_no,
-    )
+    payload.update(resume=True, quote_no=lead.quote_no)
     return payload
 
 

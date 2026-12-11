@@ -99,6 +99,7 @@ def test_a_new_card_charge_says_what_it_charged(cashier):
         status=Charge.Status.SUCCEEDED,
         card_brand="mastercard",
         card_last4="4444",
+        stripe_payment_intent_id="pi_1",
     )
     with patch.object(services, "record_payment", return_value=charge):
         cashier.post(
@@ -106,6 +107,25 @@ def test_a_new_card_charge_says_what_it_charged(cashier):
         )
 
     assert "Charged $75.50 to Mastercard ••••4444." in _toasts(cashier, plan.lead)
+
+
+def test_the_payment_element_completes_only_an_intent_this_order_opened(cashier):
+    """A Payment element confirm reconciles the intent its own order opened. Any other id —
+    another order's, or one nobody here opened — is refused before anything is recorded."""
+    plan = _plan()
+    other = _plan()
+    ChargeFactory(plan=other, kind=Charge.Kind.BALANCE, stripe_payment_intent_id="pi_other")
+
+    with patch.object(services, "record_payment") as record:
+        for pi in ("pi_unknown", "pi_other"):
+            resp = cashier.post(
+                reverse("order_admin_complete", args=[plan.lead.pk]), {"payment_intent_id": pi}
+            )
+            assert resp.status_code == 400
+            assert resp.json() == {"ok": False, "error": "Unknown payment."}
+
+    record.assert_not_called()
+    assert not plan.charges.exists()
 
 
 def test_a_refused_charge_leaves_no_message(cashier):

@@ -170,7 +170,9 @@
             {% if res.revenue_status == 'recognized' %}bg-emerald-50 text-emerald-700{% elif res.revenue_status == 'pending' %}bg-amber-50 text-amber-700{% else %}bg-slate-100 text-slate-500{% endif %}">
             {{ res.get_revenue_status_display }}
           </span>
+          {% if res.revenue_status == 'recognized' %}
           <span class="num text-ink shrink-0">${{ res.recognized_amount|floatformat:2|intcomma }}</span>
+          {% endif %}
         </div>
         {% endfor %}
       </div>

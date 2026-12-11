@@ -676,6 +676,24 @@ def test_wedding_details_request_links_to_the_details_form_once_per_order():
     assert rules.combine_key(tp, row) == f"order:{lead.pk}"
 
 
+def test_wedding_details_request_skips_once_the_details_are_in():
+    """The form asks for the wedding name and the day-of contact: once both are on the
+    order, asking again only tells the couple we didn't read their answers."""
+    from apps.leads import contact_roles
+
+    row = _row("wed_final_details")
+    lead = _booked()
+    trip = _trip(lead, days=10, wedding=True)
+    assert rules.check(_tp(row, lead, trip), row) == SEND
+
+    lead.wedding_name = "Reyes-Okafor Wedding"
+    lead.save(update_fields=["wedding_name"])
+    assert rules.check(_tp(row, lead, trip), row) == SEND  # the contact is still missing
+
+    contact_roles.set_day_of_contact(lead, name="Maya Planner", phone="(202) 555-0177")
+    assert rules.check(_tp(row, lead, trip), row) == ("skip", "wedding details already received")
+
+
 def test_affiliate_confirmation_links_to_the_ack_page_per_trip():
     row = _row("trip_confirm_affiliate")
     lead = _booked()

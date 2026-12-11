@@ -10,6 +10,7 @@ from apps.audit.children import track_children
 from apps.contacts.models import Contact
 from apps.core.choices import Channel
 from apps.core.clock import staff_clock
+from apps.core.phone import to_e164
 from apps.leads.models import Lead, ServiceType
 from apps.notifications.models import Notification
 from apps.reservations.flights import link_flights
@@ -18,19 +19,46 @@ from apps.reservations.models import Reservation, Stop, position_type
 from .wedding import build_notes, is_time_sensitive, wedding_answers
 
 
-def create_lead_from_booking(data: dict) -> Lead:
-    """Turn a validated public booking request into a NEW Lead + reservation stub."""
-    contact = Contact.objects.match_or_create(
+def _public_contact(data: dict) -> Contact:
+    """The contact an anonymous submission belongs to, matched without rewriting it."""
+    return Contact.objects.match_or_create(
         name=data["name"],
         phone=data.get("phone", ""),
         email=data.get("email", ""),
         channel=Channel.WEBSITE,
+        trusted=False,
     )
+
+
+def submitted_as_line(contact: Contact, data: dict) -> str:
+    """ "Website form gave: <name> · <phone>" when the visitor typed details the matched
+    contact does not hold, else "".
+
+    A public form never rewrites a contact it matched by email, so what was typed would
+    otherwise be lost; it rides on the lead's notes for an agent to judge.
+    """
+    name = (data.get("name") or "").strip()
+    phone = (data.get("phone") or "").strip()
+    phone = to_e164(phone) or phone
+    new_name = name and name != contact.name
+    new_phone = phone and not contact.phones.filter(number=phone).exists()
+    if not (new_name or new_phone):
+        return ""
+    return "Website form gave: " + " · ".join(p for p in (name, phone) if p)
+
+
+def _with_line(notes: str, line: str) -> str:
+    return "\n\n".join(part for part in (notes, line) if part)
+
+
+def create_lead_from_booking(data: dict) -> Lead:
+    """Turn a validated public booking request into a NEW Lead + reservation stub."""
+    contact = _public_contact(data)
     lead = Lead.objects.create(
         contact=contact,
         status=Lead.Status.NEW,
         channel=Channel.WEBSITE,
-        notes=data.get("notes", ""),
+        notes=_with_line(data.get("notes", ""), submitted_as_line(contact, data)),
     )
     reservation = Reservation.objects.create(
         lead=lead,
@@ -54,7 +82,7 @@ def create_lead_from_booking(data: dict) -> Lead:
             s["flight_direction"] = "departure"
         else:
             s.setdefault("flight_direction", "")
-    link_flights(stops, reservation.pickup_date)
+    link_flights(stops, reservation.pickup_date, dropoff_date=reservation.dropoff_day)
     if stops:
         with track_children(reservation, route=True):
             Stop.objects.bulk_create(
@@ -113,6 +141,9 @@ def create_lead_from_wedding(data: dict, *, lead: Lead | None = None) -> Lead:
     leaving the office holding two versions of the same wedding. An update refreshes the
     details and nothing else: by then the lead may carry trips an agent built and notes an
     agent wrote, and neither is the customer's to overwrite.
+
+    Contact matching is `trusted=False`: anyone can type a known customer's email, so
+    the match carries the lead but is never renamed or given the typed number.
     """
     if lead is not None:
         update_wedding_details(lead, data)
@@ -127,17 +158,12 @@ def create_lead_from_wedding(data: dict, *, lead: Lead | None = None) -> Lead:
 
     payload = wedding_payload(data)
     venue_name = payload["venue_name"] or "venue TBD"
-    contact = Contact.objects.match_or_create(
-        name=data["name"],
-        phone=data.get("phone", ""),
-        email=data.get("email", ""),
-        channel=Channel.WEBSITE,
-    )
+    contact = _public_contact(data)
     lead = Lead.objects.create(
         contact=contact,
         status=Lead.Status.NEW,
         channel=Channel.WEBSITE,
-        notes=build_notes(payload, clock=staff_clock),
+        notes=_with_line(build_notes(payload, clock=staff_clock), submitted_as_line(contact, data)),
         has_alert=is_time_sensitive(data["wedding_date"], timezone.localdate()),
         intake_payload=payload,
     )
@@ -155,14 +181,16 @@ def update_wedding_details(lead: Lead, data: dict) -> Lead:
 
     The one write path behind both the customer's resume link and the office's Edit
     details. It never touches the trips (an agent builds those by hand) or `Lead.notes`
-    (an agent's to edit), and it keeps the contact the lead already has: the office form
-    carries no contact fields, and a customer updating a guest count is not renaming
-    themselves in the CRM.
+    (an agent's to edit), and it keeps the contact the lead already has: a customer
+    updating a guest count is not renaming themselves in the CRM.
+
+    The payload's name/email/phone are only ever what the visitor typed — the resume
+    link echoes them back, so the stored contact's details must never land here. The
+    office form carries no contact fields, so an office edit keeps the ones saved.
     """
-    contact = lead.contact
-    lead.intake_payload = wedding_payload(
-        {**data, "name": contact.name, "email": contact.email, "phone": contact.phone}
-    )
+    saved = lead.intake_payload or {}
+    typed = {key: data.get(key, saved.get(key, "")) for key in ("name", "email", "phone")}
+    lead.intake_payload = wedding_payload({**data, **typed})
     lead.has_alert = is_time_sensitive(data["wedding_date"], timezone.localdate())
     lead.save(update_fields=["has_alert", "intake_payload", "updated_at"])
     return lead

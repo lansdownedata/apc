@@ -165,20 +165,20 @@ def test_card_due_today_is_charging_today():
     assert _status(lead) == ("Charging today", "quiet", False)
 
 
-def test_due_date_counts_every_trip_like_the_charge_run():
-    """Ruling: the due date is the earliest pickup over all trips, cancelled ones too, as
-    `charge_due_balances` reads it. Nov 20 (cancelled) puts the due date at Oct 21."""
-    lead = _order(date(2026, 12, 20))
+def test_due_date_skips_a_cancelled_trip_like_the_charge_run():
+    """The due date is the charge run's own: the earliest pickup of a trip that isn't
+    cancelled. Nov 20 (cancelled) does not pull it forward from Jan 15's Dec 16."""
+    lead = _order(date(2027, 1, 15))
     TransferReservationFactory(
         lead=lead,
         rate=Decimal("0"),
         pickup_date=date(2026, 11, 20),
         trip_status=Reservation.TripStatus.CANCELLED,
     )
-    assert _status(lead) == ("Charge missed", "danger", True)
+    assert _status(lead) == ("Charges Dec 16", "quiet", False)
     [row] = reports.balance_rows(N60, NOW)
-    assert row.pickup_date == date(2026, 12, 20)
-    assert row.cells["due_date"] == "Oct 21, 2026"
+    assert row.pickup_date == date(2027, 1, 15)
+    assert row.cells["due_date"] == "Dec 16, 2026"
 
 
 def test_card_due_later_charges_on_its_date():

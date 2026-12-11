@@ -475,7 +475,7 @@ def record_cancellation(
 
 
 def derive_dropoff(
-    pickup_date, pickup_time, *, billed_hours, drive_seconds: int | None
+    pickup_date, pickup_time, *, billed_hours, drive_seconds: int | None, zone: str = ""
 ) -> tuple | None:
     """When a trip ends: pickup + whichever is longer, the billed minimum or the drive.
 
@@ -483,8 +483,12 @@ def derive_dropoff(
     actually gone. Quoting the shorter of the two would put an end time on the sheet that
     the vehicle cannot make. Returns None when there is nothing to derive from — a blank
     pickup, or neither a minimum nor a drive time — rather than an end equal to the start.
+
+    With the trip's `zone` the span is added in real time (through UTC), so a trip across
+    a DST change ends when the hours have actually run; without it, on the wall clock.
     """
-    from datetime import datetime, timedelta
+    from datetime import UTC, datetime, timedelta
+    from zoneinfo import ZoneInfo
 
     if not (pickup_date and pickup_time):
         return None
@@ -493,7 +497,12 @@ def derive_dropoff(
     span = max(minimum, drive)
     if not span:
         return None
-    end = datetime.combine(pickup_date, pickup_time) + span
+    if zone:
+        tz = ZoneInfo(zone)
+        start = datetime.combine(pickup_date, pickup_time, tzinfo=tz)
+        end = (start.astimezone(UTC) + span).astimezone(tz)
+    else:
+        end = datetime.combine(pickup_date, pickup_time) + span
     return end.date(), end.time()
 
 

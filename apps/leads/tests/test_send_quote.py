@@ -351,3 +351,33 @@ def test_an_account_quote_asks_for_no_deposit(mailoutbox):
     assert "deposit" not in email.body
     assert "billed to your account" in email.body.replace("\n", " ")
     assert "deposit" not in email.alternatives[0][0]
+
+
+def _valid_through(zone: str, expires: datetime) -> str:
+    lead = _quotable_lead()
+    res = TransferReservationFactory(
+        lead=lead, pickup_date=timezone.localdate() + timedelta(days=30), pickup_time=time(9, 0)
+    )
+    res.pickup_timezone = zone
+    res.save(update_fields=["pickup_timezone"])
+    lead.quote_expires_at = expires
+    return services.quote_valid_through(lead)
+
+
+def test_valid_through_names_the_moment_in_the_trips_own_zone():
+    """The email printed the date alone in the company's zone, so a quote that went at
+    9 AM read as good all that day (bug hunt 2026-12-11)."""
+    pacific = ZoneInfo("America/Los_Angeles")
+    assert (
+        _valid_through("America/Los_Angeles", datetime(2027, 3, 1, 9, 0, tzinfo=pacific))
+        == "March 1, 2027 at 9:00 AM PST"
+    )
+
+
+def test_a_midnight_expiry_names_the_day_before():
+    """An untimed trip's quote goes at the start of its cutoff day."""
+    eastern = ZoneInfo("America/New_York")
+    assert (
+        _valid_through("America/New_York", datetime(2027, 3, 1, 0, 0, tzinfo=eastern))
+        == "February 28, 2027"
+    )

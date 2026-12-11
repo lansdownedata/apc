@@ -398,8 +398,9 @@ def test_apply_to_group_reads_the_source_route_once_not_once_per_sibling():
     per_sibling = (nine - three) // 6
     # its own update, one stop-delete, one bulk_create
     # +1 SELECT: audit log of the Reservation save reads the old row; +2 SELECT: track_children
-    # snapshots the sibling's route before and after (unchanged, so no INSERT)
-    assert per_sibling == 6
+    # snapshots the sibling's route before and after (unchanged, so no INSERT); +1 SELECT: the
+    # order's open deposit plan, which follows a price change (leads.signals)
+    assert per_sibling == 7
 
 
 def test_apply_to_group_returns_the_siblings_it_updated():

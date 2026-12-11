@@ -390,3 +390,35 @@ def test_group_delete_requires_login(client):
     resp = client.post(reverse("reservation_group_delete", args=[res.pk]))
     assert resp.status_code == 302
     assert "/login" in resp.url
+
+
+def _booked_trip():
+    return TransferReservationFactory(lead=LeadFactory(status=Lead.Status.BOOKED))
+
+
+def test_duplicate_on_a_booked_order_schedules_the_new_trips_messages_and_tasks(client):
+    """As the editor's save and Copy to dates do: a trip added to a booked order gets its
+    service-date messages and its checklist."""
+    from unittest.mock import patch
+
+    res = _booked_trip()
+    client.force_login(UserFactory())
+    with (
+        patch("apps.messaging.events.schedule_dates") as schedule,
+        patch("apps.tasks.services.ensure_tasks") as ensure,
+    ):
+        client.post(reverse("reservation_duplicate", args=[res.pk]), {"count": 2})
+    assert res.lead.reservations.count() == 3
+    schedule.assert_called_once()
+    assert schedule.call_args.args[0].pk == res.lead_id
+    ensure.assert_called_once()
+
+
+def test_duplicate_on_an_unbooked_order_schedules_nothing(client):
+    from unittest.mock import patch
+
+    res = TransferReservationFactory()
+    client.force_login(UserFactory())
+    with patch("apps.messaging.events.schedule_dates") as schedule:
+        client.post(reverse("reservation_duplicate", args=[res.pk]))
+    schedule.assert_not_called()

@@ -4,12 +4,14 @@ carries `pickup_stop` / `dropoff_stop` / `coverage` / `active`; never touch `tri
 (N+1). Every cell is one line: `whitespace-nowrap` on the row, ROUTING the only truncator.
 Sticky cells (PU, CONF#, TOTAL) carry an opaque bg so scrolled content can't bleed through.
 Column widths are kept in sync with `_COLUMNS` in apps/dispatch/views.py by hand.
+`data-pu` is the pickup instant (epoch seconds, 0 when untimed), not the local clock: the
+client sort must order trips in different zones by when they actually run.
 {% endcomment %}
 {% load humanize time_filters %}
 {% with fs=trip.flight_summary a=trip.active %}
 <tr data-trip="{{ trip.pk }}"
     data-url="{% url 'dispatch_assign_panel' trip.pk %}"
-    data-pu="{{ trip.pickup_time|time:'H:i'|default:'00:00' }}"
+    data-pu="{% if trip.pickup_time %}{{ trip.pickup_at|date:'U' }}{% else %}0{% endif %}"
     data-conf="{{ trip.la_confirmation|default:trip.reference }}"
     data-coverage="{{ trip.coverage }}"
     data-tokens="{{ trip.lead.contact.name|lower }} {{ trip.reference|lower }} {{ trip.pk|add:600000 }} {{ trip.pk }} {{ trip.la_confirmation|lower }} {{ trip.vehicle.name|default:''|lower }}{% if a.is_in_house and a.vehicle %} {{ a.vehicle.name|lower }}{% endif %}{% if a %} {{ a.provider_name|lower }}{% endif %} {{ trip.pickup_stop.name|default:''|lower }} {{ trip.pickup_stop.address|default:''|lower }} {{ trip.dropoff_stop.name|default:''|lower }} {{ trip.dropoff_stop.address|default:''|lower }} {% if trip.trip_type == 'hourly' %}hourly{% elif trip.pickup_stop.airport_id or trip.dropoff_stop.airport_id %}airport{% else %}p2p point-to-point{% endif %} {% if trip.coverage == 'uncovered' %}unassigned{% else %}{{ trip.coverage_state }}{% endif %}{% if trip.circling_at %} circling{% endif %}{% if trip.needs_farm_out %} farm-out{% endif %} {{ trip.passengers }}"

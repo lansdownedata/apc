@@ -87,28 +87,40 @@ def _keep(new: str, old: str) -> str:
     return new or old
 
 
-def link_flights(stops: list[dict], pickup_date: date | None) -> None:
+def link_flights(
+    stops: list[dict], pickup_date: date | None, *, dropoff_date: date | None = None
+) -> None:
     """Set `flight_id` on each parsed stop dict from the cache — one query per save.
 
     A stop links when a cached row exists for its (airline, number, trip date, airport,
     direction). Editing any of those drops the link, so a verified stop stays verified
     across unrelated edits and reads as unverified the moment its flight changes.
+
+    The trip date is the pickup's, except for a departure at the drop-off (the last
+    stop), which flies on `dropoff_date` (`Reservation.dropoff_day`) when given.
     """
     for stop in stops:
         stop["flight_id"] = None
     keyed = [s for s in stops if all(s.get(f) for f in _KEY_FIELDS)]
     if pickup_date is None or not keyed:
         return
+    last = stops[-1]
+
+    def day(stop: dict) -> date:
+        departs_at_dropoff = stop is last and stop["flight_direction"] == FlightDirection.DEPARTURE
+        return (dropoff_date or pickup_date) if departs_at_dropoff else pickup_date
+
     rows = Flight.objects.filter(
-        flight_date=pickup_date, airport_id__in={s["airport_id"] for s in keyed}
-    ).values_list("pk", "airline_id", "flight_number", "airport_id", "direction")
-    index = {(air, num, apt, direction): pk for pk, air, num, apt, direction in rows}
+        flight_date__in={day(s) for s in keyed}, airport_id__in={s["airport_id"] for s in keyed}
+    ).values_list("pk", "airline_id", "flight_number", "airport_id", "direction", "flight_date")
+    index = {(air, num, apt, dirn, on): pk for pk, air, num, apt, dirn, on in rows}
     for stop in keyed:
         key = (
             stop["airline_id"],
             stop["flight_number"],
             stop["airport_id"],
             stop["flight_direction"],
+            day(stop),
         )
         stop["flight_id"] = index.get(key)
 
@@ -133,7 +145,7 @@ def link_stop(stop_id: int, flight: Flight) -> None:
         or stop.airline_id != flight.airline_id
         or stop.flight_number != flight.flight_number
         or stop.flight_direction != flight.direction
-        or stop.reservation.pickup_date != flight.flight_date
+        or stop.flight_lookup_date != flight.flight_date
     ):
         log.warning(
             "flight_verify: stop %s no longer matches flight %s — not linking (stale drawer?)",

@@ -202,17 +202,17 @@ def charge_balance(plan: PaymentPlan) -> Charge:
 
     Clamped to what the order still owes: once trips are charged on their own (APC-101) the
     frozen `balance_amount` can exceed the live remainder, and a retry must not collect
-    money the trips already did."""
+    money the trips already did. An attempt still in flight is re-sent under its own key
+    rather than doubled (`_balance_attempt`)."""
     _live_order_only(plan.lead)
     _card_order_only(plan.lead)
-    amount = min(Decimal(plan.balance_amount), remaining_balance(plan.lead))
-    if amount <= ZERO:
+    charge = _balance_attempt(plan)
+    if charge is None:
         sync_plan_from_collected(plan)  # the flags catch up: this balance is settled
         raise PaymentError("Nothing is owed on this order.")
-    charge = plan.record_charge(kind=Charge.Kind.BALANCE, amount=amount)
     try:
         intent = _stripe().PaymentIntent.create(
-            amount=_cents(amount),
+            amount=_cents(charge.amount),
             currency="usd",
             customer=plan.stripe_customer_id,
             payment_method=plan.stripe_payment_method_id,
@@ -236,6 +236,46 @@ def charge_balance(plan: PaymentPlan) -> Charge:
     # Settled through the one reconcile every path shares (APC-126): the webhook for this
     # same intent may already have finished the row, and then this is a no-op.
     return record_payment(plan, intent.id, intent=intent, balance_settled=True)
+
+
+IN_FLIGHT = "A card charge on this order is still going through. Reload in a minute."
+
+
+def _balance_attempt(plan: PaymentPlan, amount: Decimal | None = None) -> Charge | None:
+    """The off-session balance attempt to send now, chosen under a lock on the plan (the
+    `trip_money.charge_trip` pattern): a double-click, or a retry after a timeout, finds the
+    PENDING attempt still in flight and gets it back, to re-send under its own idempotency
+    key, so Stripe replays the first result instead of charging the card again. Other
+    attempts in flight count as collected. `amount` None is the scheduled balance, clamped
+    to what is still owed; None comes back when nothing is. An attempt the pay page or the
+    staff Payment element opened (it carries a client secret) is not off-session and
+    never counts here."""
+    with transaction.atomic():
+        locked = PaymentPlan.objects.select_for_update().get(pk=plan.pk)
+        in_flight = list(
+            locked.charges.filter(
+                kind=Charge.Kind.BALANCE, status=Charge.Status.PENDING, stripe_client_secret=""
+            ).order_by("pk")
+        )
+        if amount is None:
+            reusable = in_flight[0] if in_flight else None
+        else:
+            reusable = next((c for c in in_flight if Decimal(c.amount) == amount), None)
+        others = sum((Decimal(c.amount) for c in in_flight if c is not reusable), ZERO)
+        owed = remaining_balance(locked.lead) - others
+        if reusable is not None:
+            if Decimal(reusable.amount) > owed:
+                raise PaymentError(IN_FLIGHT)
+            return reusable
+        if amount is None:
+            amount = min(Decimal(locked.balance_amount), owed)
+            if amount <= ZERO:
+                if others:
+                    raise PaymentError(IN_FLIGHT)
+                return None
+        elif amount > owed:
+            raise PaymentError(IN_FLIGHT if others else f"This order only owes ${owed:,.2f}.")
+        return locked.record_charge(kind=Charge.Kind.BALANCE, amount=amount)
 
 
 # Newest money back first (Moe, 2026-10-24): the trip's own charges (APC-101), then a
@@ -943,12 +983,23 @@ def record_authorization(plan: PaymentPlan, payment_intent_id: str) -> Charge:
 
     Deliberately posts **no ledger entry**: an authorization is not revenue, not cash, and
     may never become either. The books only learn about it at capture.
+
+    A hold that lands on an order already marked Lost (a pay page left open, or the
+    reconcile sweep finding it late) is cancelled at Stripe instead of recorded: Confirm
+    and Cancel both refuse a Lost order, so a recorded hold would sit on the card with
+    nothing able to let it go. That raises `PaymentError` for the page to show.
     """
     from apps.leads.models import Lead
 
     intent = _stripe().PaymentIntent.retrieve(payment_intent_id, expand=["payment_method"])
     if intent.status not in ("requires_capture", "succeeded"):
         raise PaymentError(f"Payment has not been authorized ({intent.status}).")
+    if intent.status == "requires_capture" and (
+        Lead.objects.filter(pk=plan.lead_id).values_list("status", flat=True).first()
+        == Lead.Status.LOST
+    ):
+        _release_lost_hold(plan, payment_intent_id)
+        raise PaymentError("This booking is closed, so the hold on the card was released.")
 
     charge = plan.charges.filter(stripe_payment_intent_id=payment_intent_id).first()
     if charge is None:
@@ -997,6 +1048,27 @@ def record_authorization(plan: PaymentPlan, payment_intent_id: str) -> Charge:
         # hold is taken now rather than left for the bank to drop.
         return _capture_held_deposit(plan, charge)
     return charge
+
+
+def _release_lost_hold(plan: PaymentPlan, payment_intent_id: str) -> None:
+    """Cancel a deposit hold placed on a Lost order and mark its row RELEASED. A cancel
+    Stripe refuses because the intent is already cancelled (the webhook and the page both
+    got here) is the same outcome; anything else is raised."""
+    try:
+        _stripe().PaymentIntent.cancel(payment_intent_id)
+    except stripe.error.StripeError:
+        intent = _stripe().PaymentIntent.retrieve(payment_intent_id)
+        if getattr(intent, "status", "") != "canceled":
+            raise
+    with transaction.atomic():
+        open_rows = plan.charges.select_for_update().filter(
+            stripe_payment_intent_id=payment_intent_id,
+            status__in=(Charge.Status.PENDING, Charge.Status.AUTHORIZED),
+        )
+        for charge in open_rows:
+            charge.status = Charge.Status.RELEASED
+            charge.failure_reason = "Released: the order was lost"
+            charge.save(update_fields=["status", "failure_reason", "updated_at"])
 
 
 def _clear_awaiting_account(lead) -> None:
@@ -1109,22 +1181,46 @@ def cancel_order(lead, *, user=None, reason: str = "") -> Charge:
 # --- cancel & refund by trip (APC-127) ---------------------------------------------------
 
 
-def _live_trips(lead) -> list:
-    """The order's trips not yet cancelled, in pickup order."""
-    from apps.dispatch.selectors import CANCELLED_STATUSES
-
-    trips = [r for r in lead.reservations.all() if r.trip_status not in CANCELLED_STATUSES]
+def _by_pickup(trips) -> list:
     return sorted(trips, key=lambda t: (t.pickup_date is None, t.pickup_date, t.pickup_time, t.pk))
 
 
+def _live_trips(lead) -> list:
+    """The order's trips not yet cancelled, in pickup order: the ones Cancel & refund can
+    still cancel."""
+    from apps.dispatch.selectors import CANCELLED_STATUSES
+
+    return _by_pickup(r for r in lead.reservations.all() if r.trip_status not in CANCELLED_STATUSES)
+
+
+def _earned_exits(lead) -> list:
+    """The order's no-shows and late cancels: in the Cancelled phase, so never cancelled
+    again, but chargeable (spec 2026-10-25 §4.1). Their money stays on the order."""
+    from apps.dispatch.selectors import CANCELLED_STATUSES
+
+    return [
+        r
+        for r in lead.reservations.all()
+        if r.trip_status in CANCELLED_STATUSES and r.trip_status != Reservation.TripStatus.CANCELLED
+    ]
+
+
 def cancel_shares(lead) -> dict[int, Decimal]:
-    """What comes back to the card for each live trip if it alone is cancelled: the
-    refundable money on its own charges, plus the order-level money (deposit, balance)
-    split across the live trips in proportion to their prices, rounded down to cents with
-    the remainder on the last trip by pickup, so the shares add up to everything refundable
+    """What comes back to the card for each live trip if it alone is cancelled.
+
+    Every trip's own refundable charges are its own. Of the order-level money (deposit,
+    balance), a no-show or late cancel keeps its prepaid share (`trip_money.allocation`)
+    and a processed trip keeps the share it was settled against: none of that is any
+    other trip's refund. The rest is split across the unprocessed live trips in
+    proportion to their prices, rounded down to cents with the remainder on the last of
+    them by pickup. With nothing kept, the shares add up to everything refundable
     (`refundable_total`, net of money paid back off-card)."""
     from collections import defaultdict
     from decimal import ROUND_DOWN
+
+    from apps.reservations.models import TripReview
+
+    from . import trip_money
 
     cents = Decimal("0.01")
     live = _live_trips(lead)
@@ -1134,20 +1230,39 @@ def cancel_shares(lead) -> dict[int, Decimal]:
     if plan is None:
         return {t.pk: Decimal("0.00") for t in live}
     total = refundable_total(plan)
+    kept = _earned_exits(lead)
+    # A plain-cancelled trip's own money left on the card is the order's, as it always was.
+    owners = {t.pk for t in live} | {t.pk for t in kept}
     own: dict[int, Decimal] = defaultdict(lambda: Decimal("0.00"))
-    live_ids = {t.pk for t in live}
     for src, left in _refundable_sources(plan):
-        if src.reservation_id in live_ids:
+        if src.reservation_id in owners:
             own[src.reservation_id] += left
     pool = max(total - sum(own.values(), Decimal("0.00")), Decimal("0.00"))
-    weights = {t.pk: t.line_total for t in live}
-    weight_sum = sum(weights.values(), Decimal("0.00"))
+    prepaid = trip_money.allocation(lead)
+    for trip in kept:
+        pool = max(pool - prepaid.get(trip.pk, Decimal("0.00")), Decimal("0.00"))
+    processed = set(
+        TripReview.objects.filter(
+            reservation__in=live, processed_at__isnull=False, prepaid_share__isnull=False
+        ).values_list("reservation_id", flat=True)
+    )
     shares: dict[int, Decimal] = {}
-    for trip in live[:-1]:
-        slice_ = pool * weights[trip.pk] / weight_sum if weight_sum else pool / len(live)
+    for trip in live:
+        if trip.pk in processed:
+            settled = min(prepaid.get(trip.pk, Decimal("0.00")), pool)
+            shares[trip.pk] = (own[trip.pk] + settled).quantize(cents)
+            pool -= settled
+    open_ = [t for t in live if t.pk not in processed]
+    if not open_:
+        return shares
+    weights = {t.pk: t.line_total for t in open_}
+    weight_sum = sum(weights.values(), Decimal("0.00"))
+    for trip in open_[:-1]:
+        slice_ = pool * weights[trip.pk] / weight_sum if weight_sum else pool / len(open_)
         shares[trip.pk] = (own[trip.pk] + slice_).quantize(cents, rounding=ROUND_DOWN)
-    last = live[-1]
-    shares[last.pk] = max(total - sum(shares.values(), Decimal("0.00")), Decimal("0.00"))
+    last = open_[-1]
+    split = sum((shares[t.pk] - own[t.pk] for t in open_[:-1]), Decimal("0.00"))
+    shares[last.pk] = max(own[last.pk] + pool - split, Decimal("0.00")).quantize(cents)
     return shares
 
 
@@ -1160,8 +1275,8 @@ def cancel_options(lead, user) -> list[dict]:
     now = timezone.now()
     rows = []
     for trip in _live_trips(lead):
-        pickup = trip.pickup_at
-        past = pickup is not None and pickup <= now
+        passed_at = trip.pickup_passed_at
+        past = passed_at is not None and passed_at <= now
         when = f"{trip.pickup_date:%a, %b %-d, %Y}" if trip.pickup_date else "No date yet"
         if trip.pickup_time is not None:
             when = f"{when} at {pickup_clock(trip)}"
@@ -1188,8 +1303,9 @@ class CancelResult:
 def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> CancelResult:
     """Cancel the chosen trips of a booked order and refund each one's share (APC-127).
 
-    Every live trip chosen is today's whole-order cancellation: everything refundable comes
-    back in one refund and the order is lost. Otherwise each trip's share (`cancel_shares`)
+    Every live trip chosen, with no no-show or late cancel on the order, is today's
+    whole-order cancellation: everything refundable comes back in one refund and the order
+    is lost. Otherwise each trip's share (`cancel_shares`)
     is refunded against that trip, and the order stays booked with the rest. A trip whose
     pickup has passed takes an Admin. A refund Stripe refuses raises before anything is
     cancelled (what did refund is on the books), as the order console always has. Each
@@ -1210,10 +1326,12 @@ def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> Canc
         raise PaymentError("That trip isn't on this order, or is already cancelled.")
     now = timezone.now()
     if not user.is_owner_admin and any(
-        t.pickup_at is not None and t.pickup_at <= now for t in chosen
+        t.pickup_passed_at is not None and t.pickup_passed_at <= now for t in chosen
     ):
         raise PaymentError("Only an Admin can cancel a trip whose pickup has passed.")
-    whole = len(chosen) == len(live)
+    # A no-show or late cancel left on the order is chargeable: the order isn't wholly
+    # cancelled, and its money is not refunded with the rest.
+    whole = len(chosen) == len(live) and not _earned_exits(lead)
     plan = getattr(lead, "payment", None)
     refunded = Decimal("0.00")
     if plan is not None:
@@ -1271,6 +1389,7 @@ def _cancel(lead, trips, *, whole: bool, reason: str, covid: bool = False, user=
         lead.lost_reason = "Cancelled"
         lead.has_alert = False
         lead.save(update_fields=["status", "lost_reason", "has_alert", "updated_at"])
+        _close_plan(lead)
         events.cancel(lead, triggers=events.EVERY)
     else:
         for trip in trips:
@@ -1279,6 +1398,25 @@ def _cancel(lead, trips, *, whole: bool, reason: str, covid: bool = False, user=
         events.emit("trip_cancelled", lead, trip)
     if whole:
         events.emit("order_cancelled", lead)
+
+
+def _close_plan(lead) -> None:
+    """A wholly cancelled order owes nothing: no balance stays scheduled for the cron to
+    charge the card still on file (a reopened order books again through a new payment,
+    which schedules it afresh). With every dollar back, no deposit stands paid either."""
+    plan = getattr(lead, "payment", None)
+    if plan is None:
+        return
+    fields = ["updated_at"]
+    if plan.balance_status != PaymentPlan.BalanceStatus.NA:
+        plan.balance_status = PaymentPlan.BalanceStatus.NA
+        fields.append("balance_status")
+    nothing_held = ledger.order_balances(lead)["collected"] <= ZERO
+    if nothing_held and plan.deposit_status == PaymentPlan.DepositStatus.PAID:
+        plan.deposit_status = PaymentPlan.DepositStatus.REQUESTED
+        fields.append("deposit_status")
+    if len(fields) > 1:
+        plan.save(update_fields=fields)
 
 
 def _release_cleaning_hold(lead) -> None:
@@ -1353,16 +1491,17 @@ def expire_authorization(charge: Charge) -> Charge:
 
 
 def charge_saved_card(plan: PaymentPlan, amount) -> Charge:
-    """Off-session charge of the card already on the plan."""
+    """Off-session charge of the card already on the plan. A second press while the first
+    is still in flight re-sends that attempt (`_balance_attempt`), never a new charge."""
     _live_order_only(plan.lead)
     _card_order_only(plan.lead)
     amount = _owed_amount(plan, amount)
     if not plan.stripe_payment_method_id or not plan.stripe_customer_id:
         raise PaymentError("No card on file.")
-    charge = plan.record_charge(kind=Charge.Kind.BALANCE, amount=amount)
+    charge = _balance_attempt(plan, amount)
     try:
         intent = _stripe().PaymentIntent.create(
-            amount=_cents(amount),
+            amount=_cents(charge.amount),
             currency="usd",
             customer=plan.stripe_customer_id,
             payment_method=plan.stripe_payment_method_id,

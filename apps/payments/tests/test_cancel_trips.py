@@ -105,6 +105,53 @@ def test_a_cancelled_trip_has_no_share_and_no_longer_counts_toward_the_order():
     assert plan.lead.quote_total == b.line_total
 
 
+@pytest.mark.parametrize(
+    "earned", [Reservation.TripStatus.NO_SHOW, Reservation.TripStatus.LATE_CANCEL]
+)
+def test_cancelling_the_last_live_trip_beside_an_earned_one_keeps_the_earned_money(earned):
+    # A no-show and a late cancel are chargeable: their money is no refund, and the order
+    # they sit on is not wholly cancelled when the other trip goes.
+    plan = _plan("2670.00")
+    kept, b = _trip(plan.lead, days=-2), _trip(plan.lead)
+    Reservation.objects.filter(pk=kept.pk).update(trip_status=earned)
+
+    assert services.cancel_shares(plan.lead) == {b.pk: Decimal("1335.00")}
+    with _refunds():
+        result = services.cancel_trips(plan.lead, [b], user=_admin(), reason="Customer cancelled")
+
+    plan.lead.refresh_from_db(), kept.refresh_from_db()
+    assert result.order_cancelled is False and result.refunded == Decimal("1335.00")
+    assert plan.lead.status == Lead.Status.BOOKED
+    assert kept.trip_status == earned
+    assert ledger.order_balances(plan.lead)["collected"] == Decimal("1335.00")
+
+
+def test_a_processed_trip_keeps_the_share_it_was_settled_against():
+    from apps.reservations.models import TripReview
+
+    # Trip A ran and was processed with nothing prepaid: its $1,335 went on a trip charge.
+    # The order's $1,335 balance is B's alone, all of it back when B is cancelled.
+    plan = _plan("1335.00")
+    a, b = _trip(plan.lead, days=-2), _trip(plan.lead)
+    Reservation.objects.filter(pk=a.pk).update(trip_status=Reservation.TripStatus.DONE)
+    TripReview.objects.create(
+        reservation=a, processed_at=timezone.now(), prepaid_share=Decimal("0.00")
+    )
+    plan.charges.create(
+        kind=Charge.Kind.TRIP,
+        reservation=a,
+        amount=Decimal("1335.00"),
+        status=Charge.Status.SUCCEEDED,
+        stripe_payment_intent_id="pi_trip_a",
+        idempotency_key="seed-trip-a",
+    )
+
+    assert services.cancel_shares(plan.lead) == {
+        a.pk: Decimal("1335.00"),
+        b.pk: Decimal("1335.00"),
+    }
+
+
 # --- cancelling ----------------------------------------------------------------------------
 
 
@@ -165,6 +212,27 @@ def test_cancelling_every_live_trip_loses_the_order_and_tells_the_customer():
         a.pk,
         b.pk,
     ]
+
+
+def test_cancelling_the_whole_order_leaves_no_balance_scheduled():
+    # The card stays on the plan; a balance left SCHEDULED would be charged by the cron the
+    # moment the order is reopened and given a trip.
+    from apps.payments.models import PaymentPlan
+
+    plan = _plan()
+    plan.deposit_status = PaymentPlan.DepositStatus.PAID
+    plan.balance_status = PaymentPlan.BalanceStatus.SCHEDULED
+    plan.stripe_payment_method_id = "pm_1"
+    plan.save()
+    a, b = _trip(plan.lead), _trip(plan.lead)
+
+    with _refunds():
+        services.cancel_trips(plan.lead, [a, b], user=_agent(), reason="Customer cancelled")
+
+    plan.refresh_from_db()
+    assert plan.balance_status == PaymentPlan.BalanceStatus.NA
+    # Every dollar went back: no deposit stands paid on the order any more.
+    assert plan.deposit_status == PaymentPlan.DepositStatus.REQUESTED
 
 
 def test_a_trip_whose_pickup_has_passed_needs_an_admin():
@@ -382,3 +450,21 @@ def test_order_cancel_refund_view_records_the_reason_and_covid(client):
     assert resp.status_code == 200
     a.refresh_from_db()
     assert (a.cancel_reason, a.cancel_covid, a.cancelled_by) == ("Venue closed", True, who)
+
+
+def test_an_agent_can_cancel_a_trip_with_no_pickup_time_on_its_own_day():
+    """A blank time is not a midnight pickup: the trip may run any time that day, so its
+    pickup hasn't passed until the day is over (bug hunt 2026-12-11)."""
+    plan = _plan()
+    today = _trip(plan.lead, days=0)
+    today.pickup_date, today.pickup_time = timezone.localdate(), None
+    today.save(update_fields=["pickup_date", "pickup_time"])
+    _trip(plan.lead)
+
+    (row,) = [r for r in services.cancel_options(plan.lead, _agent()) if r["pk"] == today.pk]
+    assert (row["past"], row["allowed"]) == (False, True)
+    with _refunds():
+        result = services.cancel_trips(
+            plan.lead, [today], reason="Customer cancelled", user=_agent()
+        )
+    assert result.cancelled == [today]

@@ -272,3 +272,25 @@ def test_board_footer_pluralises_the_trip_count(logged_in_client):
     body = resp.content.decode()
     assert "1 trips" not in body.replace('<span x-text="shown">1</span>', "1")
     assert "shown === 1" in body or "total === 1" in body
+
+
+def test_the_client_sort_key_is_the_real_pickup_instant(logged_in_client):
+    """The flat day view re-sorts rows by `data-pu` in the browser. A local clock would put
+    9:00 Los Angeles before 10:00 New York; the instant puts it three hours after."""
+    import re
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    la = _trip(pickup_time=time(9, 0), pickup_timezone="America/Los_Angeles")
+    ny = _trip(pickup_time=time(10, 0), pickup_timezone="America/New_York")
+    untimed = _trip(pickup_time=None)
+    html = logged_in_client.get(reverse("dispatch_board"), {"day": DAY.isoformat()}).content
+    html = html.decode()
+
+    def key(trip):
+        return re.search(rf'data-trip="{trip.pk}"[^>]*?data-pu="([^"]*)"', html, re.S).group(1)
+
+    nine_la = datetime.combine(DAY, time(9, 0), tzinfo=ZoneInfo("America/Los_Angeles"))
+    assert key(la) == str(int(nine_la.timestamp()))
+    assert int(key(ny)) < int(key(la))
+    assert key(untimed) == "0"

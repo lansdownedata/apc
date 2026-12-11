@@ -492,3 +492,152 @@ def test_a_declined_deposit_attempt_is_not_a_balance_failure():
     assert plan.fail_reason == ""
     assert plan.lead.has_alert is False
     assert not Notification.objects.filter(lead=plan.lead).exists()
+
+
+def _failed_event(plan, pi, kind="balance", message="Your card was declined."):
+    return {
+        "type": "payment_intent.payment_failed",
+        "data": {
+            "object": {
+                "id": pi,
+                "metadata": {"lead_id": str(plan.lead_id), "kind": kind},
+                "last_payment_error": {"message": message},
+            }
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("kind", "status"),
+    [
+        (Charge.Kind.BALANCE, Charge.Status.SUCCEEDED),
+        (Charge.Kind.DEPOSIT, Charge.Status.AUTHORIZED),
+        (Charge.Kind.DEPOSIT, Charge.Status.SUCCEEDED),
+    ],
+)
+def test_a_late_failure_never_overwrites_a_charge_that_went_through(kind, status):
+    """Stripe does not promise order: an earlier attempt's `payment_failed` can land after
+    the same intent succeeded (or was authorized). The money is real; nothing failed."""
+    from apps.notifications.models import Notification
+
+    plan = PaymentPlanFactory(
+        quote_total=Decimal("2670.00"), balance_status=PaymentPlan.BalanceStatus.PAID
+    )
+    charge = plan.record_charge(kind=kind, amount=Decimal("1335.00"))
+    charge.stripe_payment_intent_id = "pi_late"
+    charge.status = status
+    charge.save(update_fields=["stripe_payment_intent_id", "status"])
+
+    webhooks.process_stripe_event(_failed_event(plan, "pi_late", kind=kind))
+
+    charge.refresh_from_db()
+    plan.refresh_from_db()
+    plan.lead.refresh_from_db()
+    assert charge.status == status and charge.failure_reason == ""
+    assert plan.balance_status == PaymentPlan.BalanceStatus.PAID
+    assert plan.fail_reason == ""
+    assert plan.lead.has_alert is False
+    assert not Notification.objects.filter(lead=plan.lead).exists()
+
+
+def test_a_declined_pay_page_balance_attempt_leaves_the_scheduled_balance_alone():
+    """The customer (or staff in the Payment element) sees the decline on the page and
+    tries again. Only an off-session charge — the cron's or a retry — fails the balance; a
+    scheduled balance stays scheduled, so the 30-day charge still runs."""
+    from apps.notifications.models import Notification
+
+    plan = PaymentPlanFactory(
+        quote_total=Decimal("2670.00"), balance_status=PaymentPlan.BalanceStatus.SCHEDULED
+    )
+    charge = plan.record_charge(kind=Charge.Kind.BALANCE, amount=Decimal("1335.00"))
+    charge.stripe_payment_intent_id = "pi_page"
+    charge.stripe_client_secret = "pi_page_secret"
+    charge.save(update_fields=["stripe_payment_intent_id", "stripe_client_secret"])
+
+    webhooks.process_stripe_event(_failed_event(plan, "pi_page"))
+
+    charge.refresh_from_db()
+    plan.refresh_from_db()
+    plan.lead.refresh_from_db()
+    assert charge.status == Charge.Status.FAILED
+    assert plan.balance_status == PaymentPlan.BalanceStatus.SCHEDULED
+    assert plan.lead.has_alert is False
+    assert not Notification.objects.filter(lead=plan.lead).exists()
+
+
+def test_an_off_session_balance_decline_still_fails_the_balance():
+    plan = PaymentPlanFactory(
+        quote_total=Decimal("2670.00"), balance_status=PaymentPlan.BalanceStatus.SCHEDULED
+    )
+    charge = plan.record_charge(kind=Charge.Kind.BALANCE, amount=Decimal("1335.00"))
+    charge.stripe_payment_intent_id = "pi_cron"
+    charge.save(update_fields=["stripe_payment_intent_id"])
+
+    webhooks.process_stripe_event(_failed_event(plan, "pi_cron"))
+
+    charge.refresh_from_db()
+    plan.refresh_from_db()
+    assert charge.status == Charge.Status.FAILED
+    assert plan.balance_status == PaymentPlan.BalanceStatus.FAILED
+
+
+# --- a delivery whose handling failed is handled again ------------------------------------
+
+
+def _backdate(event_id, minutes):
+    """Age an event's claim, as time passing between Stripe's retries would."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.payments.models import StripeEvent
+
+    StripeEvent.objects.filter(event_id=event_id).update(
+        updated_at=timezone.now() - timedelta(minutes=minutes)
+    )
+
+
+def test_a_retry_of_an_event_whose_handler_failed_runs_again():
+    """The first delivery crashed mid-handler (Stripe saw a 500): its retry must reach the
+    handler, not be dropped as a duplicate."""
+    from apps.payments.models import StripeEvent
+
+    plan = PaymentPlanFactory(quote_total=Decimal("2670.00"))
+    event = {"id": "evt_fail", **_pi_event(plan.lead_id)}
+    with patch.object(webhooks, "process_stripe_event", side_effect=RuntimeError("db blip")):
+        with pytest.raises(RuntimeError):
+            webhooks.handle_delivery(event)
+    assert StripeEvent.objects.get(event_id="evt_fail").processed is False
+    _backdate("evt_fail", minutes=10)
+
+    with patch.object(webhooks, "process_stripe_event") as handle:
+        webhooks.handle_delivery(event)
+
+    handle.assert_called_once()
+    (logged,) = StripeEvent.objects.filter(event_id="evt_fail")
+    assert logged.processed is True
+
+
+def test_a_delivery_overlapping_one_still_being_handled_is_asked_to_come_back(client):
+    """Retries can overlap: while the first delivery is still inside its handler, a second
+    must neither run the handler alongside it nor be acknowledged (if the first then fails,
+    a 200 here would lose the event). A 409 has Stripe deliver it again later."""
+    from apps.payments.models import StripeEvent
+
+    plan = PaymentPlanFactory(quote_total=Decimal("2670.00"))
+    event = {"id": "evt_busy", **_pi_event(plan.lead_id)}
+    StripeEvent.objects.create(event_id="evt_busy", event_type=event["type"], payload=event)
+
+    with (
+        patch("apps.payments.views.stripe.Webhook.construct_event", return_value=_as_event(event)),
+        patch("apps.payments.views.webhooks.process_stripe_event") as handle,
+    ):
+        resp = client.post(
+            "/webhooks/stripe/",
+            data=b"{}",
+            content_type="application/json",
+            HTTP_STRIPE_SIGNATURE="t=1,v1=abc",
+        )
+
+    assert resp.status_code == 409
+    handle.assert_not_called()

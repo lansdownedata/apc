@@ -85,7 +85,7 @@ def test_a_booked_order_does_not_offer_mark_lost(logged_in_client):
     assert "form-mark-lost" not in page
 
 
-@pytest.mark.parametrize("status", [Lead.Status.NEW, Lead.Status.QUOTED, Lead.Status.ENGAGED])
+@pytest.mark.parametrize("status", [Lead.Status.NEW, Lead.Status.QUOTED])
 def test_open_leads_still_offer_mark_lost(logged_in_client, status):
     lead = LeadFactory(status=status)
     page = logged_in_client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
@@ -108,3 +108,22 @@ def test_reopen_still_reopens_a_lost_order(logged_in_client):
     assert resp.json()["ok"] is True
     lead.refresh_from_db()
     assert lead.status == Lead.Status.NEW
+
+
+def test_mark_lost_refuses_an_engaged_order(logged_in_client):
+    """An Engaged order holds the customer's deposit on their card. Lost would strand that
+    hold: Confirm and Cancel both refuse a Lost order. Cancel order releases it."""
+    lead = LeadFactory(status=Lead.Status.ENGAGED)
+    resp = logged_in_client.post(
+        reverse("lead_mark_lost", args=[lead.pk]), {"reason": "x"}, **JSON_HEADERS
+    )
+    assert resp.status_code == 400
+    assert "Cancel order" in resp.json()["error"]
+    lead.refresh_from_db()
+    assert lead.status == Lead.Status.ENGAGED
+
+
+def test_an_engaged_order_does_not_offer_mark_lost(logged_in_client):
+    lead = LeadFactory(status=Lead.Status.ENGAGED)
+    page = logged_in_client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
+    assert "form-mark-lost" not in page
