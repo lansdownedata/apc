@@ -589,4 +589,4 @@ def test_the_first_column_keeps_room_for_its_name():
     from django.conf import settings
 
     src = (settings.BASE_DIR / "templates" / "reports" / "_table.html").read_text()
-    assert '{% if forloop.first %} min-w-[13rem]{% endif %}' in src
+    assert "{% if forloop.first %} min-w-[13rem]{% endif %}" in src
