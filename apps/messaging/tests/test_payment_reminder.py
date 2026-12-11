@@ -235,3 +235,74 @@ def test_a_queued_reminder_skips_once_the_order_is_billed_to_an_account(settings
     send.assert_not_called()
     tp.refresh_from_db()
     assert (tp.status, tp.error) == (TouchPoint.Status.SKIPPED, "billed to an account")
+
+
+# --- it follows the balance due date (the earliest pickup) ---------------------------------
+def _reminder_at(pickup: date) -> datetime:
+    due = datetime.combine(pickup - timedelta(days=30), time.min)
+    return timezone.make_aware(due, timezone.get_default_timezone()) - timedelta(hours=72)
+
+
+def _booked_ahead(days: int = 90):
+    """A booked order with one trip `days` out and its reminder queued."""
+    lead = LeadFactory(status=Lead.Status.BOOKED)
+    trip = ReservationFactory(
+        lead=lead, pickup_date=timezone.localdate() + timedelta(days=days), pickup_time=time(9)
+    )
+    PaymentPlanFactory(
+        lead=lead,
+        quote_total="1000.00",
+        stripe_payment_method_id="pm_1",
+        card_last4="4242",
+        balance_status=PaymentPlan.BalanceStatus.SCHEDULED,
+    )
+    events.schedule_dates(lead)
+    return lead, trip
+
+
+@pytest.mark.parametrize("move", [-20, 20])
+def test_a_moved_trip_re_times_the_queued_reminder(move):
+    lead, trip = _booked_ahead()
+    trip.pickup_date += timedelta(days=move)
+    trip.save()
+
+    events.reschedule_trip(trip)
+
+    assert _reminder(lead).get().scheduled_for == _reminder_at(trip.pickup_date)
+
+
+def test_an_earlier_trip_added_re_times_the_queued_reminder():
+    lead, _ = _booked_ahead()
+    earlier = ReservationFactory(
+        lead=lead, pickup_date=timezone.localdate() + timedelta(days=50), pickup_time=time(9)
+    )
+
+    events.schedule_dates(lead)
+
+    assert _reminder(lead).get().scheduled_for == _reminder_at(earlier.pickup_date)
+
+
+def test_a_cancelled_trip_re_times_the_queued_reminder():
+    """Cancelling a trip can move the balance due date; the notice follows whatever the
+    due date is once the trip is cancelled."""
+    lead, trip = _booked_ahead()
+    later = timezone.localdate() + timedelta(days=120)
+    ReservationFactory(lead=lead, pickup_date=later, pickup_time=time(9))
+    trip.delete()  # as if the due date now ran from the later trip alone
+
+    events.emit("trip_cancelled", lead, lead.reservations.get())
+
+    assert _reminder(lead).get().scheduled_for == _reminder_at(later)
+
+
+def test_a_sent_reminder_is_left_alone():
+    lead, trip = _booked_ahead()
+    _reminder(lead).update(status=TouchPoint.Status.SENT)
+    sent_for = _reminder(lead).get().scheduled_for
+    trip.pickup_date -= timedelta(days=20)
+    trip.save()
+
+    events.reschedule_trip(trip)
+
+    assert _reminder(lead).count() == 1
+    assert _reminder(lead).get().scheduled_for == sent_for
