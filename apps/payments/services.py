@@ -49,7 +49,8 @@ def _card_order_only(lead) -> None:
 
 def _live_order_only(lead) -> None:
     """An order imported from LimoAnywhere as history (APC-146) was closed as paid there: no
-    card is taken, saved or charged on it and no quote, pay or terms link goes out."""
+    card is taken, saved, charged or refunded on it, no trip is cancelled and refunded, and
+    no quote, pay or terms link goes out."""
     if lead.imported_history:
         raise PaymentError(HISTORY_CLOSED)
 
@@ -202,6 +203,7 @@ def charge_balance(plan: PaymentPlan) -> Charge:
     Clamped to what the order still owes: once trips are charged on their own (APC-101) the
     frozen `balance_amount` can exceed the live remainder, and a retry must not collect
     money the trips already did."""
+    _live_order_only(plan.lead)
     _card_order_only(plan.lead)
     amount = min(Decimal(plan.balance_amount), remaining_balance(plan.lead))
     if amount <= ZERO:
@@ -421,6 +423,8 @@ def refund_payment(
     duplicate is counted in the return value but recorded by the other request.
     """
     from . import receipts
+
+    _live_order_only(plan.lead)
 
     # Never more than the card can still give back, net of anything paid back off-card.
     amount = min(Decimal(amount), refundable_total(plan, trip=reservation))
@@ -1192,6 +1196,7 @@ def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> Canc
     trip records ``reason`` (required, checked before any money moves) and ``covid``."""
     from apps.leads.models import Lead
 
+    _live_order_only(lead)
     if lead.status != Lead.Status.BOOKED:
         raise PaymentError("Only booked orders can be cancelled.")
     if not (reason or "").strip():

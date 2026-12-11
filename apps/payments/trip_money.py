@@ -369,6 +369,7 @@ def refund_trip(
     the trip, the reason and how it went back, and the trip gets a credit line for the same
     amount so `line_total` keeps telling the truth — afterwards the trip owes nothing more
     and nothing less (spec §4.7)."""
+    services._live_order_only(trip.lead)
     method = (method or "card").strip()
     if method not in Charge.RefundMethod.values:
         raise services.PaymentError("How was it paid back? Card, check, ACH, Zelle or other.")

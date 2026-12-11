@@ -13,6 +13,7 @@ from django.shortcuts import get_object_or_404, render
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.accounts.permissions import payment_access_required
+from apps.leads.models import HISTORY_CLOSED
 from apps.payments import trip_money
 from apps.payments.models import Charge
 from apps.payments.receipts import card_label
@@ -323,6 +324,8 @@ def processing_refund(request: HttpRequest, pk: int) -> JsonResponse:
     from .models import ProcessingEvent
 
     trip = _trip(pk)
+    if trip.lead.imported_history:
+        return _bad(HISTORY_CLOSED)
     if not processing.workable(trip):
         # A lost order is refunded through cancel-and-refund on the order page.
         return _bad("This trip can't be refunded here.")

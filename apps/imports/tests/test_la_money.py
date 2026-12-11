@@ -88,7 +88,8 @@ def test_an_invoice_bills_only_what_was_not_paid_in_limoanywhere(importer):
 
 
 def test_a_refund_of_limoanywhere_money_is_refused(importer):
-    trip = importer(trip_pair("50001", -30)).reservations.get()
+    # A live order: a history one refuses every refund before this (test_la_history_closed).
+    trip = importer(trip_pair("50001", 20)).reservations.get()
     with pytest.raises(services.PaymentError, match="Paid in LimoAnywhere"):
         trip_money.refund_trip(trip, Decimal("10.00"), reason="x", user=UserFactory())
 

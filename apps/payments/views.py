@@ -184,6 +184,9 @@ def _plan(lead_id):
 @require_POST
 def order_refund(request, lead_id):
     lead, plan = _plan(lead_id)
+    if lead.imported_history:
+        messages.error(request, HISTORY_CLOSED)
+        return redirect("lead_detail", pk=lead_id)
     if plan:
         refundable = services.refundable_total(plan)
         try:
@@ -272,6 +275,9 @@ def order_cancel_refund(request, lead_id):
 @require_POST
 def order_retry_balance(request, lead_id):
     lead, plan = _plan(lead_id)
+    if lead.imported_history:
+        messages.error(request, HISTORY_CLOSED)
+        return redirect("lead_detail", pk=lead_id)
     if plan:
         try:
             services.charge_balance(plan)
@@ -307,6 +313,8 @@ def order_confirm(request, lead_id):
     follow from the `book_lead` this triggers.
     """
     lead, _ = _plan(lead_id)
+    if lead.imported_history:
+        return _json_error(HISTORY_CLOSED)
     # Mirror of `order_cancel`'s guard. `record_payment` only calls `book_lead` from
     # NEW/QUOTED/ENGAGED, so capturing a hold on a lead someone has since marked LOST would
     # take the customer's money and never produce a booking, an LA push or a confirmation.
@@ -376,6 +384,8 @@ def order_admin_intent(request, lead_id):
 @require_POST
 def order_admin_complete(request, lead_id):
     lead, plan = _plan(lead_id)
+    if lead.imported_history:
+        return _json_error(HISTORY_CLOSED)
     if plan is None:
         return _json_error("No payment plan on this quote.")
     pi_id = (request.POST.get("payment_intent_id") or "").strip()
@@ -557,6 +567,8 @@ def order_bill_to_card(request, lead_id):
     from apps.billing import services as billing
 
     lead = get_object_or_404(Lead, pk=lead_id)
+    if lead.imported_history:
+        return _json_error(HISTORY_CLOSED)
     try:
         billing.bill_to_card(lead, user=request.user)
     except billing.BillingError as exc:

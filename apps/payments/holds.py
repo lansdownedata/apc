@@ -87,7 +87,8 @@ def held_trips(lead) -> list:
 
 
 def eligible(lead, *, has_held_trip: bool | None = None) -> bool:
-    """Booked, a card order (not farmed in, not billed to an account), with a held trip.
+    """Booked, a card order (not farmed in, not billed to an account, not LimoAnywhere
+    history: APC-146), with a held trip.
     `has_held_trip`, when a caller already knows it (an annotation), spares the read."""
     from apps.leads.models import Lead
 
@@ -95,6 +96,7 @@ def eligible(lead, *, has_held_trip: bool | None = None) -> bool:
     return (
         lead.status == Lead.Status.BOOKED
         and not lead.on_account
+        and not lead.imported_history
         and (bool(held_trips(lead)) if has_held_trip is None else has_held_trip)
         and not lead.is_farm_in
     )
