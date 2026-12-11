@@ -206,9 +206,8 @@ def test_compute_quote_expiry_pickup_far_out_returns_cutoff():
     pickup_date = (timezone.now() + timedelta(days=30)).date()
     TransferReservationFactory(lead=lead, pickup_date=pickup_date, pickup_time=time(9, 0))
     expiry = services.compute_quote_expiry(lead)
-    # Valid through the whole cutoff day, so the date the email prints is the last good day.
-    cutoff_day = pickup_date - timedelta(days=14)
-    assert expiry == timezone.make_aware(datetime.combine(cutoff_day, time(23, 59)))
+    expected = timezone.make_aware(datetime.combine(pickup_date, time(9, 0))) - timedelta(days=14)
+    assert expiry == expected
 
 
 @override_settings(QUOTE_EXPIRY_DAYS_BEFORE_PICKUP=14)
@@ -227,9 +226,7 @@ def test_compute_quote_expiry_no_pickup_date_returns_now_plus_days():
     before = timezone.now()
     expiry = services.compute_quote_expiry(lead)
     after = timezone.now()
-    assert before + timedelta(days=14) <= expiry <= after + timedelta(days=15)
-    # The end of that day, in the company's zone.
-    assert timezone.localtime(expiry).time() == time(23, 59)
+    assert before + timedelta(days=14) <= expiry <= after + timedelta(days=14)
 
 
 @override_settings(QUOTE_EXPIRY_DAYS_BEFORE_PICKUP=14)
@@ -242,9 +239,8 @@ def test_compute_quote_expiry_pacific_pickup_uses_the_pacific_instant():
     res.pickup_timezone = "America/Los_Angeles"
     res.save(update_fields=["pickup_timezone"])
     expiry = services.compute_quote_expiry(lead)
-    cutoff_day = pickup_date - timedelta(days=14)
-    pacific = ZoneInfo("America/Los_Angeles")
-    assert expiry == datetime.combine(cutoff_day, time(23, 59), tzinfo=pacific)
+    pickup = datetime.combine(pickup_date, time(9, 0), tzinfo=ZoneInfo("America/Los_Angeles"))
+    assert expiry == pickup - timedelta(days=14)
 
 
 # ---------------------------------------------------------------------------
@@ -357,28 +353,31 @@ def test_an_account_quote_asks_for_no_deposit(mailoutbox):
     assert "deposit" not in email.alternatives[0][0]
 
 
-@override_settings(QUOTE_EXPIRY_DAYS_BEFORE_PICKUP=14)
-def test_an_untimed_trips_quote_is_good_all_through_the_date_it_names():
-    """Midnight at the start of the cutoff day expired it the morning the email named."""
-    lead = _quotable_lead()
-    pickup_date = (timezone.now() + timedelta(days=30)).date()
-    TransferReservationFactory(lead=lead, pickup_date=pickup_date, pickup_time=None)
-    expiry = services.compute_quote_expiry(lead)
-    cutoff_day = pickup_date - timedelta(days=14)
-    assert timezone.localtime(expiry).date() == cutoff_day
-    assert timezone.localtime(expiry).time() == time(23, 59)
-
-
-def test_valid_through_names_the_date_in_the_trips_own_zone():
-    """23:59 Pacific is already the next day in the company's (Eastern) zone."""
+def _valid_through(zone: str, expires: datetime) -> str:
     lead = _quotable_lead()
     res = TransferReservationFactory(
         lead=lead, pickup_date=timezone.localdate() + timedelta(days=30), pickup_time=time(9, 0)
     )
-    res.pickup_timezone = "America/Los_Angeles"
+    res.pickup_timezone = zone
     res.save(update_fields=["pickup_timezone"])
+    lead.quote_expires_at = expires
+    return services.quote_valid_through(lead)
+
+
+def test_valid_through_names_the_moment_in_the_trips_own_zone():
+    """The email printed the date alone in the company's zone, so a quote that went at
+    9 AM read as good all that day (bug hunt 2026-12-11)."""
     pacific = ZoneInfo("America/Los_Angeles")
-    lead.quote_expires_at = datetime(2027, 3, 1, 23, 59, tzinfo=pacific)
-    plan = PaymentPlan.objects.create(lead=lead, quote_total=Decimal("100.00"))
-    values = services._quote_values(lead, plan, "https://x/q/")
-    assert values["quote_valid_through"] == "March 1, 2027"
+    assert (
+        _valid_through("America/Los_Angeles", datetime(2027, 3, 1, 9, 0, tzinfo=pacific))
+        == "March 1, 2027 at 9:00 AM PST"
+    )
+
+
+def test_a_midnight_expiry_names_the_day_before():
+    """An untimed trip's quote goes at the start of its cutoff day."""
+    eastern = ZoneInfo("America/New_York")
+    assert (
+        _valid_through("America/New_York", datetime(2027, 3, 1, 0, 0, tzinfo=eastern))
+        == "February 28, 2027"
+    )

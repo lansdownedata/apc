@@ -85,43 +85,41 @@ def read_deposit_token(token: str) -> Lead:
     return Lead.objects.get(pk=data["lead"])
 
 
-_END_OF_DAY = time(23, 59)
-
-
 def compute_quote_expiry(lead: Lead) -> datetime:
     """Client rule: 14 days before first pickup; late lead => the pickup itself;
-    no pickup date => 14 days from now.
-
-    A quote is good through the whole of the day it names (23:59 in the first trip's
-    zone), because the email and the quote page print that date: an expiry at the
-    pickup's clock time, or at midnight for an untimed trip, read "expired" on the very
-    day the customer was told it was still valid."""
+    no pickup date => 14 days from now."""
     days = settings.QUOTE_EXPIRY_DAYS_BEFORE_PICKUP
-    first = (
+    first = _first_dated_trip(lead)
+    if first is None:
+        return timezone.now() + timedelta(days=days)
+    pickup = first.pickup_at
+    cutoff = pickup - timedelta(days=days)
+    return cutoff if cutoff > timezone.now() else pickup
+
+
+def _first_dated_trip(lead: Lead):
+    return (
         lead.reservations.filter(pickup_date__isnull=False)
         .order_by("pickup_date", "pickup_time")
         .first()
     )
-    if first is None:
-        last_day = timezone.localdate() + timedelta(days=days)
-        return timezone.make_aware(datetime.combine(last_day, _END_OF_DAY))
-    zone = ZoneInfo(first.pickup_timezone or settings.TIME_ZONE)
-    cutoff = datetime.combine(first.pickup_date - timedelta(days=days), _END_OF_DAY, zone)
-    return cutoff if cutoff > timezone.now() else first.pickup_at
 
 
 def quote_valid_through(lead: Lead) -> str:
-    """The quote's last good day as the customer reads it ("March 1, 2027"): the expiry's
-    date in the first trip's own zone, not the company's."""
-    if not lead.quote_expires_at:
+    """When the quote stops being good, as the customer reads it: the expiry in the first
+    trip's own zone with its abbreviation ("December 16, 2026 at 9:00 AM EST"), as the
+    quote page shows it. A date alone read "valid through December 16" for a quote gone at
+    that morning's pickup time. An expiry at midnight names the day before it instead."""
+    expires = lead.quote_expires_at
+    if not expires:
         return ""
-    first = (
-        lead.reservations.filter(pickup_date__isnull=False)
-        .order_by("pickup_date", "pickup_time")
-        .first()
+    first = _first_dated_trip(lead)
+    local = expires.astimezone(
+        ZoneInfo((first.pickup_timezone if first else "") or settings.TIME_ZONE)
     )
-    zone = ZoneInfo((first.pickup_timezone if first else "") or settings.TIME_ZONE)
-    return date_filter(lead.quote_expires_at.astimezone(zone), "F j, Y")
+    if local.time() == time(0, 0):
+        return date_filter(local - timedelta(days=1), "F j, Y")
+    return f"{date_filter(local, 'F j, Y')} at {date_filter(local, 'g:i A')} {local.tzname()}"
 
 
 class ReissueQuoteError(ValueError):
