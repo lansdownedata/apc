@@ -5,6 +5,11 @@ from . import views
 urlpatterns = [
     path("", views.history, name="import_history"),
     # Trips into one order (APC-144); before the screen slugs, which "trips" would match.
+    # LimoAnywhere trip backfill (APC-146).
+    path("limoanywhere/", views.la_upload, name="la_import"),
+    path("<int:pk>/la-mapping/", views.la_mapping, name="la_mapping"),
+    path("<int:pk>/la-apply/", views.la_apply, name="la_apply"),
+    path("<int:pk>/la-undo/", views.la_undo, name="la_undo"),
     path("trips/template.xlsx", views.trips_template, name="import_trips_template"),
     path("trips/<int:lead_pk>/upload/", views.trips_upload, name="import_trips_upload"),
     path("<slug:screen>/template.xlsx", views.template, name="import_template"),
