@@ -77,14 +77,17 @@ def evaluate(trip: Reservation, cfg: DispatchAlertConfig, now) -> dict[str, str]
             out[K.UNASSIGNED] = T.WARNING
 
     # The en-route / arrived / driver-info milestones only make sense once someone is
-    # covering the trip — an uncovered trip's real problem is the one above.
-    if covered and status not in EN_ROUTE_OR_BEYOND:
+    # covering the trip — an uncovered trip's real problem is the one above. En route and
+    # arrived are minutes against the pickup clock, so a trip with no pickup time (whose
+    # `pickup_at` is a 00:00 placeholder) is never late by them.
+    timed = trip.pickup_time is not None
+    if covered and timed and status not in EN_ROUTE_OR_BEYOND:
         if minutes_to <= cfg.otw_critical_minutes:
             out[K.NOT_ON_THE_WAY] = T.CRITICAL
         elif minutes_to <= cfg.otw_warn_minutes:
             out[K.NOT_ON_THE_WAY] = T.WARNING
 
-    if covered and status not in ARRIVED_OR_BEYOND:
+    if covered and timed and status not in ARRIVED_OR_BEYOND:
         minutes_past = -minutes_to
         if minutes_past >= cfg.arrived_critical_minutes:
             out[K.NOT_ARRIVED] = T.CRITICAL

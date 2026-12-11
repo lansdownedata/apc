@@ -128,6 +128,44 @@ def test_a_drop_off_time_wins_over_pickup_plus_billed_hours():
     assert "ops_review" not in _kinds(trip)
 
 
+def test_an_untimed_trip_has_not_ended_until_its_day_is_over():
+    """No pickup time is not a midnight pickup: the trip may run any time that day, so
+    the thank-you and review request must not go out on its morning."""
+    from datetime import date, datetime
+
+    from apps.tasks import post_trip
+
+    trip = ReservationFactory(
+        pickup_date=date(2027, 3, 10),
+        pickup_time=None,
+        pickup_timezone="America/New_York",
+        hours=Decimal("1"),
+    )
+    grace = timedelta(hours=2)
+    morning = datetime(2027, 3, 10, 9, 0, tzinfo=NY)
+    late_evening = datetime(2027, 3, 10, 23, 30, tzinfo=NY)
+    next_day = datetime(2027, 3, 11, 2, 1, tzinfo=NY)
+    assert post_trip.scheduled_end(trip) == datetime(2027, 3, 11, 0, 0, tzinfo=NY)
+    assert not post_trip.has_ended(trip, now=morning, grace=grace)
+    assert not post_trip.has_ended(trip, now=late_evening, grace=grace)
+    assert post_trip.has_ended(trip, now=next_day, grace=grace)
+
+
+def test_an_untimed_trip_with_a_later_drop_off_day_runs_to_that_day():
+    from datetime import date, datetime
+
+    from apps.tasks import post_trip
+
+    trip = ReservationFactory(
+        pickup_date=date(2027, 3, 10),
+        pickup_time=None,
+        dropoff_date=date(2027, 3, 12),
+        pickup_timezone="America/Los_Angeles",
+    )
+    la = ZoneInfo("America/Los_Angeles")
+    assert post_trip.scheduled_end(trip) == datetime(2027, 3, 13, 0, 0, tzinfo=la)
+
+
 @pytest.mark.parametrize(
     "status", [Reservation.TripStatus.CANCELLED, Reservation.TripStatus.NO_SHOW]
 )

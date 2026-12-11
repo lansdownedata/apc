@@ -646,6 +646,20 @@ class Reservation(TimeStampedModel):
         return datetime.combine(self.pickup_date, clock, tzinfo=ZoneInfo(zone))
 
     @property
+    def last_day_ends_at(self) -> datetime | None:
+        """Midnight after the trip's last local day (the drop-off date, else the pickup
+        date) in the trip's zone, or None without a date.
+
+        What an untimed trip is measured against: `pickup_at` reads a blank time as
+        00:00 so the trip can be placed on its day, but it may run any time that day.
+        """
+        if self.pickup_date is None:
+            return None
+        zone = ZoneInfo(self.pickup_timezone or settings.TIME_ZONE)
+        day = self.dropoff_date or self.pickup_date
+        return datetime.combine(day + timedelta(days=1), time(0, 0), tzinfo=zone)
+
+    @property
     def pickup_tz_abbrev(self) -> str:
         """Zone abbreviation for display, or "" when the trip is in TIME_ZONE."""
         zone = self.pickup_timezone or ""

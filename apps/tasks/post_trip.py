@@ -29,7 +29,11 @@ LOOKBACK = timedelta(days=7)
 
 
 def scheduled_end(trip: Reservation) -> datetime | None:
-    """The drop-off when one is set, else pickup + billed hours. In the trip's zone."""
+    """The drop-off when one is set, else pickup + billed hours. In the trip's zone.
+
+    A trip with no pickup time has not ended before its last day is over in its zone:
+    its `pickup_at` is a 00:00 placeholder, not a pickup.
+    """
     start = trip.pickup_at
     if start is None:
         return None
@@ -40,8 +44,11 @@ def scheduled_end(trip: Reservation) -> datetime | None:
         # A drop-off clock earlier than pickup with no date of its own is past midnight.
         if trip.dropoff_date is None and end < start:
             end += timedelta(days=1)
-        return end
-    return start + timedelta(hours=float(trip.billed_hours))
+    else:
+        end = start + timedelta(hours=float(trip.billed_hours))
+    if trip.pickup_time is None:
+        end = max(end, trip.last_day_ends_at)
+    return end
 
 
 def has_ended(trip: Reservation, *, now: datetime, grace: timedelta) -> bool:
