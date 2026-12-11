@@ -25,16 +25,19 @@ from .models import Reservation, Stop
 from .services import initial_status
 
 
-def _schedule_new_members(lead) -> None:
-    """New trips on a booked order need their service-date messages scheduled (APC-18-22).
+def schedule_new_trips(lead) -> None:
+    """New trips on a booked order need their service-date messages scheduled (APC-18-22)
+    and their tasks, as the editor's save gives a trip it creates.
 
     Idempotent — safe to call after any clone, whether or not this particular lead is
     booked or the new trips even have a pickup date yet.
     """
     if lead.status == lead.Status.BOOKED:
         from apps.messaging import events
+        from apps.tasks import services as tasks
 
         events.schedule_dates(lead)
+        tasks.ensure_tasks(lead)
 
 
 def _reschedule_if_changed(reservation, lead, prev_sheet: tuple | None) -> bool:
@@ -297,7 +300,7 @@ def copy_to_dates(source: Reservation, dates: list[date]) -> list[Reservation]:
             fields.append("dropoff_date")
         clone.save(update_fields=fields)
         made.append(clone)
-    _schedule_new_members(source.lead)
+    schedule_new_trips(source.lead)
     return made
 
 
@@ -360,7 +363,7 @@ def set_group_size(reservation: Reservation, count: int) -> list[Reservation]:
             current.append(
                 clone_reservation(reservation, next_order + offset, group_key=key, stops=route)
             )
-        _schedule_new_members(reservation.lead)
+        schedule_new_trips(reservation.lead)
     elif count < len(current):
         doomed = [r for r in reversed(current) if r.pk != reservation.pk][: len(current) - count]
         _delete_members(doomed)

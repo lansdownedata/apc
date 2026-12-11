@@ -213,3 +213,14 @@ def test_a_copy_links_the_flight_already_verified_for_its_own_date():
     (copy,) = groups.copy_to_dates(res, [date(2026, 9, 9)])
 
     assert copy.stops.get(sequence=0).flight_id == theirs.pk
+
+
+def test_copies_on_a_booked_order_get_their_tasks():
+    from unittest.mock import patch
+
+    from apps.leads.models import Lead
+
+    res = _shuttle(lead__status=Lead.Status.BOOKED)
+    with patch("apps.tasks.services.ensure_tasks") as ensure:
+        groups.copy_to_dates(res, [date(2026, 9, 9)])
+    ensure.assert_called_once()

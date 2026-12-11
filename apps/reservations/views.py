@@ -37,6 +37,7 @@ from .groups import (
     group_size,
     has_farm_in,
     order_took_money,
+    schedule_new_trips,
     set_group_size,
 )
 from .models import PILL_POSITIONS, FlightDirection, Reservation, Stop
@@ -212,6 +213,7 @@ def reservation_duplicate(request, pk) -> HttpResponse:
             # No `group_key`: a duplicate is an independent trip. Linking a set is what
             # the editor's quantity field does (APC-14).
             clone_reservation(res, next_order + offset, stops=stops)
+        schedule_new_trips(res.lead)
     return _back_to(request, res.lead_id)
 
 
