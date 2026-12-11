@@ -60,3 +60,18 @@ def test_success_page_says_within_a_day_when_due_now(client):
     html = client.get(url).content.decode()
     assert "will be charged to the same card within a day" in html
     assert "The balance is due" not in html
+
+
+def test_floor_is_the_day_the_deposit_was_captured_not_authorized():
+    plan = _plan(pickup_in_days=7, deposit_paid=False)
+    now = timezone.now()
+    # The row was created with the hold, six days before the money was taken.
+    with patch("django.utils.timezone.now", return_value=now - timedelta(days=6)):
+        ChargeFactory(
+            plan=plan,
+            kind=Charge.Kind.DEPOSIT,
+            status=Charge.Status.SUCCEEDED,
+            authorized_at=now - timedelta(days=6),
+            captured_at=now,
+        )
+    assert plan.balance_due_date == plan._today()

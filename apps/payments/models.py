@@ -99,15 +99,15 @@ class PaymentPlan(TimeStampedModel):
 
     @property
     def balance_due_date(self):
-        """Pickup less the charge window, never earlier than the booking day: the day of the
-        first succeeded deposit (else today), both in the trip's zone. An order booked inside
-        the window is charged on the next balance run, so it must not show a past date."""
+        """Pickup less the charge window, never earlier than the booking day: the day the first
+        succeeded deposit was captured (else today), both in the trip's zone. An order booked
+        inside the window is charged on the next balance run, so it must not show a past date."""
         pickup = self.earliest_pickup
         if pickup is None:
             return None
         zone = self._zone()
         deposits = [
-            c.created_at
+            c.captured_at or c.created_at
             for c in self.charges.all()
             if c.kind == Charge.Kind.DEPOSIT and c.status == Charge.Status.SUCCEEDED
         ]
