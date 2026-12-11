@@ -9,10 +9,11 @@ from __future__ import annotations
 import hashlib
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from functools import lru_cache
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.core import signing
@@ -84,9 +85,17 @@ def read_deposit_token(token: str) -> Lead:
     return Lead.objects.get(pk=data["lead"])
 
 
+_END_OF_DAY = time(23, 59)
+
+
 def compute_quote_expiry(lead: Lead) -> datetime:
     """Client rule: 14 days before first pickup; late lead => the pickup itself;
-    no pickup date => 14 days from now."""
+    no pickup date => 14 days from now.
+
+    A quote is good through the whole of the day it names (23:59 in the first trip's
+    zone), because the email and the quote page print that date: an expiry at the
+    pickup's clock time, or at midnight for an untimed trip, read "expired" on the very
+    day the customer was told it was still valid."""
     days = settings.QUOTE_EXPIRY_DAYS_BEFORE_PICKUP
     first = (
         lead.reservations.filter(pickup_date__isnull=False)
@@ -94,10 +103,25 @@ def compute_quote_expiry(lead: Lead) -> datetime:
         .first()
     )
     if first is None:
-        return timezone.now() + timedelta(days=days)
-    pickup = first.pickup_at
-    cutoff = pickup - timedelta(days=days)
-    return cutoff if cutoff > timezone.now() else pickup
+        last_day = timezone.localdate() + timedelta(days=days)
+        return timezone.make_aware(datetime.combine(last_day, _END_OF_DAY))
+    zone = ZoneInfo(first.pickup_timezone or settings.TIME_ZONE)
+    cutoff = datetime.combine(first.pickup_date - timedelta(days=days), _END_OF_DAY, zone)
+    return cutoff if cutoff > timezone.now() else first.pickup_at
+
+
+def quote_valid_through(lead: Lead) -> str:
+    """The quote's last good day as the customer reads it ("March 1, 2027"): the expiry's
+    date in the first trip's own zone, not the company's."""
+    if not lead.quote_expires_at:
+        return ""
+    first = (
+        lead.reservations.filter(pickup_date__isnull=False)
+        .order_by("pickup_date", "pickup_time")
+        .first()
+    )
+    zone = ZoneInfo((first.pickup_timezone if first else "") or settings.TIME_ZONE)
+    return date_filter(lead.quote_expires_at.astimezone(zone), "F j, Y")
 
 
 class ReissueQuoteError(ValueError):
@@ -161,9 +185,7 @@ def _quote_values(lead: Lead, plan: PaymentPlan, link: str) -> dict[str, str]:
         "quote_total": f"${plan.quote_total:,.2f}",
         "deposit_pct": f"{plan.deposit_pct}",
         "deposit_amount": f"${plan.deposit_amount:,.2f}",
-        "quote_valid_through": (
-            date_filter(lead.quote_expires_at, "F j, Y") if lead.quote_expires_at else ""
-        ),
+        "quote_valid_through": quote_valid_through(lead),
         "quote_link": link,
     }
 
