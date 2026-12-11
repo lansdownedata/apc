@@ -109,3 +109,49 @@ def stray_quote(content: bytes, conf: str) -> bytes:
         if f",{conf}," in line or line.startswith(f"{conf},"):
             lines[i] = line.replace(f'"{PICKUP}"', 'Hangar 5, WV, 25405"', 1)
     return "".join(lines).encode("utf-8")
+
+
+def la_day(offset: int) -> str:
+    """A pickup date `offset` days from today, as LimoAnywhere writes it."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    return (timezone.localdate() + timedelta(days=offset)).strftime("%m/%d/%Y")
+
+
+def trip_pair(conf: str, offset: int, **cells) -> tuple[dict, dict]:
+    """One trip in both files, `offset` days from today; `cells` go to whichever file has
+    that column (both, for the shared ones)."""
+    c = c_row(**{"Conf#": conf, "PU Date": la_day(offset)})
+    b = b_row(**{"Conf#": conf, "PU Date": la_day(offset)})
+    for key, value in cells.items():
+        if key in la_parse.C_COLUMNS:
+            c[key] = value
+        if key in la_parse.B_KEYS:
+            b[key] = value
+    return c, b
+
+
+def preview(pairs, *, user=None, filename="report.csv"):
+    """A LimoAnywhere run previewed from `(c_row, b_row)` pairs."""
+    from apps.imports import la_import
+    from apps.imports.factories import ImportRunFactory
+    from apps.imports.models import ImportRun
+
+    fields = {"screen": ImportRun.Screen.LA_TRIPS, "filename": filename}
+    if user is not None:
+        fields["user"] = user
+    run = ImportRunFactory(**fields)
+    la_import.start_preview(run, c_bytes([c for c, _ in pairs]), b_bytes([b for _, b in pairs]))
+    run.refresh_from_db()
+    return run
+
+
+def apply_all(run, user, **kw):
+    from apps.imports import la_import
+
+    while not la_import.apply_batch(run.pk, user=user, **kw)["done"]:
+        pass
+    run.refresh_from_db()
+    return run

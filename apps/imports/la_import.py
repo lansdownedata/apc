@@ -1,0 +1,623 @@
+"""The LimoAnywhere trip backfill (APC-146): preview, apply in batches, undo.
+
+Upload reads both exports (`la_parse`), joins them on Conf#, drops cancelled trips, groups
+the rest into orders (`la_group`) and works out each name's default match (`la_match`).
+Only the joined, trimmed trips are kept on the run (`rows`), with the orders in
+`lookups["orders"]` and the decisions in `filters["mapping"]`; nothing else is saved until
+staff press Import. `apply_batch` then creates whole orders for about a time budget per
+call, so the run page drives it under Heroku's 30 s limit. No network call anywhere: the
+trip's timezone comes from its airport, else its coordinates, else its state.
+
+Past orders come in as history (`Lead.imported_history`): closed as paid in LimoAnywhere on
+both the customer and the vendor side, and never acted on. Future orders are live booked
+orders from the moment of import, with no event message; any time-based message already
+past its send time is skipped, never sent late.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import date, datetime
+from datetime import time as clock
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+from django.conf import settings
+from django.db import DatabaseError, transaction
+from django.utils import timezone
+
+from apps.addresses.models import Airline, Airport
+from apps.audit.children import track_children
+from apps.audit.context import audit_context
+from apps.contacts.models import Contact
+from apps.core.choices import Channel
+from apps.core.phone import to_e164
+from apps.dispatch.models import Assignment
+from apps.leads.models import Lead, ServiceType, VehicleType
+from apps.payments.models import AffiliatePayable
+from apps.reservations import timezones
+from apps.reservations.drafts import FLIGHT_RE
+from apps.reservations.models import (
+    FlightDirection,
+    Passenger,
+    PricingConfig,
+    Reservation,
+    Stop,
+    TripExtra,
+)
+from apps.vendors.models import Vendor
+
+from . import la_group, la_match, la_parse
+from .models import ImportRun
+from .services import ALREADY_APPLIED, EXPIRED, NOT_APPLICABLE, ApplyRefused
+
+logger = logging.getLogger(__name__)
+
+SOURCE = "LimoAnywhere"
+EXTRA_LABEL = "Trip total (LimoAnywhere)"
+BUDGET_SECONDS = 15.0
+MAX_TRIPS = 200
+LARGEST = 5
+ZERO = Decimal("0.00")
+SKIPPED_LATE = "Imported from LimoAnywhere after its send time"
+NOT_READY = "Some names still need a decision. Choose them above, then import."
+NEED_BOTH = "Upload both exports: the trip report and the address report."
+
+# The IANA zone for a US state code; a state split across zones takes its most populous.
+STATE_ZONES = {
+    "AL": "America/Chicago",
+    "AK": "America/Anchorage",
+    "AZ": "America/Phoenix",
+    "AR": "America/Chicago",
+    "CA": "America/Los_Angeles",
+    "CO": "America/Denver",
+    "CT": "America/New_York",
+    "DC": "America/New_York",
+    "DE": "America/New_York",
+    "FL": "America/New_York",
+    "GA": "America/New_York",
+    "HI": "Pacific/Honolulu",
+    "ID": "America/Boise",
+    "IL": "America/Chicago",
+    "IN": "America/Indiana/Indianapolis",
+    "IA": "America/Chicago",
+    "KS": "America/Chicago",
+    "KY": "America/New_York",
+    "LA": "America/Chicago",
+    "ME": "America/New_York",
+    "MD": "America/New_York",
+    "MA": "America/New_York",
+    "MI": "America/Detroit",
+    "MN": "America/Chicago",
+    "MS": "America/Chicago",
+    "MO": "America/Chicago",
+    "MT": "America/Denver",
+    "NE": "America/Chicago",
+    "NV": "America/Los_Angeles",
+    "NH": "America/New_York",
+    "NJ": "America/New_York",
+    "NM": "America/Denver",
+    "NY": "America/New_York",
+    "NC": "America/New_York",
+    "ND": "America/Chicago",
+    "OH": "America/New_York",
+    "OK": "America/Chicago",
+    "OR": "America/Los_Angeles",
+    "PA": "America/New_York",
+    "PR": "America/Puerto_Rico",
+    "RI": "America/New_York",
+    "SC": "America/New_York",
+    "SD": "America/Chicago",
+    "TN": "America/Chicago",
+    "TX": "America/Chicago",
+    "UT": "America/Denver",
+    "VT": "America/New_York",
+    "VA": "America/New_York",
+    "WA": "America/Los_Angeles",
+    "WV": "America/New_York",
+    "WI": "America/Chicago",
+    "WY": "America/Denver",
+}
+
+
+# ---- places and time -------------------------------------------------------------------
+
+
+def _airports(trips: list[dict]) -> dict[str, Airport]:
+    codes = {end["airport"] for t in trips for end in t["ends"] if end["airport"]}
+    codes |= {code for t in trips for end in t["ends"] if (code := _address_code(end))}
+    found: dict[str, Airport] = {}
+    rows = Airport.objects.filter(is_active=True, serves_ground_transport=True, iata__in=codes)
+    # Large airports first, so a code two rows share resolves to the one people fly into.
+    for airport in rows.order_by("size", "pk"):
+        found.setdefault(airport.iata.upper(), airport)
+    return found
+
+
+def _address_code(end: dict) -> str:
+    """ "IAD Washington Dulles International Airport" -> "IAD"."""
+    words = end["address"].split(maxsplit=1)
+    if len(words) == 2 and len(words[0]) == 3 and words[0].isalpha() and words[0].isupper():
+        if "airport" in words[1].casefold():
+            return words[0]
+    return ""
+
+
+def end_airport(end: dict, airports: dict[str, Airport]) -> Airport | None:
+    return airports.get(end["airport"]) or airports.get(_address_code(end))
+
+
+def trip_zone(trip: dict, airports: dict[str, Airport]) -> str:
+    """The pickup's airport zone, else its coordinates', else its state's, else the app's."""
+    pickup = trip["ends"][0]
+    airport = end_airport(pickup, airports)
+    if airport is not None and airport.timezone:
+        return airport.timezone
+    if pickup["lat"] and pickup["lng"]:
+        found = timezones.timezone_at(pickup["lat"], pickup["lng"])
+        if found:
+            return found
+    return STATE_ZONES.get(pickup["state"], settings.TIME_ZONE)
+
+
+def is_past(trip: dict, now: datetime | None = None) -> bool:
+    """The pickup's date is before today, both in the trip's own zone."""
+    today = (now or timezone.now()).astimezone(ZoneInfo(trip["zone"])).date()
+    return date.fromisoformat(trip["date"]) < today
+
+
+# ---- preview ---------------------------------------------------------------------------
+
+
+def _fail(run: ImportRun, error: str) -> None:
+    run.status = ImportRun.Status.FAILED
+    run.error = error
+    run.save(update_fields=["status", "error", "updated_at"])
+
+
+def start_preview(run: ImportRun, c_content: bytes, b_content: bytes) -> None:
+    """Read both exports into the run's rows, orders and default decisions. A file problem
+    fails the run with its sentence."""
+    try:
+        c_records, c_errors = la_parse.read_c(c_content)
+        b_records, b_errors = la_parse.read_b(b_content)
+    except la_parse.FileProblem as problem:
+        return _fail(run, str(problem))
+    trips, errors = la_parse.join(c_records, b_records)
+    rows = [e | {"outcome": "error"} for e in c_errors + b_errors + errors]
+    airports = _airports(trips)
+    existing = set(
+        Reservation.objects.filter(la_confirmation__in=[t["conf"] for t in trips]).values_list(
+            "la_confirmation", flat=True
+        )
+    )
+    candidates = []
+    for trip in trips:
+        try:
+            status = la_match.trip_status(trip["status"])
+        except la_parse.RowError as error:
+            rows.append(trip | {"outcome": "error", "reason": str(error)})
+            continue
+        trip["zone"] = trip_zone(trip, airports)
+        if trip["conf"] in existing:
+            rows.append(trip | {"outcome": "already"})
+            continue
+        trip["portal_status"] = status
+        candidates.append(trip)
+    # Grouped with the cancelled trips, as they were booked; cancelled ones then drop out.
+    orders = []
+    for order in la_group.group(candidates):
+        kept = [t for t in order if t["portal_status"] is not None]
+        for trip in order:
+            if trip["portal_status"] is None:
+                rows.append(trip | {"outcome": "cancelled"})
+        if kept:
+            orders.append(kept)
+    order_list = []
+    for number, order in enumerate(orders):
+        for trip in order:
+            rows.append(trip | {"outcome": "new", "order": number})
+        order_list.append({"confs": [t["conf"] for t in order], "lead": None})
+    run.rows = sorted(rows, key=lambda r: (r.get("row", 0), r.get("conf", "")))
+    run.lookups = {"orders": order_list, "created": {"customers": {}, "vendors": {}}}
+    run.filters = {"mapping": la_match.default_mapping([t for o in orders for t in o])}
+    run.preview_counts = summary(run)
+    run.status = ImportRun.Status.PREVIEWED
+    run.error = ""
+    run.save(update_fields=["rows", "lookups", "filters", "preview_counts", "status", "error"])
+
+
+def _money(value) -> str:
+    return str(Decimal(value).quantize(Decimal("0.01")))
+
+
+def summary(run: ImportRun, now: datetime | None = None) -> dict:
+    """The preview's numbers and the lists staff read before importing."""
+    by_conf = {r["conf"]: r for r in run.rows if r["outcome"] in ("new", "added")}
+    orders = [[by_conf[c] for c in o["confs"] if c in by_conf] for o in run.lookups["orders"]]
+    sizes = [len(o) for o in orders]
+    history = sum(1 for o in orders if o and all(is_past(t, now) for t in o))
+    trips = [t for o in orders for t in o]
+    largest = sorted(orders, key=len, reverse=True)[:LARGEST]
+    tally = {
+        outcome: sum(1 for r in run.rows if r["outcome"] == outcome)
+        for outcome in ("new", "added", "cancelled", "already", "error")
+    }
+    return {
+        "trips": len(trips),
+        "orders": len(orders),
+        "single": sizes.count(1),
+        "two_to_five": sum(1 for s in sizes if 2 <= s <= 5),
+        "six_plus": sum(1 for s in sizes if s >= 6),
+        "history_orders": history,
+        "live_orders": len(orders) - history,
+        "past_trips": sum(1 for t in trips if is_past(t, now)),
+        "future_trips": sum(1 for t in trips if not is_past(t, now)),
+        "largest": [
+            {
+                "customer": o[0]["customer"],
+                "trips": len(o),
+                "first": o[0]["date"],
+                "last": o[-1]["date"],
+            }
+            for o in largest
+            if o
+        ],
+        "unpaid_past": [
+            {
+                "conf": t["conf"],
+                "customer": t["customer"],
+                "date": t["date"],
+                "status": t["payment_status"],
+                "total": t["total"],
+            }
+            for t in trips
+            if is_past(t, now) and t["payment_status"] in ("UNPAID", "BILLED")
+        ],
+        "pay_no_vendor": [
+            {
+                "conf": t["conf"],
+                "customer": t["customer"],
+                "date": t["date"],
+                "net_pay": t["net_pay"],
+            }
+            for t in trips
+            if not t["vendor"] and Decimal(t["net_pay"]) > 0
+        ],
+        "payment_needed": [
+            {
+                "conf": t["conf"],
+                "customer": t["customer"],
+                "date": t["date"],
+                "status": t["payment_status"],
+                "owed": _money(_owed(t)),
+                "invoice": t["invoice"],
+            }
+            for t in trips
+            if not is_past(t, now) and _owed(t) > 0
+        ],
+    } | tally
+
+
+# ---- money -----------------------------------------------------------------------------
+
+
+def _owed(trip: dict) -> Decimal:
+    """What a future trip still needs paid: none when LimoAnywhere says PAID, else the total
+    less what was paid on it."""
+    if trip["payment_status"] == "PAID":
+        return ZERO
+    return max(Decimal(trip["total"]) - Decimal(trip["paid"]), ZERO)
+
+
+def _paid_outside(trip: dict, past: bool) -> Decimal:
+    """A past trip, and a future trip LimoAnywhere has PAID, is paid outside in full; any
+    other future trip for what was already paid on it."""
+    total = Decimal(trip["total"])
+    if past or trip["payment_status"] == "PAID":
+        return total
+    return min(Decimal(trip["paid"]), total)
+
+
+# ---- applying --------------------------------------------------------------------------
+
+
+class _Context:
+    """What one apply call resolves once: the mapping's records and the run's creations."""
+
+    def __init__(self, run: ImportRun, now: datetime) -> None:
+        self.run = run
+        self.now = now
+        self.mapping = run.filters["mapping"]
+        self.created = run.lookups.setdefault("created", {"customers": {}, "vendors": {}})
+        trips = [r for r in run.rows if r["outcome"] == "new"]
+        self.airports = _airports(trips)
+        codes = {e["airline"] for t in trips for e in t["ends"] if e["airline"]}
+        self.airlines = {
+            a.iata.upper(): a for a in Airline.objects.filter(is_active=True, iata__in=codes)
+        }
+        self.vehicles = {str(v.pk): v for v in VehicleType.objects.all()}
+        self.services = {str(s.pk): s for s in ServiceType.objects.all()}
+        self.ratio = PricingConfig.load().default_cost_ratio_pct
+        self.filled: set[int] = set()
+
+    def contact(self, trip: dict) -> Contact:
+        key = trip["customer_key"]
+        decided = la_match.choice(self.mapping, "customers", trip["customer"])
+        if decided and decided != la_match.NEW:
+            return Contact.objects.get(pk=decided)
+        made = self.created["customers"].get(key)
+        if made:
+            return Contact.objects.get(pk=made)
+        contact = Contact(name=trip["customer"], channel=Channel.LIMOANYWHERE)
+        contact.save()
+        self.created["customers"][key] = contact.pk
+        return contact
+
+    def vendor(self, trip: dict) -> Vendor | None:
+        if not trip["vendor"]:
+            return None
+        decided = la_match.choice(self.mapping, "vendors", trip["vendor"])
+        if decided == la_match.NONE or not decided:
+            return None
+        if decided != la_match.NEW:
+            return Vendor.objects.get(pk=decided)
+        key = la_parse.norm_name(trip["vendor"])
+        made = self.created["vendors"].get(key)
+        if made:
+            return Vendor.objects.get(pk=made)
+        vendor = Vendor(name=trip["vendor"][:200])
+        vendor.save()
+        self.created["vendors"][key] = vendor.pk
+        return vendor
+
+
+def _aware(day: date, at: clock, zone: str) -> datetime:
+    return datetime.combine(day, at, ZoneInfo(zone))
+
+
+def _fill_contact(ctx: _Context, contact: Contact, trip: dict) -> None:
+    """The passenger is the billing contact: give the contact the passenger's email and
+    phone where it has none (an email another contact holds is left alone)."""
+    if contact.pk in ctx.filled or la_parse.norm_name(trip["passenger"]) != trip["customer_key"]:
+        return
+    changed = []
+    email = trip["passenger_email"].strip().lower()
+    if email and not contact.email and "@" in email and len(email) <= 254:
+        if not Contact.objects.filter(email__iexact=email).exists():
+            contact.email = email
+            changed.append("email")
+    phone = to_e164(trip["passenger_phone"]) or ""
+    if phone and not contact.phone:
+        contact.phone = phone
+        changed.append("phone")
+    if changed:
+        contact.save(update_fields=[*changed, "updated_at"])
+        ctx.filled.add(contact.pk)
+
+
+def _stop(ctx: _Context, trip_row: Reservation, end: dict, sequence: int) -> Stop:
+    first = sequence == 0
+    airport = end_airport(end, ctx.airports)
+    airline = ctx.airlines.get(end["airline"]) if airport else None
+    flight = end["flight"] if airline and FLIGHT_RE.match(end["flight"] or "") else ""
+    return Stop(
+        reservation=trip_row,
+        sequence=sequence,
+        stop_type=Stop.StopType.PICKUP if first else Stop.StopType.DROPOFF,
+        address=end["address"],
+        name=end["name"],
+        latitude=Decimal(end["lat"]) if end["lat"] else None,
+        longitude=Decimal(end["lng"]) if end["lng"] else None,
+        airport=airport,
+        airline=airline,
+        flight_number=flight,
+        flight_direction=(
+            (FlightDirection.ARRIVAL if first else FlightDirection.DEPARTURE) if airport else ""
+        ),
+    )
+
+
+def _trip(ctx: _Context, lead: Lead, trip: dict, index: int, past: bool) -> Reservation:
+    status = trip["portal_status"]
+    if past and status not in la_match.FINAL:
+        status = Reservation.TripStatus.DONE
+    service = ctx.services.get(la_match.choice(ctx.mapping, "services", trip["service"]))
+    vehicle = ctx.vehicles[la_match.choice(ctx.mapping, "vehicles", trip["vehicle"])]
+    total = Decimal(trip["total"])
+    vendor = ctx.vendor(trip)
+    net_pay = Decimal(trip["net_pay"])
+    row = Reservation(
+        lead=lead,
+        vehicle=vehicle,
+        trip_type=la_match.trip_type(trip["service"]),
+        service_type=service,
+        pickup_date=date.fromisoformat(trip["date"]),
+        pickup_time=clock.fromisoformat(trip["time"]),
+        pickup_timezone=trip["zone"],
+        passengers=trip["pax"],
+        dropoff_date=date.fromisoformat(trip["drop_date"]) if trip["drop_date"] else None,
+        dropoff_time=clock.fromisoformat(trip["drop_time"]) if trip["drop_time"] else None,
+        la_confirmation=trip["conf"],
+        customer_reference=trip["po"],
+        trip_status=status,
+        imported_run=ctx.run,
+        booked_total=total,
+        extras_total=total,
+        affiliate_cost=net_pay if vendor else ZERO,
+        cost_ratio_pct=ctx.ratio,
+        sort_order=index,
+    )
+    row.save()
+    if total > 0:
+        TripExtra(reservation=row, kind=TripExtra.Kind.OTHER, label=EXTRA_LABEL, amount=total).save(
+            skip_refresh=True
+        )
+    with track_children(row, route=True, passengers=True):
+        for sequence, end in enumerate(trip["ends"]):
+            _stop(ctx, row, end, sequence).save()
+        mobile = to_e164(trip["passenger_phone"]) or ""
+        if trip["passenger"] or mobile:
+            Passenger(
+                reservation=row, name=trip["passenger"], mobile=mobile, is_lead=bool(mobile)
+            ).save()
+    if vendor is not None:
+        assignment = Assignment(
+            reservation=row,
+            vendor=vendor,
+            status=Assignment.Status.CONFIRMED,
+            payout=net_pay,
+            note="Imported from LimoAnywhere",
+            resolved_at=ctx.now,
+        )
+        assignment.save()
+        if past:
+            AffiliatePayable(
+                assignment=assignment,
+                expected_amount=net_pay,
+                status=AffiliatePayable.Status.PAID,
+                paid_at=_aware(row.pickup_date, clock(0, 0), trip["zone"]),
+                paid_method=AffiliatePayable.Method.OTHER,
+                paid_reference=SOURCE,
+            ).save()
+    return row
+
+
+def _create_order(ctx: _Context, trips: list[dict]) -> Lead:
+    """One order and its trips, in one savepoint."""
+    contact = ctx.contact(trips[0])
+    past = [is_past(t, ctx.now) for t in trips]
+    outside = sum((_paid_outside(t, p) for t, p in zip(trips, past, strict=True)), ZERO)
+    live = [t for t, p in zip(trips, past, strict=True) if not p]
+    invoices = list(dict.fromkeys(t["invoice"] for t in live if t["invoice"] and _owed(t) > 0))
+    confs = ", ".join(t["conf"] for t in trips)
+    lead = Lead(
+        contact=contact,
+        status=Lead.Status.BOOKED,
+        channel=Channel.LIMOANYWHERE,
+        notes=f"Imported from LimoAnywhere (Conf. {confs})",
+        imported_run=ctx.run,
+        imported_history=all(past),
+        paid_outside_amount=outside,
+        paid_outside_source=SOURCE if outside else "",
+        paid_outside_at=ctx.now if outside else None,
+        outside_invoice_number=", ".join(invoices)[:64],
+        awaiting_billing_account=any(_owed(t) > 0 for t in live),
+    )
+    lead.save()
+    earliest = min(datetime.fromisoformat(t["created"]) for t in trips)
+    # `created_at` is never audited; a queryset update keeps the booking time LA recorded.
+    Lead.objects.filter(pk=lead.pk).update(
+        created_at=earliest.replace(tzinfo=ZoneInfo(settings.TIME_ZONE))
+    )
+    for index, (trip, was_past) in enumerate(zip(trips, past, strict=True)):
+        _trip(ctx, lead, trip, index, was_past)
+        _fill_contact(ctx, contact, trip)
+    if not lead.imported_history:
+        _skip_late_messages(lead, ctx.now)
+    return lead
+
+
+def _skip_late_messages(lead: Lead, now: datetime) -> None:
+    """A live order runs its time-based messages from now on: those whose moment has passed
+    are skipped, never sent late. No event message fires on import."""
+    from apps.messaging import events
+    from apps.messaging.models import TouchPoint
+
+    events.schedule_dates(lead, send_inline=False)
+    TouchPoint.objects.filter(
+        lead=lead, status=TouchPoint.Status.SCHEDULED, scheduled_for__lte=now
+    ).update(status=TouchPoint.Status.SKIPPED, error=SKIPPED_LATE)
+
+
+def apply_batch(
+    run_pk: int, *, user, budget: float = BUDGET_SECONDS, max_trips: int = MAX_TRIPS
+) -> dict:
+    """Create whole orders for about `budget` seconds and at most `max_trips` trips (at least
+    one order per call). Each call holds the run's row lock, so a second tab waits and then
+    finds the orders made. Every write is credited to `user` under cid "import-<run id>"."""
+    started = time.monotonic()
+    with transaction.atomic():
+        run = ImportRun.objects.select_for_update().get(pk=run_pk)
+        if run.screen != ImportRun.Screen.LA_TRIPS:
+            raise ApplyRefused(NOT_APPLICABLE)
+        if run.status == ImportRun.Status.APPLIED:
+            raise ApplyRefused(ALREADY_APPLIED)
+        if run.status not in (ImportRun.Status.PREVIEWED, ImportRun.Status.APPLYING):
+            raise ApplyRefused(NOT_APPLICABLE)
+        if run.status == ImportRun.Status.PREVIEWED:
+            if run.is_expired:
+                raise ApplyRefused(EXPIRED)
+            if la_match.unresolved(run.filters["mapping"]):
+                raise ApplyRefused(NOT_READY)
+            run.status = ImportRun.Status.APPLYING
+            run.applied_by = user
+        ctx = _Context(run, timezone.now())
+        rows = {r["conf"]: r for r in run.rows if r["outcome"] == "new"}
+        done = 0
+        with audit_context(actor=user, source=f"import: {run.filename}", cid=f"import-{run.pk}"):
+            for order in run.lookups["orders"]:
+                if order["lead"] is not None or order.get("failed"):
+                    continue
+                trips = [rows[c] for c in order["confs"] if c in rows]
+                if done and (done + len(trips) > max_trips or time.monotonic() - started >= budget):
+                    break
+                _apply_order(ctx, order, trips)
+                done += len(trips) or 1
+        remaining = sum(
+            1 for o in run.lookups["orders"] if o["lead"] is None and not o.get("failed")
+        )
+        if remaining == 0:
+            run.status = ImportRun.Status.APPLIED
+            run.applied_at = timezone.now()
+            run.counts = summary(run, ctx.now) | {
+                "orders_created": sum(1 for o in run.lookups["orders"] if o["lead"]),
+                "contacts_created": len(ctx.created["customers"]),
+                "vendors_created": len(ctx.created["vendors"]),
+            }
+        run.save(
+            update_fields=[
+                "rows",
+                "lookups",
+                "counts",
+                "status",
+                "applied_by",
+                "applied_at",
+                "updated_at",
+            ]
+        )
+    added = sum(1 for r in run.rows if r["outcome"] == "added")
+    return {"done": remaining == 0, "applied": added, "remaining": remaining}
+
+
+def _apply_order(ctx: _Context, order: dict, trips: list[dict]) -> None:
+    """One order, or its trips marked as errors; Conf#s that reached the portal since the
+    preview are skipped, never doubled."""
+    already = set(
+        Reservation.objects.filter(la_confirmation__in=[t["conf"] for t in trips]).values_list(
+            "la_confirmation", flat=True
+        )
+    )
+    for trip in trips:
+        if trip["conf"] in already:
+            trip["outcome"] = "already"
+    trips = [t for t in trips if t["outcome"] == "new"]
+    if not trips:
+        order["failed"] = True
+        return
+    before = {kind: dict(made) for kind, made in ctx.created.items()}
+    try:
+        with transaction.atomic():
+            lead = _create_order(ctx, trips)
+    except (DatabaseError, Contact.DoesNotExist, Vendor.DoesNotExist, KeyError):
+        logger.exception("LimoAnywhere import: order %s could not be saved", order["confs"])
+        # A contact or vendor made inside the rolled-back savepoint no longer exists.
+        ctx.created.update(before)
+        order["failed"] = True
+        for trip in trips:
+            trip.update(outcome="error", reason="This order couldn't be saved.")
+        return
+    order["lead"] = lead.pk
+    for trip in trips:
+        trip["outcome"] = "added"
