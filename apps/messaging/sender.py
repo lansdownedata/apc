@@ -38,7 +38,7 @@ from . import quiet, recipients, rendering, rules, triggers
 from .models import Delivery, MessageTemplate, NotificationConfig, Review, TouchPoint
 from .recipients import Recipient
 from .rendering import Block
-from .touchpoint_templates import build_context, day_when, render
+from .touchpoint_templates import build_context, day_when, for_channel, render
 
 logger = logging.getLogger(__name__)
 
@@ -358,6 +358,7 @@ def context(
                 ctx["trip_sheet_drivers"] = "\n\n".join(rules.driver_sheet(t) for t in trips)
         ctx[COVERS] = [t.pk for t in trips]
         rules.fill_links(tp, row, ctx, settings.PUBLIC_BASE_URL or "")
+        rules.fill_payment_status(tp.lead, row, ctx)
     ctx.update(extra or {})
     return ctx
 
@@ -418,6 +419,7 @@ def _transport(
     (`rendering`), with the inline logo only when ``logo`` asks for it; a text goes through
     Podium carrying the blocks' plain text. ``tolerant``: see `_call`."""
     blocks = blocks or {}
+    ctx = for_channel(ctx, channel)
     texts = rendering.texts(ctx, blocks)
     if channel == "email":
         logo = rendering.logo_path() if logo else None
@@ -1187,4 +1189,5 @@ def podium_text(
     customer's conversation."""
     row = MessageTemplate.objects.get(key=key)
     tp = TouchPoint(lead=lead, reservation=reservation, message=row, kind=row.key)
-    return _podium_text(row, channel, context(tp, row, recipient, extra_ctx))
+    ctx = for_channel(context(tp, row, recipient, extra_ctx), channel)
+    return _podium_text(row, channel, ctx)
