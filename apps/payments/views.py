@@ -404,8 +404,14 @@ def order_admin_complete(request, lead_id):
     pi_id = (request.POST.get("payment_intent_id") or "").strip()
     if not pi_id:
         return _json_error("Missing payment intent.")
+    opened = plan.charges.filter(stripe_payment_intent_id=pi_id).first()
+    if opened is None:
+        # Only an intent this order's Payment element opened (`order_admin_intent`), as the
+        # customer's `quote_pay_complete` checks: an unknown or another order's intent must
+        # not be booked here as this order's money.
+        return _json_error("Unknown payment.")
     try:
-        charge = services.record_payment(plan, pi_id)
+        charge = services.record_payment(plan, pi_id, kind=opened.kind)
     except services.PaymentError as exc:
         return _json_error(str(exc))
     _charge_toast(request, charge)
