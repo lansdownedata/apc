@@ -6,6 +6,24 @@
    - Tom Select auto-init         → every <select data-tom> (never native <select>)
    ========================================================================== */
 
+/* ------------------------------------------------- friendly network errors */
+/* A request that never reaches the server rejects with the browser's own words ("Failed to
+   fetch", "Load failed", "NetworkError when attempting to fetch resource.") and the catch
+   blocks below print e.message. That one case is reworded here, once. Whether the server
+   acted before the line dropped can't be known, so it says to reload and look. */
+if (window.fetch) {
+  const browserFetch = window.fetch;
+  window.fetch = (...args) =>
+    browserFetch.apply(window, args).catch((e) => {
+      if (!e || e.name !== "TypeError") throw e;
+      const err = new Error(
+        "We couldn't reach the server. Check your connection, then reload to see whether it went through."
+      );
+      err.network = true;
+      throw err;
+    });
+}
+
 /* -------------------------------------------------- Alpine stores + shell */
 document.addEventListener("alpine:init", () => {
   /* ---- reusable modal -------------------------------------------------- */
