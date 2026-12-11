@@ -387,7 +387,9 @@ def reschedule_trip(reservation) -> None:
     and it waits for both to confirm again.
 
     Every send of its pickup rows is withdrawn, sent ones and those skipped as covered or
-    failed too, so the trip gets a fresh confirmation for what holds now. Its driver
+    failed too, so the trip gets a fresh confirmation for what holds now; a once-per-order
+    ask that already reached anyone (`rules.asks_once`, the wedding details request) stays,
+    as its answers don't depend on the day. Its driver
     message is withdrawn once it has reached anyone, so it goes again when the trip is
     Dispatched again with its driver (`sync_waiting`); a driver change notice still queued
     goes with it, as the fresh message carries the details. The customer's and the
@@ -399,12 +401,17 @@ def reschedule_trip(reservation) -> None:
     lead = reservation.lead
     if lead.imported_history:
         return
-    rows = MessageTemplate.objects.filter(trigger__in=_PICKUP_TRIGGERS)
-    keys = list(rows.values_list("key", flat=True))
+    rows = list(MessageTemplate.objects.filter(trigger__in=_PICKUP_TRIGGERS))
+    keys = [row.key for row in rows]
+    once = [row for row in rows if rules.asks_once(row)]
+    reached = Delivery.objects.filter(touchpoint=OuterRef("pk"), status=Delivery.Status.SENT)
     TouchPoint.objects.filter(
         Q(message__in=rows) | Q(message__isnull=True, kind__in=keys),
         reservation=reservation,
-    ).exclude(status=_S.CANCELLED).update(status=_S.CANCELLED)
+    ).exclude(status=_S.CANCELLED).annotate(reached=Exists(reached)).exclude(
+        Q(message__in=once) | Q(message__isnull=True, kind__in=[row.key for row in once]),
+        Q(status=_S.SENT) | Q(reached=True),
+    ).update(status=_S.CANCELLED)
     _withdraw_driver_message(reservation)
     cancel(lead, triggers=["driver_changed"], reservation=reservation)
 

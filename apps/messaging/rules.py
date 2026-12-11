@@ -71,6 +71,11 @@ _THANK_YOUS = frozenset({"thank_you", "thank_you_wedding"})
 # Seeded rows on a combining trigger that today send one message per trip, each with its
 # own trip's link or details.
 _PER_TRIP = frozenset({"wed_final_details", "trip_confirm_affiliate", "driver_released"})
+# Seeded pickup rows that ask the customer for something once per order: a moved trip does
+# not ask again once one has reached them (`events.reschedule_trip`).
+_ASKS_ONCE = frozenset({"wed_final_details"})
+# Why the wedding details request stood down: the couple already answered it.
+DETAILS_IN = "wedding details already received"
 # The placeholder a combining send fills with every trip the person has that day
 # (`sender.context`), and the one that lists each trip with its driver (APC-131): the
 # only list a row that waits for dispatch may combine on, since it carries every trip's
@@ -118,7 +123,11 @@ _DESCRIPTIONS: dict[str, list[str]] = {
         *_CONFIRM_RULES,
         "Skips when the first notice went at or after its time (a late booking)",
     ],
-    "wed_final_details": ["Links to the wedding details form", "One message per order"],
+    "wed_final_details": [
+        "Links to the wedding details form",
+        "One message per order",
+        "Skips once the wedding name and day-of contact are in",
+    ],
     "trip_confirm_affiliate": [
         "Skips once the affiliate no longer holds the trip; not sent for GNet or in-house coverage",
         "Links to the affiliate's acknowledgment page",
@@ -161,6 +170,19 @@ def has_built_ins(row: MessageTemplate) -> bool:
 
 # The Podium links: each person is texted when they have a mobile, else emailed.
 TEXT_FIRST = frozenset({"send_pay_link", "send_terms_link"})
+
+
+def asks_once(row: MessageTemplate) -> bool:
+    """A built-in ask that goes once per order, so a moved trip never sends it again."""
+    return row.key in _ASKS_ONCE and has_built_ins(row)
+
+
+def _wedding_details_in(lead) -> bool:
+    """The couple's answers to the details form are on the order: the wedding name and the
+    day-of contact (the form's own "submitted" test)."""
+    from apps.leads.contact_roles import day_of_contact
+
+    return bool(lead.wedding_name and day_of_contact(lead)[0])
 
 
 def text_first(row: MessageTemplate) -> bool:
@@ -553,6 +575,9 @@ def _built_in_skip(tp: TouchPoint, row: MessageTemplate) -> str:
             return "wedding thank-you sends instead"
     elif key == "trip_confirm_affiliate":
         return _affiliate_coverage_skip(tp.reservation)
+    elif key == "wed_final_details":
+        if _wedding_details_in(lead):
+            return DETAILS_IN
     elif key == "review_request":
         if not any(r.phone for r in recipients_for(tp, row, resolve(row, lead))):
             return "no phone for review invite"

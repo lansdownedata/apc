@@ -889,6 +889,37 @@ def test_pickup_moved_gets_a_fresh_confirmation(clock):
     assert fresh.message == _row("trip_confirm_customer")
 
 
+def test_a_moved_wedding_trip_does_not_ask_for_the_details_again(clock):
+    """The details request is asked once per order: its answers don't depend on the day,
+    so a move doesn't resend one that already went."""
+    lead = _lead()
+    trip = _trip(lead, wedding=True)
+    events.schedule_dates(lead)
+    sent = _tps(lead, kind=K.WED_FINAL_DETAILS).get()
+    TouchPoint.objects.filter(pk=sent.pk).update(status=S.SENT)
+
+    trip.pickup_date += timedelta(days=1)
+    trip.save()
+    events.reschedule_trip(trip)
+
+    sent.refresh_from_db()
+    assert sent.status == S.SENT
+    assert _tps(lead, kind=K.WED_FINAL_DETAILS).count() == 1
+
+
+def test_a_moved_wedding_trip_re_dates_a_details_request_not_yet_sent(clock):
+    lead = _lead()
+    trip = _trip(lead, wedding=True)
+    events.schedule_dates(lead)
+
+    trip.pickup_date += timedelta(days=1)
+    trip.save()
+    events.reschedule_trip(trip)
+
+    queued = _tps(lead, kind=K.WED_FINAL_DETAILS, status=S.SCHEDULED).get()
+    assert queued.scheduled_for == trip.pickup_at - timedelta(days=7)
+
+
 def test_a_moved_pickup_leaves_the_driver_message_to_sync_waiting(clock):
     lead = _lead()
     trip = _trip(lead, hours=72)
