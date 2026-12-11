@@ -505,7 +505,21 @@ def offer(request: HttpRequest, pk: int) -> JsonResponse:
     except services.AssignmentError as exc:
         return _fail(exc)
     services.record_insurance_override(assignment, request.user)
+    _toast(request, f"Offer sent to {assignment.provider_name}.")
     return JsonResponse({"ok": True, "assignment": assignment.pk})
+
+
+def _toast(request: HttpRequest, text: str) -> None:
+    """A confirmation for the page the drawer reloads, shown as a toast wherever that page
+    is scrolled (components/flash_messages.html). Only for actions whose caller reloads:
+    anything else would leave it queued for some later page."""
+    messages.success(request, text, extra_tags="toast")
+
+
+_RESOLVED_TOAST = {
+    "confirm": "{who} confirmed.",
+    "decline": "{who} declined. The trip needs coverage.",
+}
 
 
 @login_required
@@ -755,6 +769,9 @@ def resolve(request: HttpRequest, pk: int) -> JsonResponse:
             handler(assignment, note=(request.POST.get("note") or "").strip())
     except services.AssignmentError as exc:
         return _fail(exc)
+    # Withdraw keeps the drawer open on the trip (no reload) and says so there itself.
+    if action in _RESOLVED_TOAST:
+        _toast(request, _RESOLVED_TOAST[action].format(who=assignment.provider_name))
     return JsonResponse({"ok": True})
 
 

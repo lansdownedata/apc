@@ -242,3 +242,38 @@ def test_mutations_reject_get(logged_in_client):
 def test_mutations_require_login(client):
     resp = client.post(reverse("dispatch_offer", args=[_trip().pk]), {})
     assert resp.status_code == 302
+
+
+# --- the drawer reloads the page after these; the reloaded page says what happened -------
+
+
+def _queued(client) -> list[tuple[str, str]]:
+    resp = client.get(reverse("dispatch_board"))
+    return [(m.level_tag, str(m)) for m in resp.context["messages"] if "toast" in m.tags]
+
+
+def test_sending_an_offer_says_who_it_went_to(logged_in_client):
+    trip, vendor = _trip(), VendorFactory(name="Capital Coaches")
+    logged_in_client.post(
+        reverse("dispatch_offer", args=[trip.pk]), {"vendor": vendor.pk, "payout": "215.00"}
+    )
+    assert _queued(logged_in_client) == [("success", "Offer sent to Capital Coaches.")]
+
+
+@pytest.mark.parametrize(
+    "action,expected",
+    [
+        ("confirm", [("success", "Capital Coaches confirmed.")]),
+        ("decline", [("success", "Capital Coaches declined. The trip needs coverage.")]),
+        ("withdraw", []),  # the drawer stays open on the trip and toasts it itself
+    ],
+)
+def test_resolving_an_offer_says_what_was_recorded(logged_in_client, action, expected):
+    a = services.send_offer(_trip(), VendorFactory(name="Capital Coaches"), payout=Decimal("1"))
+    logged_in_client.post(reverse("dispatch_resolve", args=[a.pk]), {"action": action})
+    assert _queued(logged_in_client) == expected
+
+
+def test_a_refused_offer_queues_no_message(logged_in_client):
+    logged_in_client.post(reverse("dispatch_offer", args=[_trip().pk]), {"payout": "215.00"})
+    assert _queued(logged_in_client) == []
