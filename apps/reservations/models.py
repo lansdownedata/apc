@@ -293,6 +293,15 @@ class Reservation(TimeStampedModel):
     )
     recognized_at = models.DateTimeField(null=True, blank=True)
     recognized_amount = MoneyField()
+    # APC-146: the LimoAnywhere backfill run that created this trip. Its money was booked in
+    # LimoAnywhere, so revenue recognition leaves it out; a trip added later is not marked.
+    imported_run = models.ForeignKey(
+        "imports.ImportRun",
+        related_name="imported_trips",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
 
     class Meta:
         ordering = ["sort_order", "id"]
