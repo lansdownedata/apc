@@ -145,15 +145,18 @@ def test_a_spoofed_forwarded_header_cannot_buy_a_fresh_budget(client, settings):
 # --- a submission that matches an existing customer: email is the key -------------
 
 
-def test_a_returning_email_takes_the_name_they_gave_this_time(client):
-    """Email is the key; the most recent name on it wins."""
+def test_a_returning_email_joins_the_contact_without_renaming_it(client):
+    """Email is the key, but an anonymous form proves nothing about who typed it: the
+    lead joins the contact, the name on file stays, and the typed one rides on the lead."""
     from apps.contacts.factories import ContactFactory
 
     jane = ContactFactory(name="Jane Doe", email="jane@example.com")
     client.post("/bookings/", {**VALID, "name": "Jane Rider"})
     jane.refresh_from_db()
-    assert Lead.objects.get().contact == jane
-    assert jane.name == "Jane Rider"
+    lead = Lead.objects.get()
+    assert lead.contact == jane
+    assert jane.name == "Jane Doe"
+    assert "Website form gave: Jane Rider" in lead.notes
 
 
 def test_a_booking_without_an_email_is_refused(client):

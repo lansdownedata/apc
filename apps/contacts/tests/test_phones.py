@@ -147,6 +147,26 @@ def test_the_most_recent_name_wins():
     assert jane.name == "Jane Rider"
 
 
+def test_an_untrusted_match_never_renames_or_adds_a_number():
+    """An anonymous public form proves nothing about who typed the email, so the match
+    may carry the new lead, but the contact keeps its own name and numbers."""
+    jane = ContactFactory(name="Jane Doe", email="jane@example.com", phone="+16175550207")
+    got = Contact.objects.match_or_create(
+        name="Mallory", email="jane@example.com", phone="(202) 555-0134", trusted=False
+    )
+    assert got == jane
+    jane.refresh_from_db()
+    assert jane.name == "Jane Doe"
+    assert set(jane.phones.values_list("number", flat=True)) == {"+16175550207"}
+
+
+def test_an_untrusted_submission_still_creates_a_new_contact_as_typed():
+    got = Contact.objects.match_or_create(
+        name="Sam", email="sam@example.com", phone="(202) 555-0134", trusted=False
+    )
+    assert (got.name, got.phone) == ("Sam", "+12025550134")
+
+
 def test_a_phone_only_match_never_renames():
     """Without an email nobody has confirmed it is the same person (shared numbers)."""
     jane = ContactFactory(name="Jane Doe", email="jane@example.com", phone="+16175550207")

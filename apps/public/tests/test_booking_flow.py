@@ -117,6 +117,33 @@ def test_full_booking_post_creates_lead_with_stops(db):
     ]
 
 
+def test_a_booking_with_a_known_email_never_rewrites_that_contact(db):
+    """Anyone can type someone else's email into the public form. The lead joins that
+    contact, but the stored name and numbers stay; what was typed rides on the lead."""
+    from apps.contacts.factories import ContactFactory
+    from apps.leads.models import Lead
+
+    jane = ContactFactory(name="Jane Doe", email="jane@example.com", phone="+16175550207")
+    resp = Client().post(
+        "/bookings/",
+        {
+            "name": "Mallory",
+            "email": "jane@example.com",
+            "phone": "+12025550134",
+            "passengers": 1,
+            "pickup": "123 Main St, Ashburn VA",
+            "dropoff": "Dulles Intl",
+        },
+    )
+    assert resp.status_code == 302
+    jane.refresh_from_db()
+    assert jane.name == "Jane Doe"
+    assert set(jane.phones.values_list("number", flat=True)) == {"+16175550207"}
+    lead = Lead.objects.get()
+    assert lead.contact == jane
+    assert "Mallory" in lead.notes and "+12025550134" in lead.notes
+
+
 def test_widget_renders_two_segment_trip_type_toggle(db):
     html = Client().get("/bookings/").content.decode()
     assert 'name="trip_type" value="transfer"' in html
