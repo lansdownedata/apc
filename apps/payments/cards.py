@@ -4,7 +4,8 @@ One Stripe customer per contact (`Contact.stripe_customer_id`). Cards are added 
 SetupIntent the browser confirms with our own card form (`apcPay.cardFields`), then read
 back here from Stripe — the browser is never trusted to say what card it saved.
 
-Only brand, last four and expiry are kept. Never store, render or log a PaymentMethod.
+Only brand, last four, expiry and Stripe's card fingerprint are kept. Never store, render
+or log a PaymentMethod.
 
 Remove is the dangerous one: the balance cron charges `PaymentPlan.stripe_payment_method_id`
 30 days before pickup, and charging a detached card fails. So the card is cleared from every
@@ -83,40 +84,93 @@ def start_add_card(contact) -> str:
     return intent.client_secret
 
 
+def _fingerprint(details) -> str:
+    """Stripe's fingerprint for the card, or "" when it sent none."""
+    value = getattr(details, "fingerprint", None)
+    return value if isinstance(value, str) else ""
+
+
 def _record(contact, payment_method, *, used: bool) -> SavedCard:
     """Upsert the vault row for a card attached to the contact's customer. The first card a
-    contact has becomes their default."""
+    contact has becomes their default.
+
+    One row per card, not per PaymentMethod. Entering the same card again — a second deposit
+    paid with it, or Add card with a card already saved — makes Stripe a new PaymentMethod
+    with the same `card.fingerprint`, and that updates the contact's existing row (expiry,
+    and last used when it paid) rather than listing the card twice.
+
+    The row keeps the NEWEST PaymentMethod for charging. It is the entry the bank has just
+    confirmed, it carries the card's current expiry (a reissued card keeps its number and
+    fingerprint but not its expiry), and it is the one the paying order's plan now holds —
+    so Remove clears and detaches what that order would charge. Every live order still on
+    an earlier entry of the card is moved onto the newest in the same transaction: same
+    card, same customer, so nothing about what it charges changes, and Remove can never miss
+    an order that holds a PaymentMethod the vault no longer lists. The earlier entry stays
+    attached in Stripe, held by nothing. Rows saved before fingerprints were kept stay
+    blank, and learn theirs the next time Stripe shows us their own PaymentMethod.
+    """
     details = getattr(payment_method, "card", None)
     if details is None:
         raise CardError("That payment method isn't a card.")
     from apps.contacts.models import Contact
 
+    fingerprint = _fingerprint(details)
     with transaction.atomic():
         # Lock the contact itself: locking their cards locks nothing when they have none,
         # and then two first cards could both become the default.
         Contact.objects.select_for_update().filter(pk=contact.pk).first()
-        card, created = SavedCard.objects.get_or_create(
-            stripe_payment_method_id=payment_method.id,
-            defaults={
-                "contact": contact,
-                "brand": details.brand or "",
-                "last4": details.last4,
-                "exp_month": details.exp_month,
-                "exp_year": details.exp_year,
-            },
-        )
-        if card.contact_id != contact.pk:
+        card = SavedCard.objects.filter(stripe_payment_method_id=payment_method.id).first()
+        if card is not None and card.contact_id != contact.pk:
             raise CardError("That card is saved for a different customer.")
         fields = []
-        if created and not SavedCard.objects.filter(contact=contact, is_default=True).exists():
-            card.is_default = True
-            fields.append("is_default")
+        if card is None and fingerprint:
+            card = (
+                SavedCard.objects.filter(contact=contact, fingerprint=fingerprint)
+                .order_by(*_BY_RECENT_USE)
+                .first()
+            )
+            if card is not None:
+                _adopt_entry(card, payment_method.id, details)
+                fields += ["stripe_payment_method_id", "brand", "last4", "exp_month", "exp_year"]
+        if card is None:
+            card = SavedCard.objects.create(
+                contact=contact,
+                stripe_payment_method_id=payment_method.id,
+                brand=details.brand or "",
+                last4=details.last4,
+                exp_month=details.exp_month,
+                exp_year=details.exp_year,
+                fingerprint=fingerprint,
+            )
+            if not SavedCard.objects.filter(contact=contact, is_default=True).exists():
+                card.is_default = True
+                fields.append("is_default")
+        elif fingerprint and not card.fingerprint:
+            card.fingerprint = fingerprint
+            fields.append("fingerprint")
         if used:
             card.last_used_at = timezone.now()
             fields.append("last_used_at")
         if fields:
             card.save(update_fields=[*fields, "updated_at"])
     return card
+
+
+def _adopt_entry(card: SavedCard, pm_id: str, details) -> None:
+    """Point `card` at `pm_id`, a newer entry of the same card, and move every live order
+    on its old entry with it. One save per plan, never a queryset update: plans are in the
+    audit log, and a bulk write would leave the move out of it. Saved by the caller."""
+    old_pm = card.stripe_payment_method_id
+    for plan in PaymentPlan.objects.filter(stripe_payment_method_id=old_pm).exclude(
+        lead__status=_lead_status().LOST
+    ):
+        plan.stripe_payment_method_id = pm_id
+        plan.save(update_fields=["stripe_payment_method_id", "updated_at"])
+    card.stripe_payment_method_id = pm_id
+    card.brand = details.brand or card.brand
+    card.last4 = details.last4
+    card.exp_month = details.exp_month
+    card.exp_year = details.exp_year
 
 
 def finish_add_card(contact, setup_intent_id: str) -> SavedCard:

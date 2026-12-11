@@ -5,11 +5,12 @@ last four and expiry only, and a Remove that can never make a balance charge fai
 Stripe is mocked throughout; nothing here calls it for real.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.utils import timezone
 
 from apps.contacts.factories import ContactFactory
 from apps.payments.models import SavedCard
@@ -53,11 +54,13 @@ def test_expiry_flags(today, exp, soon, expired):
         assert (card.expires_soon, card.expired) == (soon, expired)
 
 
-def test_only_brand_last_four_and_expiry_are_stored():
+def test_only_brand_last_four_expiry_and_fingerprint_are_stored():
+    """The fingerprint is Stripe's opaque per-account hash of the card number: it can't be
+    turned back into a number, and it is how the same card entered twice is recognised."""
     fields = {f.name for f in SavedCard._meta.get_fields() if getattr(f, "concrete", False)}
 
-    assert not {"number", "pan", "cvc", "cvv", "fingerprint"} & fields
-    assert {"brand", "last4", "exp_month", "exp_year"} <= fields
+    assert not {"number", "pan", "cvc", "cvv"} & fields
+    assert {"brand", "last4", "exp_month", "exp_year", "fingerprint"} <= fields
 
 
 # --- Task 2: the services ---------------------------------------------------------------
@@ -71,11 +74,21 @@ from apps.payments.models import Charge, PaymentPlan  # noqa: E402
 STRIPE = services.stripe
 
 
-def _pm(pm_id="pm_new", customer="cus_contact", brand="visa", last4="4242", month=8, year=2028):
+def _pm(
+    pm_id="pm_new",
+    customer="cus_contact",
+    brand="visa",
+    last4="4242",
+    month=8,
+    year=2028,
+    fingerprint="",
+):
     return MagicMock(
         id=pm_id,
         customer=customer,
-        card=MagicMock(brand=brand, last4=last4, exp_month=month, exp_year=year),
+        card=MagicMock(
+            brand=brand, last4=last4, exp_month=month, exp_year=year, fingerprint=fingerprint
+        ),
     )
 
 
@@ -330,10 +343,6 @@ def test_removal_keeps_what_past_charges_were_paid_with():
 
 
 def test_removing_the_default_promotes_the_most_recently_used():
-    from datetime import timedelta
-
-    from django.utils import timezone
-
     contact = _contact_with_customer()
     default = _card(contact, is_default=True)
     old = _card(contact, last_used_at=timezone.now() - timedelta(days=30))
@@ -380,6 +389,106 @@ def test_paying_with_a_card_on_the_contacts_customer_saves_it_to_the_vault():
 
     card = SavedCard.objects.get(stripe_payment_method_id="pm_paid")
     assert (card.contact, card.last4, card.last_used_at is not None) == (contact, "9999", True)
+
+
+# --- one row per card: the same card entered twice is recognised by its fingerprint -----
+
+
+def test_paying_twice_with_the_same_card_keeps_one_vault_row():
+    """Two deposits paid with the same card made "visa 4242" twice: Stripe gives each
+    entry its own PaymentMethod, so the id alone can't tell them apart."""
+    contact = _contact_with_customer()
+    first, second = _booked_plan(contact), _booked_plan(contact)
+
+    services._store_card(first, _pm(pm_id="pm_a", fingerprint="fp_1", month=8, year=2028))
+    services._store_card(second, _pm(pm_id="pm_b", fingerprint="fp_1", month=9, year=2030))
+
+    card = SavedCard.objects.get(contact=contact)
+    assert card.stripe_payment_method_id == "pm_b"  # the newest entry is the one kept
+    assert (card.exp_month, card.exp_year, card.fingerprint) == (9, 2030, "fp_1")
+    assert card.is_default
+
+
+def test_the_same_card_again_moves_last_used_forward():
+    contact = _contact_with_customer()
+    services._store_card(_booked_plan(contact), _pm(pm_id="pm_a", fingerprint="fp_1"))
+    card = SavedCard.objects.get(contact=contact)
+    SavedCard.objects.filter(pk=card.pk).update(last_used_at=timezone.now() - timedelta(days=30))
+
+    services._store_card(_booked_plan(contact), _pm(pm_id="pm_b", fingerprint="fp_1"))
+
+    card.refresh_from_db()
+    assert card.last_used_at > timezone.now() - timedelta(minutes=1)
+
+
+def test_orders_holding_the_earlier_entry_move_to_the_kept_one():
+    """Remove clears and detaches the row's PaymentMethod. An order still on the earlier
+    entry of the same card would be missed, and charged after the card was "removed"."""
+    contact = _contact_with_customer()
+    services._store_card(_booked_plan(contact), _pm(pm_id="pm_a", fingerprint="fp_1"))
+    older = _booked_plan(contact, pm="pm_a")
+    lost = _booked_plan(contact, pm="pm_a")
+    lost.lead.status = Lead.Status.LOST
+    lost.lead.save(update_fields=["status"])
+
+    services._store_card(_booked_plan(contact), _pm(pm_id="pm_b", fingerprint="fp_1"))
+
+    older.refresh_from_db()
+    lost.refresh_from_db()
+    assert (older.stripe_payment_method_id, older.card_last4) == ("pm_b", "4242")
+    assert older.card_changed_at is None  # same card: not a card change
+    assert lost.stripe_payment_method_id == "pm_a"  # a lost order is left as it was
+
+
+def test_adding_a_card_already_in_the_vault_updates_it_instead():
+    contact = _contact_with_customer()
+    services._store_card(_booked_plan(contact), _pm(pm_id="pm_a", fingerprint="fp_1"))
+    used_at = SavedCard.objects.get(contact=contact).last_used_at
+
+    pm = _pm(pm_id="pm_b", fingerprint="fp_1", month=1, year=2031)
+    with patch.object(STRIPE.SetupIntent, "retrieve", return_value=_setup_intent(pm)):
+        card = cards.finish_add_card(contact, "seti_1")
+
+    assert SavedCard.objects.filter(contact=contact).count() == 1
+    assert (card.stripe_payment_method_id, card.exp_label) == ("pm_b", "01/31")
+    assert card.last_used_at == used_at  # adding is not using
+
+
+def test_different_cards_and_cards_without_a_fingerprint_stay_separate():
+    contact = _contact_with_customer()
+    services._store_card(_booked_plan(contact), _pm(pm_id="pm_a", fingerprint="fp_1"))
+    services._store_card(_booked_plan(contact), _pm(pm_id="pm_b", fingerprint="fp_2"))
+    services._store_card(_booked_plan(contact), _pm(pm_id="pm_c"))
+    services._store_card(_booked_plan(contact), _pm(pm_id="pm_d"))
+
+    assert SavedCard.objects.filter(contact=contact).count() == 4
+
+
+def test_the_same_card_on_two_customers_is_two_rows():
+    one, two = _contact_with_customer("cus_one"), _contact_with_customer("cus_two")
+    services._store_card(
+        _booked_plan(one, customer="cus_one"),
+        _pm(pm_id="pm_a", customer="cus_one", fingerprint="fp_1"),
+    )
+    services._store_card(
+        _booked_plan(two, customer="cus_two"),
+        _pm(pm_id="pm_b", customer="cus_two", fingerprint="fp_1"),
+    )
+
+    assert SavedCard.objects.filter(fingerprint="fp_1").count() == 2
+
+
+def test_recording_a_known_entry_again_fills_in_its_fingerprint():
+    """Rows saved before fingerprints were kept stay blank until Stripe shows us the card
+    again; then the row learns it, and the next new entry of that card merges into it."""
+    contact = _contact_with_customer()
+    _card(contact, stripe_payment_method_id="pm_a")
+
+    services._store_card(_booked_plan(contact), _pm(pm_id="pm_a", fingerprint="fp_1"))
+    services._store_card(_booked_plan(contact), _pm(pm_id="pm_b", fingerprint="fp_1"))
+
+    card = SavedCard.objects.get(contact=contact)
+    assert (card.stripe_payment_method_id, card.fingerprint) == ("pm_b", "fp_1")
 
 
 def test_paying_on_a_legacy_customer_does_not_touch_the_vault():
