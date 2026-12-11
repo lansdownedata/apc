@@ -2208,3 +2208,11 @@ def test_enter_with_results_and_none_highlighted_picks_the_first():
         stops=[{"address": "Dulles"}, {"address": ""}, {"address": "Home"}],
     )
     assert out["address"].startswith("800 16th St NW")
+
+
+def test_the_minimum_note_says_hour_for_one_and_hours_otherwise():
+    """It read "Minimum applies — billing 1 hrs" (and "1 hrs as directed")."""
+    editor = EDITOR.read_text()
+    assert "</span> hrs" not in editor
+    phrase = "x-text=\"billedHours(draft) + (billedHours(draft) == 1 ? ' hour' : ' hours')\""
+    assert editor.count(phrase) == 2
