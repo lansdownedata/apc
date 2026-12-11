@@ -42,8 +42,12 @@ def _code_for(phone: str) -> str:
 
 
 @pytest.fixture(autouse=True)
-def texts():
-    """Every number Twilio would have texted. Nothing leaves the machine."""
+def texts(settings):
+    """Every number Twilio would have texted. Nothing leaves the machine. Texting is set up,
+    as in production."""
+    settings.TWILIO_API_KEY_SID = "SKtest"
+    settings.TWILIO_API_KEY_SECRET = "secret"
+    settings.TWILIO_VERIFY_SERVICE_SID = "VAtest"
     phones: list[str] = []
 
     def start(phone: str, *, timeout: int = 8) -> str:
@@ -55,6 +59,14 @@ def texts():
 
     with patch(START, side_effect=start), patch(CHECK, side_effect=check):
         yield phones
+
+
+@pytest.fixture
+def no_twilio(settings):
+    """Blank keys, the local mode: no text can go, so every code is emailed."""
+    settings.TWILIO_VERIFY_SERVICE_SID = ""
+    with patch(START, side_effect=TwilioVerifyError("not_configured")):
+        yield
 
 
 @pytest.fixture
@@ -153,7 +165,9 @@ def test_code_page_says_where_the_text_went(client, planner, sent_code):
     assert "We texted a 6-digit code to the number ending in 0142." in page
     assert 'autocomplete="one-time-code"' in page and 'inputmode="numeric"' in page
     assert "Remember this device for 30 days" in page
-    assert "Email me a code instead" in page
+    assert "Resend code" in page
+    assert "Email me a code instead" not in page
+    assert 'value="email"' not in page
     assert "+15715550142" not in page
     assert "no-cache" in r["Cache-Control"] or "max-age=0" in r["Cache-Control"]
 
@@ -196,7 +210,7 @@ def test_twilio_outage_at_the_code_step_says_so_and_keeps_the_try(client, planne
     with patch(CHECK, side_effect=TwilioVerifyError("transport")):
         r = client.post(reverse("planners:login_code"), {"code": code})
     assert r.status_code == 200
-    assert "We couldn't check that code just now. Try again, or get a code by email." in _page(r)
+    assert "We couldn't check that code just now. Try again in a moment." in _page(r)
     assert not _planner_in(client)
     r = client.post(reverse("planners:login_code"), {"code": code})
     assert r.status_code == 302 and _planner_in(client)
@@ -387,8 +401,55 @@ def test_resend_texts_again_and_reports_the_limit(client, planner, sent_code, te
     assert r.status_code == 302 and _planner_in(client)
 
 
-def test_email_me_a_code_instead(client, planner, texts, mailoutbox):
+def test_asking_for_an_emailed_code_is_refused_for_a_phone_planner(
+    client, planner, texts, mailoutbox, sent_code
+):
     _password(client)
+    mails = len(mailoutbox)
+    later = timezone.now() + timedelta(seconds=61)
+    with patch(NOW, return_value=later):
+        r = client.post(reverse("planners:login_code_resend"), {"channel": "email"})
+        assert r.status_code == 302 and r.url == reverse("planners:login_code")
+        page = _page(client.get(reverse("planners:login_code")))
+        assert "Codes for this account are sent by text only." in page
+        assert "emailed" not in page
+        assert len(mailoutbox) == mails and len(texts) == 1
+        assert not _planner_in(client)
+        r = client.post(reverse("planners:login_code"), {"code": sent_code()})
+    assert r.status_code == 302 and _planner_in(client)
+
+
+def test_a_failed_text_is_not_emailed_and_the_page_says_so(client, planner, mailoutbox):
+    mails = len(mailoutbox)
+    with patch(START, side_effect=TwilioVerifyError("rate_limited", status=429)):
+        r = _password(client)
+    assert r.url == reverse("planners:login_code")
+    page = _page(client.get(reverse("planners:login_code")))
+    assert "We couldn't text your code. Try again shortly, or call us." in page
+    assert "We texted" not in page and "emailed" not in page
+    assert "Email me a code instead" not in page
+    assert len(mailoutbox) == mails
+    assert not _planner_in(client)
+
+
+def test_reset_link_then_email_request_never_emails_a_code(client, planner, texts, mailoutbox):
+    """Owning the mailbox gets a new password but not the code."""
+    mails = len(mailoutbox)
+    r = _choose_password(client, planner, "set_password", planner_reset_token, NEW_PW)
+    assert r.url == reverse("planners:login_code")
+    later = timezone.now() + timedelta(seconds=61)
+    with patch(NOW, return_value=later):
+        client.post(reverse("planners:login_code_resend"), {"channel": "email"})
+    assert len(mailoutbox) == mails
+    assert len(texts) == 1
+    assert not _planner_in(client)
+
+
+def test_email_me_a_code_instead_without_twilio(client, planner, mailoutbox, no_twilio):
+    _password(client)
+    page = _page(client.get(reverse("planners:login_code")))
+    assert "The text didn't go through, so we emailed the code to d•••@example.com." in page
+    assert "Email me a code instead" in page
     later = timezone.now() + timedelta(seconds=61)
     with patch(NOW, return_value=later):
         client.post(reverse("planners:login_code_resend"), {"channel": "email"})

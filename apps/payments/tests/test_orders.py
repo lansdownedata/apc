@@ -64,7 +64,7 @@ def test_orders_finance_summary_totals(client):
         kind=JournalEntry.Kind.DEPOSIT_CAPTURED,
         idempotency_key="cap-s",
     )
-    client.force_login(UserFactory())
+    client.force_login(UserFactory(can_manage_payments=True))
     summary = client.get(reverse("orders_list")).context["summary"]
     assert summary["deferred"] == Decimal("1000.00")
 
@@ -87,7 +87,7 @@ def test_refunds_strip_counts_every_refund_paid_back(client):
     )
     ledger.post_refund(lead=lead, amount=Decimal("25.00"), idempotency_key="ref-r")
 
-    client.force_login(UserFactory())
+    client.force_login(UserFactory(can_manage_payments=True))
     resp = client.get(reverse("orders_list"))
     assert resp.context["summary"]["refunded"] == Decimal("25.00")
     assert "$25.00" in resp.content.decode()

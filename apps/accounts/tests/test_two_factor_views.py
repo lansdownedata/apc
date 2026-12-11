@@ -32,8 +32,12 @@ def _code_for(phone: str) -> str:
 
 
 @pytest.fixture(autouse=True)
-def texts():
-    """Every number Twilio would have texted. Nothing leaves the machine."""
+def texts(settings):
+    """Every number Twilio would have texted. Nothing leaves the machine. Texting is set up,
+    as in production."""
+    settings.TWILIO_API_KEY_SID = "SKtest"
+    settings.TWILIO_API_KEY_SECRET = "secret"
+    settings.TWILIO_VERIFY_SERVICE_SID = "VAtest"
     phones: list[str] = []
 
     def start(phone: str, *, timeout: int = 8) -> str:
@@ -45,6 +49,14 @@ def texts():
 
     with patch(START, side_effect=start), patch(CHECK, side_effect=check):
         yield phones
+
+
+@pytest.fixture
+def no_twilio(settings):
+    """Blank keys, the local mode: no text can go, so every code is emailed."""
+    settings.TWILIO_VERIFY_SERVICE_SID = ""
+    with patch(START, side_effect=TwilioVerifyError("not_configured")):
+        yield
 
 
 @pytest.fixture
@@ -111,6 +123,9 @@ def test_code_page_says_where_the_text_went(client, staff, sent_code):
     assert "We texted a 6-digit code to the number ending in 0142." in page
     assert 'autocomplete="one-time-code"' in page and 'inputmode="numeric"' in page
     assert "Remember this device for 30 days" in page
+    assert "Resend code" in page
+    assert "Email me a code instead" not in page
+    assert 'value="email"' not in page
     assert "+15715550142" not in page
 
 
@@ -150,7 +165,7 @@ def test_twilio_outage_at_the_code_step_says_so_and_keeps_the_try(client, staff,
     with patch(CHECK, side_effect=TwilioVerifyError("transport")):
         r = client.post(reverse("login_code"), {"code": code})
     assert r.status_code == 200
-    assert "We couldn't check that code just now. Try again, or get a code by email." in _page(r)
+    assert "We couldn't check that code just now. Try again in a moment." in _page(r)
     assert not _signed_in(client)
     r = client.post(reverse("login_code"), {"code": code})
     assert r.status_code == 302 and _signed_in(client)
@@ -296,15 +311,36 @@ def test_resend_texts_again_and_reports_the_limit(client, staff, texts):
     assert r.status_code == 302 and _signed_in(client)
 
 
-def test_email_me_a_code_instead(client, staff, texts, mailoutbox):
+def test_asking_for_an_emailed_code_is_refused_for_a_phone_user(client, staff, texts, mailoutbox):
     _password(client, staff)
+    first = _last_text_code(texts)
+    later = timezone.now() + timedelta(seconds=61)
+    with patch(NOW, return_value=later):
+        r = client.post(reverse("login_code_resend"), {"channel": "email"})
+        assert r.status_code == 302 and r.url == reverse("login_code")
+        page = _page(client.get(reverse("login_code")))
+        assert "Codes for this account are sent by text only." in page
+        assert "emailed" not in page
+        assert mailoutbox == [] and len(texts) == 1
+        assert SignInCode.objects.count() == 1
+        assert not _signed_in(client)
+        # The texted code is untouched and still the only way in.
+        r = client.post(reverse("login_code"), {"code": first})
+    assert r.status_code == 302 and _signed_in(client)
+
+
+def test_email_me_a_code_instead_without_twilio(client, staff, mailoutbox, no_twilio):
+    _password(client, staff)
+    page = _page(client.get(reverse("login_code")))
+    assert "The text didn't go through, so we emailed the code to t•••@allprocharter.com." in page
+    assert "Email me a code instead" in page
     later = timezone.now() + timedelta(seconds=61)
     with patch(NOW, return_value=later):
         client.post(reverse("login_code_resend"), {"channel": "email"})
         page = _page(client.get(reverse("login_code")))
         assert "We emailed a 6-digit code to t•••@allprocharter.com." in page
-        assert len(texts) == 1 and len(mailoutbox) == 1
-        code = "".join(MAIL_CODE.search(mailoutbox[0].body).groups())
+        assert len(mailoutbox) == 2
+        code = "".join(MAIL_CODE.search(mailoutbox[-1].body).groups())
         r = client.post(reverse("login_code"), {"code": code})
     assert r.status_code == 302 and _signed_in(client)
 
@@ -321,24 +357,88 @@ def test_staff_without_phone_gets_email_code(client, mailoutbox, texts):
     assert "Email me a code instead" not in page
 
 
-def test_text_failure_falls_back_to_email_and_says_so(client, staff, mailoutbox):
-    with patch(START, side_effect=TwilioVerifyError("server", status=500)):
-        _password(client, staff)
+@pytest.mark.parametrize(
+    "error",
+    [TwilioVerifyError("server", status=500), TwilioVerifyError("rate_limited", status=429)],
+)
+def test_a_failed_text_is_not_emailed_and_the_page_says_so(client, staff, mailoutbox, error):
+    with patch(START, side_effect=error):
+        r = _password(client, staff)
+    assert r.url == reverse("login_code")
+    page = _page(client.get(reverse("login_code")))
+    assert "We couldn't text your code. Try again shortly, or ask an Admin." in page
+    assert "We texted" not in page and "emailed" not in page
+    assert "Email me a code instead" not in page
+    assert mailoutbox == []
+    assert not _signed_in(client)
+
+
+def test_a_resend_that_cannot_be_texted_is_not_emailed(client, staff, texts, mailoutbox):
+    _password(client, staff)
+    later = timezone.now() + timedelta(seconds=61)
+    with patch(NOW, return_value=later), patch(START, side_effect=TimeoutError()):
+        client.post(reverse("login_code_resend"), {"channel": "sms"})
+        page = _page(client.get(reverse("login_code")))
+    assert "We couldn't text your code. Try again shortly, or ask an Admin." in page
+    assert mailoutbox == []
+
+
+def test_password_reset_by_email_still_needs_the_texted_code(client, staff, texts, mailoutbox):
+    """Owning the mailbox is not enough: a reset password opens only the code step, and the
+    code goes to the phone."""
+    client.post(reverse("password_reset"), {"email": staff.email})
+    assert len(mailoutbox) == 1
+    link = re.search(r"https?://[^/]+(/\S+)", mailoutbox[0].body).group(1)
+    hop = client.get(link)
+    assert hop.status_code == 302
+    new = "a-brand-new-password-2"
+    r = client.post(hop.url, {"new_password1": new, "new_password2": new})
+    assert r.status_code == 302
+    assert not _signed_in(client)
+
+    r = client.post(reverse("login"), {"username": staff.username, "password": new})
+    assert r.status_code == 302 and r.url == reverse("login_code")
+    assert not _signed_in(client)
+    assert texts == [staff.phone]
+    assert len(mailoutbox) == 1  # the reset link only; no code went by email
+    later = timezone.now() + timedelta(seconds=61)
+    with patch(NOW, return_value=later):
+        client.post(reverse("login_code_resend"), {"channel": "email"})
+    assert len(mailoutbox) == 1
+    assert not _signed_in(client)
+    assert client.get(reverse("dashboard")).status_code == 302
+
+
+def test_text_failure_falls_back_to_email_without_twilio(client, staff, mailoutbox, no_twilio):
+    _password(client, staff)
     page = _page(client.get(reverse("login_code")))
     assert "The text didn't go through, so we emailed the code to t•••@allprocharter.com." in page
     assert len(mailoutbox) == 1
 
 
-def test_nothing_sent_is_reported(client, staff):
-    with (
-        patch(START, side_effect=TimeoutError()),
-        patch("apps.accounts.two_factor.send_html_email", return_value=False),
-    ):
+def test_nothing_sent_is_reported(client, staff, no_twilio):
+    with patch("apps.accounts.two_factor.send_html_email", return_value=False):
         r = _password(client, staff)
     assert r.url == reverse("login_code")
     assert not _signed_in(client)
     page = _page(client.get(reverse("login_code")))
     assert "We couldn't send your code. Try again in a moment." in page
+
+
+def test_an_admin_can_rescue_a_locked_out_user_by_changing_their_phone(client, staff, texts):
+    admin = UserFactory(role="owner_admin", phone="+15715550100")
+    admin_client = client.__class__()
+    admin_client.force_login(admin)
+    r = admin_client.post(
+        reverse("user_detail", args=[staff.pk]), {"phone_form": "1", "phone": "(571) 555-0177"}
+    )
+    assert r.status_code == 302
+    staff.refresh_from_db()
+    assert staff.phone == "+15715550177"
+    _password(client, staff)
+    assert texts == ["+15715550177"]
+    r = client.post(reverse("login_code"), {"code": _last_text_code(texts)})
+    assert r.status_code == 302 and _signed_in(client)
 
 
 def test_a_quick_second_password_hits_the_resend_limit_without_crashing(client, staff, texts):

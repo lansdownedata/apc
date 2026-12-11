@@ -2,8 +2,10 @@
 {% comment %}
   Account (mockup 8): "Your details" and "Password" only. Name and mobile save through
   `customers.services.update_details`; email and company are read-only text (they tie the
-  account to its history and billing), so they are never inputs. The receipts-copy and saved
-  cards cards are a later release and are not drawn. No "Last changed" line: the account
+  account to its history and billing), so they are never inputs. "Saved cards" is read-only:
+  brand and last four of the cards on this person's own contact
+  (`customers.selectors.saved_cards`), with nothing to add, remove or change. The
+  receipts-copy card is a later release and is not drawn. No "Last changed" line: the account
   does not record when its password was set. One primary button on the page (Save changes);
   Change password is the plain one. Each error is tied to its input (`aria-describedby`).
 {% endcomment %}
@@ -79,5 +81,21 @@
     </div>
     <button type="submit" class="mt-5 rounded-lg border border-line bg-surface px-4 py-2.5 text-[13.5px] font-semibold text-ink transition-colors hover:bg-surface2 focus-gold">Change password</button>
   </form>
+
+  <section id="saved-cards" aria-labelledby="saved-cards-title" class="card mt-5 p-5 sm:p-6">
+    <h2 id="saved-cards-title" class="font-display text-[16px] font-semibold text-ink">Saved cards</h2>
+    {% if saved_cards %}
+    <ul class="mt-3 divide-y divide-line/70">
+      {% for card in saved_cards %}
+      <li class="flex items-center gap-2 py-2.5 text-[13.5px] text-ink">
+        <span class="num">{{ card.brand }} ending {{ card.last4 }}</span>
+        {% if card.is_default %}<span class="chip-gold rounded-full px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide">Default</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="mt-3 text-[13px] text-muted">No saved cards. A card is saved when you pay for a booking.</p>
+    {% endif %}
+  </section>
 </div>
 {% endblock %}

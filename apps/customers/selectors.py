@@ -39,10 +39,11 @@ from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.core.templatetags.card_filters import card_name
 from apps.leads.models import Lead
 from apps.leads.services import make_deposit_token
 from apps.payments import trip_money
-from apps.payments.models import Charge, PaymentPlan
+from apps.payments.models import Charge, PaymentPlan, SavedCard
 from apps.payments.services import TRIP_MONEY_KINDS, pay_state
 from apps.planners.selectors import DISPATCHED_STATUSES
 from apps.public.services import WEDDING_SERVICE_NAME
@@ -587,3 +588,17 @@ def pay_action(lead: Lead, owed: tuple[str, Decimal] | None) -> tuple[str, str]:
     return reverse("quote_page", args=[token]), (
         "Review and book" if lead.on_account else "Review and pay"
     )
+
+
+def saved_cards(account: CustomerAccount) -> list[dict]:
+    """The Account page's "Saved cards": the cards on the signed-in person's own contact,
+    never a colleague's or their company's, default first. Brand and last four only: the
+    rows are plain dicts so nothing else about a card (its expiry, its Stripe id) can reach
+    the page."""
+    cards = SavedCard.objects.filter(contact_id=account.contact_id).values(
+        "brand", "last4", "is_default"
+    )
+    return [
+        {"brand": card_name(c["brand"]), "last4": c["last4"], "is_default": c["is_default"]}
+        for c in cards
+    ]

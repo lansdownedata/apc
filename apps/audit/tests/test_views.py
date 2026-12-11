@@ -156,7 +156,9 @@ def test_order_trip_lines_in_their_trips_zone_headings_in_the_earliest(staff):
     assert "Nov 14, 2025" not in body
 
 
-def test_contact_profile_fragment_includes_phone_billing_invoice_entries(staff):
+def test_contact_profile_fragment_includes_phone_billing_invoice_entries(client):
+    client.force_login(UserFactory(can_manage_payments=True))  # invoices need payments access
+    staff = client
     contact = ContactFactory()
     stranger = ContactFactory()
     with _portal():
@@ -172,6 +174,11 @@ def test_contact_profile_fragment_includes_phone_billing_invoice_entries(staff):
     assert "Ops team" in body
     assert invoice.label in body
     assert "+12025550999" not in body
+
+    client.force_login(UserFactory())
+    body = _get(client, "contact", contact.pk).content.decode()
+    assert "+12025550134" in body and "Ridgeline Partners" in body
+    assert invoice.label not in body
 
 
 def test_profile_panel_reads_in_time_zone_with_its_abbreviation(staff, settings):

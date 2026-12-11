@@ -160,6 +160,8 @@ def test_lead_detail_shows_ledger_and_balances(client, agent):
         kind=JournalEntry.Kind.DEPOSIT_CAPTURED,
         idempotency_key="cap-x",
     )
+    agent.can_manage_payments = True  # the totals and the journal need payments access
+    agent.save(update_fields=["can_manage_payments"])
     client.force_login(agent)
     resp = client.get(reverse("lead_detail", args=[lead.pk]))
     assert resp.status_code == 200

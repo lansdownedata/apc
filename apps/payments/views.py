@@ -1,4 +1,3 @@
-import json
 import logging
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -90,7 +89,9 @@ def order_detail(request, lead_id):
         dispatch_selectors.attach_coverage(lead.reservations.all())
     )
     plan = getattr(lead, "payment", None)
-    balances = reports.order_balances_with_remaining(lead)
+    # The totals, journal, charges and cards: empty without payments access.
+    money = reports.money_context(lead, request.user)
+    owed = money["balances"]["remaining"] if money["balances"] else None
     return render(
         request,
         "orders/order_detail.html",
@@ -111,28 +112,27 @@ def order_detail(request, lead_id):
             # The cleaning hold's line on the money card (APC-95).
             **reports.cleaning_hold(lead),
             "payment": plan,
-            "balances": balances,
-            # The money card's Cancel & refund dialog reads this, here as on the workspace
-            # (PAY-16: without it the button parsed "" and never opened).
-            "cancel_options_json": json.dumps(services.cancel_options(lead, request.user)),
+            **money,
             "stripe_pk": settings.STRIPE_PUBLISHABLE_KEY,
-            "ledger_entries": lead.journal_entries.prefetch_related("lines").order_by(
-                "posted_at", "id"
-            ),
-            "charges": list(plan.charges.all()) if plan else [],
             **billing_selectors.paid_by_context(lead),
             # The header's Payment button and the modal behind it (spec 2026-12-04 §5.5).
             **reports.payment_summary(lead),
             # Whether the customer's quote and pay link has expired, beside what sends it.
-            "link_status": lead_services.link_status(lead, remaining=balances["remaining"]),
-            "profile_cards": reports.profile_cards(lead),
+            "link_status": lead_services.link_status(lead, remaining=owed),
             "message_history": message_history.for_lead(lead),
         },
     )
 
 
+# Filters that sort orders by their money; they mean nothing to a user who cannot see it.
+_MONEY_FILTERS = ("failed", "ar", "recognized")
+
+
 @login_required
 def orders_list(request):
+    """Booked orders. Every agent sees the orders, their customers and their totals; the
+    finance strip, the money columns and the money filters need payments access."""
+    can_see_money = request.user.has_payments_access
     leads = (
         Lead.objects.filter(status=Lead.Status.BOOKED)
         .select_related("contact", "payment")
@@ -140,10 +140,28 @@ def orders_list(request):
         .order_by("-created_at")
     )
     status_filter = request.GET.get("filter", "all")
+    if not can_see_money and status_filter in _MONEY_FILTERS:
+        status_filter = "all"
     # The engaged queue is a different shape from the finance table — a time-boxed
     # worklist, not a money ledger — so it renders its own rows rather than being squeezed
     # into nine columns of totals.
     awaiting = reports.awaiting_confirmation_rows()
+    if not can_see_money:
+        return render(
+            request,
+            "orders/order_list.html",
+            {
+                "orders": [{"lead": lead} for lead in leads],
+                "awaiting": awaiting,
+                "awaiting_summary": reports.awaiting_confirmation_summary(rows=awaiting),
+                "filter": status_filter,
+                "nav": "orders",
+                "page_title": "Orders",
+                "summary": None,
+                "channels": Channel.choices,
+                "agent_options": lead_services.agent_options(),
+            },
+        )
     orders = []
     for lead in leads:
         bals = ledger.order_balances(lead)
