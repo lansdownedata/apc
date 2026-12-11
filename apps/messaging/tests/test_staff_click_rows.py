@@ -722,7 +722,14 @@ def _preheader(html: str) -> str:
 def _todays(template: str, context: dict) -> str:
     from django.template.loader import render_to_string
 
-    return _preheader(render_to_string(f"email/{template}.html", context))
+    old = _preheader(render_to_string(f"email/{template}.html", context))
+    # The client's punctuation since (2026-11-30): no em dashes.
+    before, after = {
+        "quote_sent": (" \u2014 ", ": "),
+        "vendor_offer": (" \u2014 ", ", "),
+        "vendor_cancel": (" \u2014 please", ". Please"),
+    }.get(template, ("\u2014", "\u2014"))
+    return old.replace(before, after)
 
 
 def test_each_email_keeps_todays_preheader():
@@ -733,7 +740,7 @@ def test_each_email_keeps_todays_preheader():
     quote = _todays(
         "quote_sent", lead_services._quote_email_context(lead, lead.payment, "https://x.test")
     )
-    assert quote.startswith(f"Quote {lead.quote_no} — $185.00 total, 50% deposit")
+    assert quote.startswith(f"Quote {lead.quote_no}: $185.00 total, 50% deposit")
     assert _preheader(mail.outbox[-1].alternatives[0][0]) == quote
 
     booked, trip = _booked(email="pat@example.com")
@@ -746,7 +753,7 @@ def test_each_email_keeps_todays_preheader():
     vendor = VendorFactory(email="ops@capital.example")
     offer = dispatch_services.send_offer(trip, vendor, payout=Decimal("215.00"))
     expected = _todays("vendor_offer", dispatch_services.offer_email_context(offer))
-    assert expected.endswith("— $215.00 payout.")
+    assert expected.endswith(", $215.00 payout.")
     assert _preheader(mail.outbox[-1].alternatives[0][0]) == expected
 
     assert dispatch_services.send_cancellation(offer) is True

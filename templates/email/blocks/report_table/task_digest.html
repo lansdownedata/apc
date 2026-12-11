@@ -8,7 +8,7 @@
       <div style="color:#6b7280;" class="dm-muted">{{ l.quote_no }} · {{ l.customer }}{% if l.trip_id %} · trip #{{ l.trip_id }}{% endif %}</div>
     </td>
     <td style="padding:8px;border-bottom:1px solid #F0EDE6;vertical-align:top;color:#b91c1c;white-space:nowrap;">
-      {{ l.due|default:"—" }}
+      {{ l.due|default:"Not set" }}
     </td>
     <td style="padding:8px;border-bottom:1px solid #F0EDE6;vertical-align:top;" class="dm-muted">
       {% if l.assignee %}{{ l.assignee.get_full_name|default:l.assignee.username }}{% else %}Unassigned{% endif %}

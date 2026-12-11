@@ -4,7 +4,7 @@
     <div class="dm-soft" style="font-size:11px;font-weight:bold;letter-spacing:1.5px;color:#a59e90;">REFERENCE</div>
     <div class="dm-ink" style="font-family:'Playfair Display',Georgia,'Times New Roman',serif;font-size:19px;font-weight:600;color:#17191D;padding-top:5px;">{{ lead.quote_no }}</div>
   </td></tr>
-  {% comment %} `answers` is apps.public.wedding.wedding_answers — the same categories, questions and wording the confirmation page shows. {% endcomment %}
+  {% comment %} `answers` is apps.public.wedding.wedding_answers: the same categories, questions and wording the confirmation page shows. {% endcomment %}
   {% for category in answers %}
   <tr><td style="padding:18px 26px 0;">
     <div class="dm-soft" style="font-size:11px;font-weight:bold;letter-spacing:1.5px;color:#a59e90;text-transform:uppercase;">{{ category.title }}</div>
