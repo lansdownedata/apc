@@ -97,7 +97,9 @@
         <div class="alert">{{ error }}</div>
       {% endif %}
 
-      {% if is_booked %}
+      {% if closed %}
+        <div class="note">{{ closed }}</div>
+      {% elif is_booked %}
         <div class="note">This quote is already booked — we're all set for your trip.</div>
       {% elif is_expired %}
         <div class="note">This quote has expired. Please contact us for an updated quote.</div>

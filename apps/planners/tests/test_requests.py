@@ -156,6 +156,17 @@ def test_an_archived_wedding_is_refused(client, planner):
     assert not Message.objects.exists() and not Task.objects.exists()
 
 
+def test_a_limoanywhere_history_wedding_is_closed_to_requests(client, planner):
+    # History (APC-146) is past and paid in LimoAnywhere, even inside the archive grace.
+    lead, _ = _wedding(planner, days=0)
+    Lead.objects.filter(pk=lead.pk).update(imported_history=True)
+    html = _page(client, lead)
+    assert 'id="request"' not in html
+    assert _url(lead) not in html
+    assert client.post(_url(lead), {"body": "hi"}).status_code == 403
+    assert not Message.objects.exists() and not Task.objects.exists()
+
+
 def test_get_is_not_allowed(client, planner):
     lead, _ = _wedding(planner)
     assert client.get(_url(lead)).status_code == 405

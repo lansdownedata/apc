@@ -53,7 +53,13 @@ from apps.tasks import selectors as task_selectors
 
 from . import contact_roles, services
 from .forms import ChangeCustomerForm, NewLeadForm, PortalWeddingForm
-from .models import QUOTE_NUMBER_BASE, QUOTE_PREFIX, Lead, LeadContact
+from .models import (
+    HISTORY_CLOSED_CUSTOMER,
+    QUOTE_NUMBER_BASE,
+    QUOTE_PREFIX,
+    Lead,
+    LeadContact,
+)
 
 ZERO = Decimal("0.00")
 
@@ -593,6 +599,8 @@ def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
     is_active = (lead.status == Lead.Status.QUOTED and not lead.quote_expired) or (
         lead.status == Lead.Status.BOOKED and deposit_unpaid and not lead.on_account
     )
+    # LimoAnywhere history (APC-146): paid and closed there, so no Book, Pay or terms here.
+    closed = HISTORY_CLOSED_CUSTOMER if lead.imported_history else ""
     return {
         "lead": lead,
         "token": token,
@@ -609,9 +617,10 @@ def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
         # Live, so the per-trip lines on the page always sum to it (spec 2026-10-25 §3); the
         # plan's snapshot stays the deposit basis (`deposit_amount` above).
         "quote_total": lead.quote_total,
-        "is_active": is_active,
+        "is_active": is_active and not closed,
         "is_expired": is_expired,
         "is_booked": lead.status == Lead.Status.BOOKED and (not deposit_unpaid or lead.on_account),
+        "closed": closed,
         # APC-105: no deposit and no pay step; Book accepts the terms and books.
         "on_account": lead.on_account,
         "error": error,
@@ -693,8 +702,9 @@ def quote_terms(request, token: str) -> HttpResponse:
     lead = _lead_from_token(token)
     accepted = lead.accepted_terms_at is not None
     # Only a booked order that never reached the pay page accepts here; a quote accepts on
-    # the pay page, and pre-accepting here would hide that page's checkbox.
-    can_accept = lead.status == Lead.Status.BOOKED and not accepted
+    # the pay page, and pre-accepting here would hide that page's checkbox. A LimoAnywhere
+    # history order (APC-146) accepts nothing: it is closed.
+    can_accept = lead.status == Lead.Status.BOOKED and not accepted and not lead.imported_history
     error = False
     if request.method == "POST" and can_accept:
         if request.POST.get("accept") == "on":
@@ -720,7 +730,9 @@ def quote_terms(request, token: str) -> HttpResponse:
             "accepted_on": lead.terms_accepted_on,
             "nothing_to_accept": not accepted and not can_accept,
             "error": error,
+            "closed": HISTORY_CLOSED_CUSTOMER if lead.imported_history else "",
         },
+        status=400 if request.method == "POST" and lead.imported_history else 200,
     )
 
 
@@ -736,7 +748,12 @@ def quote_book_on_account(request, token: str) -> HttpResponse:
         # Locked: staff switching the order back to card mid-request must not leave it
         # booked with no deposit asked for.
         lead = Lead.objects.select_for_update().get(pk=lead.pk)
-        if not lead.on_account or lead.status != Lead.Status.QUOTED or lead.quote_expired:
+        if (
+            not lead.on_account
+            or lead.status != Lead.Status.QUOTED
+            or lead.quote_expired
+            or lead.imported_history
+        ):
             raise Http404
         if lead.accepted_terms_at is None and request.POST.get("accept") != "on":
             return render(
@@ -772,6 +789,7 @@ def quote_pay(request, token: str) -> HttpResponse:
             "amount_cents": int(amount * 100),
             "is_expired": lead.status == Lead.Status.QUOTED and lead.quote_expired,
             "is_lost": lead.status == Lead.Status.LOST,
+            "closed": HISTORY_CLOSED_CUSTOMER if lead.imported_history else "",
             "on_account": lead.on_account,
             # ENGAGED has nothing to pay (`pay_state`) but is emphatically NOT paid —
             # the money is only held (APC-26). Without this the page falls through to
@@ -799,6 +817,8 @@ def quote_pay(request, token: str) -> HttpResponse:
 def quote_pay_intent(request, token: str) -> JsonResponse:
     """Mint (or reuse) the PaymentIntent for whatever is owed. Token-keyed; CSRF still on."""
     lead = _lead_from_token(token)
+    if lead.imported_history:
+        return JsonResponse({"ok": False, "error": HISTORY_CLOSED_CUSTOMER}, status=400)
     kind, amount = payment_services.pay_state(lead)
     if kind is None:
         return JsonResponse(
@@ -838,6 +858,8 @@ def quote_pay_intent(request, token: str) -> JsonResponse:
 def quote_pay_complete(request, token: str) -> JsonResponse:
     """Reconcile immediately after the customer confirms (the no-redirect path)."""
     lead = _lead_from_token(token)
+    if lead.imported_history:
+        return JsonResponse({"ok": False, "error": HISTORY_CLOSED_CUSTOMER}, status=400)
     plan = getattr(lead, "payment", None)
     pi_id = (request.POST.get("payment_intent_id") or "").strip()
     if plan is None or not pi_id:

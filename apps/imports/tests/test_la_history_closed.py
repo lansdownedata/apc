@@ -16,7 +16,7 @@ from apps.imports.factories import ImportRunFactory
 from apps.imports.models import ImportRun
 from apps.leads import services as lead_services
 from apps.leads.factories import VehicleTypeFactory
-from apps.leads.models import HISTORY_CLOSED, Lead
+from apps.leads.models import HISTORY_CLOSED, HISTORY_CLOSED_CUSTOMER, Lead
 from apps.payments import services as payment_services
 from apps.payments.models import Charge, PaymentPlan
 
@@ -365,3 +365,108 @@ def test_a_live_imported_order_keeps_its_controls(staff, orders):
     assert "Import trips" in page
     assert "data-payment-button" in page
     assert "imported as history" not in page
+
+
+# ---- the customer's pages -------------------------------------------------------------
+
+
+@pytest.fixture
+def token(history):
+    return lead_services.make_deposit_token(history)
+
+
+def test_the_quote_page_says_closed_and_offers_no_book_or_pay(client, history, token):
+    page = client.get(reverse("quote_page", args=[token])).content.decode()
+    assert escape(HISTORY_CLOSED_CUSTOMER) in page
+    for gone in (
+        reverse("quote_pay", args=[token]),
+        reverse("quote_book_on_account", args=[token]),
+        "Book Now",
+        "already booked",
+    ):
+        assert gone not in page, gone
+
+
+def test_the_pay_page_says_closed_and_offers_no_payment(client, history, token):
+    page = client.get(reverse("quote_pay", args=[token])).content.decode()
+    assert escape(HISTORY_CLOSED_CUSTOMER) in page
+    assert 'id="pay-button"' not in page
+    assert 'id="accept-terms"' not in page
+
+
+def test_the_terms_page_says_closed_and_takes_no_acceptance(client, history, token):
+    url = reverse("quote_terms", args=[token])
+    page = client.get(url).content.decode()
+    assert escape(HISTORY_CLOSED_CUSTOMER) in page
+    assert 'name="accept"' not in page
+    response = client.post(url, {"accept": "on"})
+    assert response.status_code == 400
+    assert escape(HISTORY_CLOSED_CUSTOMER) in response.content.decode()
+    history.refresh_from_db()
+    assert history.accepted_terms_at is None
+
+
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [
+        ("quote_pay_intent", {"accept_terms": "1"}),
+        ("quote_pay_complete", {"payment_intent_id": "pi_test"}),
+    ],
+)
+def test_the_pay_endpoints_refuse(client, history, token, name, data):
+    response = client.post(reverse(name, args=[token]), data)
+    assert response.status_code == 400
+    assert response.json()["error"] == HISTORY_CLOSED_CUSTOMER
+    history.refresh_from_db()
+    assert history.accepted_terms_at is None
+    assert not PaymentPlan.objects.filter(lead=history).exists()
+
+
+def test_booking_on_account_refuses(client, history, token):
+    response = client.post(reverse("quote_book_on_account", args=[token]), {"accept": "on"})
+    assert response.status_code == 404
+    history.refresh_from_db()
+    assert history.accepted_terms_at is None
+
+
+def test_a_live_imported_quote_page_keeps_its_book_button(client, orders):
+    _, live = orders
+    token = lead_services.make_deposit_token(live)
+    page = client.get(reverse("quote_page", args=[token])).content.decode()
+    assert reverse("quote_pay", args=[token]) in page
+    assert escape(HISTORY_CLOSED_CUSTOMER) not in page
+
+
+@pytest.fixture
+def customer(history):
+    """A test client signed in to the customer portal as the history order's customer."""
+    from importlib import import_module
+
+    from django.conf import settings
+    from django.http import HttpRequest
+    from django.test import Client
+
+    from apps.customers import auth
+    from apps.customers.factories import CustomerAccountFactory
+
+    account = CustomerAccountFactory(contact=history.contact)
+    request = HttpRequest()
+    request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+    auth.sign_in(request, account)
+    request.session.save()
+    client = Client()
+    client.cookies[settings.SESSION_COOKIE_NAME] = request.session.session_key
+    return client
+
+
+def test_the_customer_portal_trip_offers_no_pay_or_change(customer, history):
+    trip = history.reservations.get()
+    page = customer.get(reverse("customers:trip", args=[trip.pk])).content.decode()
+    token = lead_services.make_deposit_token(history)
+    for gone in (
+        reverse("quote_pay", args=[token]),
+        reverse("quote_page", args=[token]),
+        reverse("customers:ask_change", args=[trip.pk]),
+        reverse("customers:ask_cancel", args=[trip.pk]),
+    ):
+        assert gone not in page, gone

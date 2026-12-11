@@ -132,6 +132,8 @@ QUOTE_NUMBER_BASE = 100_000
 
 # APC-146: what every quote, link, card and add-trip door says to an order imported as history.
 HISTORY_CLOSED = "This order was imported from LimoAnywhere as history; it's closed."
+# ...and what the customer's own pages (quote, pay, terms) say about the same order.
+HISTORY_CLOSED_CUSTOMER = "This reservation is closed and paid in full. Nothing further is due."
 
 
 class LeadQuerySet(models.QuerySet):
