@@ -1,3 +1,4 @@
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from functools import cached_property
 from typing import TYPE_CHECKING
@@ -6,6 +7,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models import Exists, OuterRef, Q
 from django.db.models.functions import Lower
 from django.utils import dateformat, timezone
 
@@ -136,6 +138,20 @@ HISTORY_CLOSED = "This order was imported from LimoAnywhere as history; it's clo
 HISTORY_CLOSED_CUSTOMER = "This reservation is closed and paid in full. Nothing further is due."
 
 
+def archive_cutoff(today: date) -> date:
+    """One year before `today`: an order last active before this date is archived. Feb 28
+    stands in for a Feb 29 that the year before doesn't have."""
+    try:
+        return today.replace(year=today.year - 1)
+    except ValueError:
+        return today.replace(year=today.year - 1, day=28)
+
+
+def _local_midnight(day: date) -> datetime:
+    """The start of `day` on the business's own clock (`settings.TIME_ZONE`)."""
+    return datetime.combine(day, time.min, tzinfo=timezone.get_default_timezone())
+
+
 class LeadQuerySet(models.QuerySet):
     def real(self):
         """Everything except drafts: a draft is a staff-started booking with no trip yet."""
@@ -145,6 +161,39 @@ class LeadQuerySet(models.QuerySet):
         """Everything a job, queue, message or push may act on: not an order imported from
         LimoAnywhere as history (APC-146). History still counts wherever history shows."""
         return self.exclude(imported_history=True)
+
+    def _archived(self, today: date | None) -> Q:
+        """The archive rule, in one place: a closed order (`Lead.ARCHIVE_STATUSES`) whose
+        last activity is more than a year before `today` (default: the business's date).
+        Last activity is the later of the day it came in and its latest trip's pickup date;
+        a trip with no date doesn't count. So: it came in before the cutoff and no trip of
+        its own is on or after it. Plain column comparisons, no per-row date math."""
+        cutoff = archive_cutoff(today or timezone.localdate())
+        trips = self.model._meta.get_field("reservations").related_model.objects
+        trip_since = trips.filter(lead=OuterRef("pk"), pickup_date__gte=cutoff)
+        return Q(
+            ~Exists(trip_since),
+            status__in=Lead.ARCHIVE_STATUSES,
+            created_at__lt=_local_midnight(cutoff),
+        )
+
+    def archived(self, today: date | None = None):
+        """Old closed orders: off the pipeline, listed under the Leads list's Archived tab."""
+        return self.filter(self._archived(today))
+
+    def not_archived(self, today: date | None = None):
+        """Everything `archived()` leaves out."""
+        return self.exclude(self._archived(today))
+
+    def came_in(self, start: date | None, end: date | None):
+        """Leads that came in from `start` to `end`, both inclusive and either open-ended,
+        as dates on the business's own clock."""
+        leads = self
+        if start:
+            leads = leads.filter(created_at__gte=_local_midnight(start))
+        if end:
+            leads = leads.filter(created_at__lt=_local_midnight(end + timedelta(days=1)))
+        return leads
 
     def open(self):
         """Leads still in play (new or quoted)."""
@@ -177,6 +226,11 @@ class Lead(TimeStampedModel):
         ENGAGED = "engaged", "Engaged"
         BOOKED = "booked", "Booked"
         LOST = "lost", "Lost"
+
+    # The closed statuses that archive once their last activity is over a year old (see
+    # `LeadQuerySet.archived`). The client asked for Lost; Booked is included because the
+    # LimoAnywhere history is mostly Booked. Narrow the rule here and nowhere else.
+    ARCHIVE_STATUSES = (Status.BOOKED, Status.LOST)
 
     contact = models.ForeignKey("contacts.Contact", related_name="leads", on_delete=models.PROTECT)
     started_by = models.ForeignKey(
