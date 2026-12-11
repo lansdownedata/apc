@@ -522,21 +522,37 @@ def save_reservation_from_draft(
     if passenger_list is not None:
         save_passengers(instance, passenger_list)
 
-    # Keep the per-trip service-date messaging (APC-18-22) in step with a booked order:
-    # a new trip gets its rows; a moved or changed trip sheet re-sends them and asks the
-    # customer and the affiliate to confirm again (MSG-05).
-    if lead.status == lead.Status.BOOKED:
-        from apps.messaging import events
-
-        if is_new:
-            events.schedule_dates(lead)
-        elif prev_sheet != sheet_signature(instance):
-            events.reschedule_trip(instance)
-            events.sync_waiting(instance)
-
-        from apps.tasks import services as tasks
-
-        tasks.ensure_tasks(lead)
-        if not is_new and prev_pickup != (instance.pickup_date, instance.pickup_time):
-            tasks.reschedule(lead)
+    after_trip_saved(lead, instance, is_new=is_new, prev_sheet=prev_sheet, prev_pickup=prev_pickup)
     return instance
+
+
+def after_trip_saved(
+    lead,
+    trip: Reservation,
+    *,
+    is_new: bool,
+    prev_sheet: tuple | None,
+    prev_pickup: tuple | None,
+) -> None:
+    """Keep the per-trip service-date messaging (APC-18-22) in step with a booked order: a
+    new trip gets its rows; a moved or changed trip sheet re-sends them and asks the
+    customer and the affiliate to confirm again (MSG-05). Then the order's tasks follow.
+
+    `prev_sheet` / `prev_pickup` are the trip's `sheet_signature` and (date, time) from
+    before the change (None for a new trip). Shared by the editor's save and every other
+    in-place change to a trip (Reverse route), so none of them skips this."""
+    if lead.status != lead.Status.BOOKED:
+        return
+    from apps.messaging import events
+
+    if is_new:
+        events.schedule_dates(lead)
+    elif prev_sheet != sheet_signature(trip):
+        events.reschedule_trip(trip)
+        events.sync_waiting(trip)
+
+    from apps.tasks import services as tasks
+
+    tasks.ensure_tasks(lead)
+    if not is_new and prev_pickup != (trip.pickup_date, trip.pickup_time):
+        tasks.reschedule(lead)

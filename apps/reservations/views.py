@@ -24,7 +24,7 @@ from apps.leads.services import leave_draft
 from apps.notifications.models import Notification
 
 from . import editor, flights
-from .drafts import FLIGHT_RE, TAIL_RE, DraftError, save_reservation_from_draft
+from .drafts import FLIGHT_RE, TAIL_RE, DraftError, after_trip_saved, save_reservation_from_draft
 from .flights import FlightLookupError
 from .groups import (
     DUPLICATE_MAX,
@@ -223,7 +223,11 @@ def reservation_reverse(request, pk) -> HttpResponse:
     A linked set (APC-14) reverses as a whole so its members stay identical trips.
     """
     res = get_object_or_404(Reservation.objects.select_related("lead"), pk=pk)
+    if res.lead.imported_history:
+        messages.error(request, HISTORY_CLOSED)
+        return redirect("lead_detail", pk=res.lead_id)
     from . import processing
+    from .services import sheet_signature
 
     members = (
         [res]
@@ -233,7 +237,18 @@ def reservation_reverse(request, pk) -> HttpResponse:
     if processing.any_processed(members):
         messages.error(request, "A processed trip's route can't be changed. Unlock it first.")
         return redirect("lead_detail", pk=res.lead_id)
-    reverse_route(res, propagate=True)
+    lead = res.lead
+    prev_sheet = sheet_signature(res) if lead.status == lead.Status.BOOKED else None
+    with transaction.atomic():
+        reverse_route(res, propagate=True)
+        # The siblings went through `apply_to_group`'s own; this is the trip itself.
+        after_trip_saved(
+            lead,
+            res,
+            is_new=False,
+            prev_sheet=prev_sheet,
+            prev_pickup=(res.pickup_date, res.pickup_time),
+        )
     _alert_la_stale(res)
     if res.group_key is not None:
         for sibling in res.lead.reservations.exclude(pk=res.pk).filter(group_key=res.group_key):
