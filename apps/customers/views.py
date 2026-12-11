@@ -567,10 +567,11 @@ def export(request: HttpRequest) -> HttpResponse:
 @customer_required
 @sensitive_post_parameters("current_password", "new_password1", "new_password2")
 def account(request: HttpRequest) -> HttpResponse:
-    """Account (mockup 8): the customer's name and mobile, and their password. Email and
-    company are shown, never posted. Two forms on one page, told apart by `action`; each
-    re-renders with what was typed and the errors beside the fields, or redirects with a
-    toast. Changing the password ends every session, so this one is signed in again."""
+    """Account (mockup 8): the customer's name and mobile, their password, and their saved
+    cards (read-only, last four only). Email and company are shown, never posted. Two forms
+    on one page, told apart by `action`; each re-renders with what was typed and the errors
+    beside the fields, or redirects with a toast. Changing the password ends every session,
+    so this one is signed in again."""
     customer = request.customer
     contact = customer.contact
     on_file = phone_display(contact.phone) if contact.phone else ""
@@ -614,5 +615,6 @@ def account(request: HttpRequest) -> HttpResponse:
             "password": password,
             "email": customer.email,
             "company": contact.company.name if contact.company else "",
+            "saved_cards": selectors.saved_cards(customer),
         },
     )
