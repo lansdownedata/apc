@@ -563,7 +563,7 @@ function assignPanel(panelUrl = "") {
         });
         data = await resp.json();
       } catch (e) {
-        data = { ok: false, error: "Network error — nothing was saved" };
+        data = { ok: false, error: e.message };
       }
       this.busy = false;
       if (!data.ok) {
@@ -624,7 +624,7 @@ function assignPanel(panelUrl = "") {
         });
         data = await resp.json();
       } catch (e) {
-        data = { ok: false, error: "Network error" };
+        data = { ok: false, error: e.message };
       }
       this.busy = false;
       const line = this.$refs.linkLine;
@@ -791,7 +791,7 @@ function coverageControls(opts = {}) {
         });
         data = await resp.json();
       } catch (e) {
-        data = { ok: false, error: "Network error — nothing was saved" };
+        data = { ok: false, error: e.message };
       }
       this.busy = false;
       if (data.ok) window.location.reload();

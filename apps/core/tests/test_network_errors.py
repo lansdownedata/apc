@@ -37,7 +37,8 @@ vm.runInContext(`
   window.fetch = (url) => url === "/down/"
     ? Promise.reject(new TypeError("Failed to fetch"))
     : url === "/abort/"
-      ? Promise.reject(Object.assign(new Error("The user aborted a request."), { name: "AbortError" }))
+      ? Promise.reject(
+          Object.assign(new Error("The user aborted a request."), { name: "AbortError" }))
       : Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
 `, ctx);
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);

@@ -537,6 +537,7 @@ def assign(request: HttpRequest, pk: int) -> JsonResponse:
     except services.AssignmentError as exc:
         return _fail(exc)
     services.record_insurance_override(assignment, request.user)
+    _toast(request, f"{assignment.provider_name} assigned.")
     return JsonResponse({"ok": True, "assignment": assignment.pk})
 
 
@@ -554,6 +555,7 @@ def assign_driver(request: HttpRequest, pk: int) -> JsonResponse:
         )
     except services.AssignmentError as exc:
         return _fail(exc)
+    _toast(request, f"{assignment.provider_name} assigned.")
     return JsonResponse({"ok": True, "assignment": assignment.pk})
 
 
@@ -582,6 +584,7 @@ def set_status(request: HttpRequest, pk: int) -> JsonResponse:
     reservation_services.set_trip_status(
         trip, status, user=request.user, source=TripStatusEvent.Source.MANUAL
     )
+    _toast(request, f"Trip marked {_TS(status).label}.")
     return JsonResponse({"ok": True})
 
 
