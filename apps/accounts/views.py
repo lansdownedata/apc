@@ -28,8 +28,8 @@ logger = logging.getLogger(__name__)
 CAPABILITIES = [
     (
         "can_manage_payments",
-        "Manage payments",
-        "Run refunds, mark-paid, and retry charges on orders.",
+        "Payments access",
+        "See payment details and take payments, refunds and retries on orders.",
     ),
 ]
 

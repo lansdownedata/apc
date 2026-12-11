@@ -191,7 +191,7 @@ SPECS: list[ModelSpec] = [
             "invited_by",
             "username",
         ),
-        labels={"phone": "Mobile number", "can_manage_payments": "Can manage payments"},
+        labels={"phone": "Mobile number", "can_manage_payments": "Payments access"},
     ),
     ModelSpec(
         model="reservations.Reservation",

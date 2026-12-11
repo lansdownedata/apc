@@ -12,9 +12,16 @@ from .models import AuditEntry
 Kind = Literal["trip", "order", "contact", "company", "vendor"]
 PROFILE_KINDS = ("contact", "company", "vendor")
 ROWS_PER_GROUP = 10
+# What a customer was charged, owes and was invoiced: read only with payments access.
+MONEY_MODELS = (
+    ("payments", "paymentplan"),
+    ("payments", "charge"),
+    ("billing", "invoice"),
+    ("billing", "invoiceline"),
+)
 
 
-def _scope(kind: Kind, pk: int, people_only: bool) -> Q:
+def _scope(kind: Kind, pk: int, people_only: bool, money: bool = True) -> Q:
     if kind == "trip":
         scope = Q(trip_id=pk)
     elif kind == "order":
@@ -26,6 +33,9 @@ def _scope(kind: Kind, pk: int, people_only: bool) -> Q:
         for prefix in AUTOMATIC_PREFIXES:
             automatic |= Q(source__startswith=prefix)
         scope &= ~automatic
+    if not money:
+        for app_label, model in MONEY_MODELS:
+            scope &= ~Q(content_type__app_label=app_label, content_type__model=model)
     return scope
 
 
@@ -47,11 +57,14 @@ def entries_for(
     before: int | None = None,
     limit_groups: int = 50,
     people_only: bool = False,
+    money: bool = True,
 ) -> list[AuditEntry]:
     """Newest first, up to `limit_groups` whole groups. `before` is the last entry of the
     page already shown; `people_only` leaves out jobs, webhooks, commands and the system
-    (the "Hide automatic" lens, so a page of them never reads as empty)."""
-    qs = AuditEntry.objects.filter(_scope(kind, pk, people_only))
+    (the "Hide automatic" lens, so a page of them never reads as empty); `money=False`
+    leaves out the payment plan, charges and invoices, for a reader without payments
+    access."""
+    qs = AuditEntry.objects.filter(_scope(kind, pk, people_only, money))
     if before is not None:
         qs = qs.filter(pk__lt=before)
     cap = limit_groups * ROWS_PER_GROUP
@@ -64,6 +77,8 @@ def entries_for(
     return [row for run in runs for row in run]
 
 
-def has_older(kind: Kind, pk: int, before: int, *, people_only: bool = False) -> bool:
+def has_older(
+    kind: Kind, pk: int, before: int, *, people_only: bool = False, money: bool = True
+) -> bool:
     """Whether anything is left past `before` (the "Show older" button)."""
-    return AuditEntry.objects.filter(_scope(kind, pk, people_only), pk__lt=before).exists()
+    return AuditEntry.objects.filter(_scope(kind, pk, people_only, money), pk__lt=before).exists()

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from decimal import Decimal
 from urllib.parse import urlencode
@@ -304,14 +303,9 @@ def lead_detail(request, pk):
         # Book now needs a trip still to run (a reopened order's trips stay cancelled).
         "has_live_trip": any(not r.is_cancelled for r in reservations),
         "payment": getattr(lead, "payment", None),
-        "balances": payment_reports.order_balances_with_remaining(lead),
-        # The Cancel & refund dialog's trips (APC-127), as a JSON string for the attribute.
-        "cancel_options_json": json.dumps(payment_services.cancel_options(lead, request.user)),
+        # The totals, journal, charges and cards: empty without payments access.
+        **payment_reports.money_context(lead, request.user),
         "stripe_pk": settings.STRIPE_PUBLISHABLE_KEY,
-        "ledger_entries": lead.journal_entries.prefetch_related("lines").order_by(
-            "posted_at", "id"
-        ),
-        "charges": [c for p in [getattr(lead, "payment", None)] if p for c in p.charges.all()],
         **billing_selectors.paid_by_context(lead),
         # The header's Payment button and the modal behind it (spec 2026-12-04 §5.5).
         **payment_summary,
@@ -321,7 +315,6 @@ def lead_detail(request, pk):
                 lead, reservations, payment_summary["payment_state"]
             ).items()
         ],
-        "profile_cards": payment_reports.profile_cards(lead),
         "channels": Channel.choices,
         "agents": services.agent_options(),
         "reservation_lines": reservation_lines,

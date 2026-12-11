@@ -202,17 +202,21 @@ def test_the_snapshot_adds_no_stripe_call():
 # --- what the office sees -------------------------------------------------------------
 
 
-def _money_card(charges) -> str:
+def _money_card(**context) -> str:
+    """The card as someone with payments access reads it; without, it shows no money."""
     from django.template.loader import render_to_string
 
-    return render_to_string("payments/_money_card.html", {"charges": charges})
+    from apps.accounts.factories import UserFactory
+
+    user = UserFactory(can_manage_payments=True)
+    return render_to_string("payments/_money_card.html", {"user": user, **context})
 
 
 def test_the_money_card_names_the_card_beside_a_charge_that_has_one():
     plan = _plan()
     charge, _ = _reconcile(plan, kind=Charge.Kind.DEPOSIT)
     charge.refresh_from_db()
-    body = _money_card([charge])
+    body = _money_card(lead=plan.lead, charges=[charge])
     assert "Visa" in body
     assert "4242" in body
 
@@ -220,7 +224,7 @@ def test_the_money_card_names_the_card_beside_a_charge_that_has_one():
 def test_the_money_card_says_nothing_beside_a_charge_that_does_not():
     plan = _plan()
     charge = plan.record_charge(kind=Charge.Kind.DEPOSIT, amount=Decimal("500.00"))
-    assert "••••" not in _money_card([charge])
+    assert "••••" not in _money_card(lead=plan.lead, charges=[charge])
 
 
 def _pm(pm_id="pm_1", brand="visa", last4="4242"):
@@ -264,8 +268,6 @@ def test_no_payment_method_leaves_card_changed_at_empty():
 def test_trip_recognition_shows_an_amount_only_once_the_trip_is_recognized():
     """A deferred trip has recognised nothing yet; "Deferred $0.00" beside a captured
     deposit read as if the trip were worth nothing. It shows its status alone."""
-    from django.template.loader import render_to_string
-
     from apps.reservations.factories import ReservationFactory
     from apps.reservations.models import Reservation
 
@@ -275,7 +277,7 @@ def test_trip_recognition_shows_an_amount_only_once_the_trip_is_recognized():
         revenue_status=Reservation.RevenueStatus.RECOGNIZED,
         recognized_amount=Decimal("250.00"),
     )
-    body = render_to_string("payments/_money_card.html", {"reservations": [waiting, earned]})
+    body = _money_card(lead=waiting.lead, reservations=[waiting, earned])
     block = body[body.index("Trip recognition") :]
 
     assert "$0.00" not in block

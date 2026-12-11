@@ -8,9 +8,12 @@
   Requires from the view: lead, payment, balances, ledger_entries, reservations, charges,
   stripe_pk, the authorized-hold keys (payments.reports.authorized_hold), the cleaning-hold
   keys (payments.reports.cleaning_hold) and the "Paid by" keys
-  (billing.selectors.paid_by_context). The actions inside gate themselves on
-  `user.has_payments_access`. How the order is paid is set in the header's Payment modal
-  (payments/_payment_modal.html); this card only reports it.
+  (billing.selectors.paid_by_context). How the order is paid is set in the header's Payment
+  modal (payments/_payment_modal.html); this card only reports it.
+
+  Everything under the header needs `user.has_payments_access`: without it the card is its
+  title, the terms line (not money) and one quiet sentence. The view passes those users no
+  totals, journal, charges or cards either (payments.reports.money_context).
 {% endcomment %}
   <!-- Payments & Ledger -->
   <div class="card overflow-hidden">
@@ -34,6 +37,9 @@
       {% endif %}
     </div>
 
+    {% if not user.has_payments_access %}
+    <p class="px-5 py-4 text-[12.5px] text-muted">Payment details need payments access.</p>
+    {% else %}
     {% comment %} APC-105: how the whole order is paid, and its open invoices. It changes in
        the header's Payment modal. {% endcomment %}
     <div class="px-5 py-3 border-b border-line flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px]">
@@ -210,4 +216,5 @@
     {% endif %}
 
     {% include "payments/_money_actions.html" %}
+    {% endif %}
   </div>

@@ -5,7 +5,8 @@
   drift. Usage:
     {% include "components/awaiting_banner.html" with summary=awaiting href=url %}
   `summary` is `payments.reports.awaiting_confirmation_summary()`; the caller decides when
-  to show it. Optional `margin` overrides the default bottom spacing.
+  to show it. Optional `margin` overrides the default bottom spacing. The held total needs
+  payments access; the count and the deadline are for everyone.
 {% endcomment %}
 <a href="{{ href }}"
    class="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl px-4 py-3 {{ margin|default:'mb-5' }} ring-1 transition-colors {% if summary.tier == 'critical' %}bg-rose-50 ring-rose-600/20 hover:bg-rose-100{% elif summary.tier == 'warning' %}bg-amber-50 ring-amber-600/20 hover:bg-amber-100{% else %}bg-goldl ring-gold/25 hover:wash-gold{% endif %}">
@@ -13,7 +14,7 @@
   <span class="text-[13px] font-semibold text-ink">
     {{ summary.count }} order{{ summary.count|pluralize }} awaiting confirmation
   </span>
-  <span class="text-[12.5px] text-muted num">${{ summary.held|floatformat:2|intcomma }} held</span>
+  {% if user.has_payments_access %}<span class="text-[12.5px] text-muted num">${{ summary.held|floatformat:2|intcomma }} held</span>{% endif %}
   {% if summary.soonest_hours != None %}
     <span class="text-[12.5px] {% if summary.tier == 'critical' %}font-semibold text-rose-600{% else %}text-muted{% endif %}">
       {% if summary.soonest_hours <= 0 %}oldest hold has lapsed{% else %}oldest expires in {{ summary.soonest_hours|floatformat:0 }}h{% endif %}
