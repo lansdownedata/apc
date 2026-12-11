@@ -307,8 +307,8 @@ def trips_template(request: HttpRequest) -> HttpResponse:
 @require_POST
 def trips_upload(request: HttpRequest, lead_pk: int) -> JsonResponse:
     lead = get_object_or_404(Lead, pk=lead_pk)
-    if trips.order_closed(lead):
-        return JsonResponse({"ok": False, "error": trips.ORDER_CLOSED}, status=400)
+    if closed := trips.order_closed(lead):
+        return JsonResponse({"ok": False, "error": closed}, status=400)
     return _receive(request, ImportRun.Screen.TRIPS, trips.start_preview, lead=lead)
 
 
@@ -386,7 +386,7 @@ def _trip_run(request: HttpRequest, run: ImportRun) -> HttpResponse:
             "sections": [("Ready", ready), ("Added", added)],
             "pending": sum(1 for r in rows if r["outcome"] == "pending"),
             "expired": run.is_expired,
-            "closed": lead is None or trips.order_closed(lead),
+            "closed": trips.ORDER_CLOSED if lead is None else trips.order_closed(lead),
             "confirm_title": f"Add {count}?",
             "confirm_message": (
                 f"Adds {count}, order total goes from {_money(before)} to {_money(before + adds)}."

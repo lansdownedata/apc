@@ -194,7 +194,7 @@
     <!-- actions: none on a draft (its Discard is in the banner), so no empty row -->
     {% if lead.status != 'draft' %}
     <div data-order-actions class="flex flex-wrap items-center gap-2.5 mt-5 pt-4 border-t border-line">
-      {% if not farm_in %}{% if lead.status == 'new' or lead.status == 'quoted' or lead.status == 'booked' and not payment.is_paid_in_full %}
+      {% if not farm_in and not lead.imported_history %}{% if lead.status == 'new' or lead.status == 'quoted' or lead.status == 'booked' and not payment.is_paid_in_full %}
       <div class="flex flex-col gap-1">
         <button class="btn-gold flex items-center gap-1.5 text-[12.5px] font-semibold rounded-lg px-3.5 py-2"
                 @click="openSendQuoteModal()" :class="sending && 'opacity-60 cursor-wait'" :disabled="sending">
@@ -339,8 +339,8 @@
       <span class="font-display text-[15px] font-semibold text-ink">Reservations</span>
       <span class="ml-2 text-[11px] text-muted">{{ reservations|length }} trip{{ reservations|length|pluralize }} on this quote</span>
       {% comment %} A GNet request is one trip: anything that adds trips is hidden, since GNet
-         would never hear about them. {% endcomment %}
-      {% if not farm_in %}
+         would never hear about them. A LimoAnywhere history order is closed (APC-146). {% endcomment %}
+      {% if not farm_in and not lead.imported_history %}
       <button @click="$dispatch('reservation-new')"
               class="ml-auto btn-gold flex items-center gap-1.5 text-[12px] font-semibold rounded-lg px-3 py-1.5">
         <i class="ti ti-plus text-[14px]"></i> Add reservation
@@ -353,7 +353,7 @@
          trips (APC-14) folds into its first member and carries a ×N badge. The members
          stay separate trips underneath — expand the line to reach each one. {% endcomment %}
       {% for line in reservation_lines %}
-      {% include "components/trip_line.html" with line=line actions="sales" gnet=farm_in %}
+      {% include "components/trip_line.html" with line=line actions="sales" gnet=farm_in closed=lead.imported_history %}
       {% empty %}
       <div class="px-5 py-12 text-center text-[13px] text-muted">
         <i class="ti ti-car-off text-[26px] text-slate-300"></i>

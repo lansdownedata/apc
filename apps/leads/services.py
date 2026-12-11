@@ -31,6 +31,8 @@ from apps.messaging import events, rendering, sender
 from apps.messaging.models import Delivery
 from apps.payments.models import PaymentPlan
 
+from .models import HISTORY_CLOSED
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -200,6 +202,8 @@ def send_quote(lead: Lead, *, base_url: str, channels: set[str] | None = None) -
             http_status=400,
             error="Add a trip before sending the quote.",
         )
+    if lead.imported_history:
+        return SendQuoteResult(ok=False, http_status=400, error=HISTORY_CLOSED)
     if not outbound.enabled():
         return SendQuoteResult(ok=False, http_status=409, error=outbound.OFF_MESSAGE)
     if lead.status == lead.Status.LOST:

@@ -29,7 +29,7 @@ from apps.addresses.models import PRIVATE_AIRLINE_IATA, Airline, Airport
 from apps.audit.context import audit_context
 from apps.core.phone import to_e164
 from apps.integrations import geocoding
-from apps.leads.models import Lead, ServiceType, VehicleType
+from apps.leads.models import HISTORY_CLOSED, Lead, ServiceType, VehicleType
 from apps.leads.services import leave_draft
 from apps.reservations import timezones
 from apps.reservations.drafts import (
@@ -770,9 +770,14 @@ def resolve_batch(run_pk: int, *, budget: float = BUDGET_SECONDS) -> dict:
 # ---- applying -------------------------------------------------------------------------
 
 
-def order_closed(lead: Lead) -> bool:
-    """Trips are not added to a lost (or cancelled) order, nor to a GNet request's."""
-    return lead.status == Lead.Status.LOST or lead.farm_in is not None
+def order_closed(lead: Lead) -> str:
+    """Why trips can't be added to this order, or "" when they can. Not to a lost (or
+    cancelled) order, a GNet request's, or one imported from LimoAnywhere as history."""
+    if lead.imported_history:
+        return HISTORY_CLOSED
+    if lead.status == Lead.Status.LOST or lead.farm_in is not None:
+        return ORDER_CLOSED
+    return ""
 
 
 def _add(lead: Lead, row: dict, user) -> None:
@@ -827,8 +832,8 @@ def apply_batch(run_pk: int, *, user, budget: float = BUDGET_SECONDS) -> dict:
             if any(row["outcome"] == "pending" for row in run.rows):
                 raise ApplyRefused(STILL_CHECKING)
         lead = Lead.objects.get(pk=run.lead_id)
-        if order_closed(lead):
-            raise ApplyRefused(ORDER_CLOSED)
+        if closed := order_closed(lead):
+            raise ApplyRefused(closed)
         if not applying:
             run.status = ImportRun.Status.APPLYING
             run.applied_by = user

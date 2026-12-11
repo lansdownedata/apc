@@ -7,13 +7,14 @@
   {label, state}, and `refresh` puts them on the button without a reload. Anything can open
   the panel with the window event `payment-open`.
 
-  From the first trip onward and never on a lost order. The panel is in the DOM at load
+  From the first trip onward, never on a lost order nor on a LimoAnywhere history order
+  (APC-146), which was paid there. The panel is in the DOM at load
   (x-show) like the other form-bearing modals. z-[58]: the trip editor's layer, under the
   shared confirm modal (60) that the bill-to picker opens on top of it, so Escape there
   closes only that.
   Requires from the view: payment_label, payment_state and what _payment_setup.html needs.
 {% endcomment %}
-{% if reservations and lead.status != 'lost' %}
+{% if reservations and lead.status != 'lost' and not lead.imported_history %}
 <div x-data="paymentModal({
        label: {{ payment_label|json_string }},
        state: {{ payment_state|json_string }},

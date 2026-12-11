@@ -130,6 +130,9 @@ class VehicleType(TimeStampedModel):
 QUOTE_PREFIX = "APC"
 QUOTE_NUMBER_BASE = 100_000
 
+# APC-146: what every quote, link, card and add-trip door says to an order imported as history.
+HISTORY_CLOSED = "This order was imported from LimoAnywhere as history; it's closed."
+
 
 class LeadQuerySet(models.QuerySet):
     def real(self):

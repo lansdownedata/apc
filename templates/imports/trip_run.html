@@ -112,7 +112,7 @@ sticks to the bottom; Add runs in batches too and reloads on the last one.
     </button>
     <p class="text-[12.5px] text-muted">{{ confirm_message }}</p>
     {% if expired and run.status == "previewed" %}<p class="text-[12.5px] text-ink">This preview has expired. Upload the file again.</p>{% endif %}
-    {% if closed %}<p class="text-[12.5px] text-ink">This order is lost or a GNet request, so trips can't be added.</p>{% endif %}
+    {% if closed %}<p class="text-[12.5px] text-ink">{{ closed }}</p>{% endif %}
     {% endif %}
     {% if errors %}
     <a href="{% url 'import_errors' run.pk %}"

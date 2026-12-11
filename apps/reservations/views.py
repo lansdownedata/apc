@@ -19,7 +19,7 @@ from django.views.decorators.http import require_POST
 from apps.addresses.models import Airline, Airport
 from apps.dispatch import services as dispatch_services
 from apps.integrations.aviationstack import AviationstackError
-from apps.leads.models import Lead
+from apps.leads.models import HISTORY_CLOSED, Lead
 from apps.leads.services import leave_draft
 from apps.notifications.models import Notification
 
@@ -112,6 +112,11 @@ def reservation_save(request) -> HttpResponse:
     if rid not in (None, "") and str(rid).isdigit():
         instance = lead.reservations.filter(pk=rid).first()
     editing_existing = instance is not None
+    if lead.imported_history:
+        # Closed as paid in LimoAnywhere (APC-146): its trips can be corrected, never added to.
+        quantity = _quantity(payload)
+        if instance is None or (quantity is not None and quantity > group_size(instance)):
+            return HttpResponseBadRequest(HISTORY_CLOSED)
     from . import processing
     from .groups import _members
 
@@ -190,6 +195,9 @@ def _back_to(request, lead_id: int) -> HttpResponse:
 @require_POST
 def reservation_duplicate(request, pk) -> HttpResponse:
     res = get_object_or_404(Reservation.objects.select_related("lead"), pk=pk)
+    if res.lead.imported_history:
+        messages.error(request, HISTORY_CLOSED)
+        return _back_to(request, res.lead_id)
     stops = list(res.stops.order_by("sequence"))
     last = res.lead.reservations.order_by("-sort_order").first()
     next_order = (last.sort_order + 1) if last else 0
@@ -236,6 +244,9 @@ def reservation_return(request, pk) -> HttpResponse:
     blank, so the dispatcher enters only the return date and pickup time.
     """
     res = get_object_or_404(Reservation.objects.select_related("lead"), pk=pk)
+    if res.lead.imported_history:
+        messages.error(request, HISTORY_CLOSED)
+        return redirect("lead_detail", pk=res.lead_id)
     ret = create_return_trip(res)
     url = reverse("lead_detail", args=[res.lead_id])
     return redirect(f"{url}?edit={ret.pk}")
@@ -252,6 +263,9 @@ def reservation_copy_dates(request) -> HttpResponse:
     res = get_object_or_404(
         Reservation.objects.select_related("lead"), pk=_pk(request.POST.get("reservation"))
     )
+    if res.lead.imported_history:
+        messages.error(request, HISTORY_CLOSED)
+        return _back_to(request, res.lead_id)
     dates: list[date] = []
     for raw in request.POST.getlist("dates"):
         try:

@@ -20,7 +20,7 @@ from apps.dispatch import selectors as dispatch_selectors
 from apps.integrations.podium import PodiumAPIError, PodiumNotConnected, describe_error
 from apps.leads import contact_roles
 from apps.leads import services as lead_services
-from apps.leads.models import Lead
+from apps.leads.models import HISTORY_CLOSED, Lead
 from apps.messaging import history as message_history
 from apps.reservations import editor as reservation_editor
 from apps.reservations import groups
@@ -284,11 +284,14 @@ def _json_error(message: str, status: int = 400):
     return JsonResponse({"ok": False, "error": message}, status=status)
 
 
-def _draft_refused(lead: Lead) -> JsonResponse | None:
-    """A draft has no payment setup: the Payment modal's endpoints refuse it. (The pay link
+def _setup_refused(lead: Lead) -> JsonResponse | None:
+    """A draft has no payment setup, and a LimoAnywhere history order (APC-146) is closed as
+    paid: the Payment modal's endpoints refuse both before any plan is made. (The pay link
     refuses a draft in `services._claim_pay_link`, under the order's lock.)"""
     if lead.status == Lead.Status.DRAFT:
         return _json_error("Add a trip before setting up payment.")
+    if lead.imported_history:
+        return _json_error(HISTORY_CLOSED)
     return None
 
 
@@ -356,7 +359,7 @@ def order_cancel(request, lead_id):
 @require_POST
 def order_admin_intent(request, lead_id):
     lead, plan = _plan(lead_id)
-    if refused := _draft_refused(lead):
+    if refused := _setup_refused(lead):
         return refused
     plan = plan or services.ensure_plan(lead)
     try:
@@ -390,7 +393,7 @@ def order_admin_complete(request, lead_id):
 @require_POST
 def order_save_card(request, lead_id):
     lead, plan = _plan(lead_id)
-    if refused := _draft_refused(lead):
+    if refused := _setup_refused(lead):
         return refused
     plan = plan or services.ensure_plan(lead)
     pm_id = (request.POST.get("payment_method_id") or "").strip()
@@ -409,6 +412,8 @@ def order_save_card(request, lead_id):
 @require_POST
 def order_charge_saved(request, lead_id):
     lead, plan = _plan(lead_id)
+    if refused := _setup_refused(lead):
+        return refused
     if plan is None:
         return _json_error("No payment plan on this quote.")
     try:
@@ -486,7 +491,7 @@ def order_bill_to_account(request, lead_id):
     from apps.billing.models import AccountGroup
 
     lead = get_object_or_404(Lead, pk=lead_id)
-    if refused := _draft_refused(lead):
+    if refused := _setup_refused(lead):
         return refused
     raw = request.POST.get("group", "")
     group = (
@@ -520,7 +525,7 @@ def order_awaiting_account(request, lead_id):
     """Turn "Waiting on billing account" on (`on=1`) or off; answers the Payment button's
     new label and state."""
     lead = get_object_or_404(Lead, pk=lead_id)
-    if refused := _draft_refused(lead):
+    if refused := _setup_refused(lead):
         return refused
     try:
         services.set_awaiting_account(lead, request.POST.get("on") == "1")
