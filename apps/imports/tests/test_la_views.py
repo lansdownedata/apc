@@ -136,6 +136,18 @@ def test_largest_orders_read_in_the_staff_date_style(client, admin):
     assert day.isoformat() not in section
 
 
+def test_the_upload_page_uses_the_styled_drop_zone(client, admin):
+    import re
+
+    page = client.get(reverse("la_import")).content.decode()
+    for name in ("trip_report", "address_report"):
+        zone = rf'<label[^>]*border-dashed[^>]*>(?:(?!</label>).)*name="{name}"'
+        assert re.search(zone, page, re.S), name
+        tag = re.search(rf'<input[^>]*name="{name}"[^>]*>', page).group(0)
+        assert 'type="file"' in tag and 'accept=".csv"' in tag and "sr-only" in tag
+    assert page.count("Drop a .csv file") == 2
+
+
 def test_an_imported_trip_shows_no_zero_rate_and_its_la_hours(client, admin):
     from .la_helpers import apply_all
 

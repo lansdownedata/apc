@@ -13,18 +13,14 @@ same day, and open the preview. Earlier runs are listed below, newest first.
 
   <form method="post" enctype="multipart/form-data" class="mt-6 grid gap-3" x-data="{ busy: false }" @submit="busy = true">
     {% csrf_token %}
-    <label class="grid gap-1 text-[12.5px]">
+    <div class="grid gap-1.5 text-[12.5px]">
       <span class="font-semibold text-ink">Trip report</span>
-      <span class="text-muted">The 28-column export with Status, Trip Total and Affiliate Total Net Pay.</span>
-      <input type="file" name="trip_report" accept=".csv" required
-             class="mt-1 text-[12.5px] text-ink file:mr-3 file:rounded-full file:border-0 file:bg-surface2 file:px-3.5 file:py-1.5 file:text-[12px] file:font-semibold file:text-ink hover:file:bg-goldl focus-gold rounded">
-    </label>
-    <label class="grid gap-1 text-[12.5px]">
+      {% include "imports/_file_drop.html" with name="trip_report" field_id="la-trip-report" accept=".csv" aria_label="Trip report" hint="The 28-column export with Status, Trip Total and Affiliate Total Net Pay." required=1 %}
+    </div>
+    <div class="grid gap-1.5 text-[12.5px]">
       <span class="font-semibold text-ink">Address report</span>
-      <span class="text-muted">The 53-column export with the split addresses, flights, payment status and Affiliate Name.</span>
-      <input type="file" name="address_report" accept=".csv" required
-             class="mt-1 text-[12.5px] text-ink file:mr-3 file:rounded-full file:border-0 file:bg-surface2 file:px-3.5 file:py-1.5 file:text-[12px] file:font-semibold file:text-ink hover:file:bg-goldl focus-gold rounded">
-    </label>
+      {% include "imports/_file_drop.html" with name="address_report" field_id="la-address-report" accept=".csv" aria_label="Address report" hint="The 53-column export with the split addresses, flights, payment status and Affiliate Name." required=1 %}
+    </div>
     <div>
       <button type="submit" :disabled="busy"
               class="btn-gold text-[12.5px] font-semibold rounded-full px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold focus-visible:ring-offset-2">
