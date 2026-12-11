@@ -204,6 +204,10 @@ SPECS: list[ModelSpec] = [
             "revenue_status",
             "recognized_at",
             "recognized_amount",
+            # Money bookkeeping for Restore trip; the refunds themselves are logged.
+            "cancel_refund",
+            "cancel_refund_whole",
+            "restored_by",
             "circling_source",
             "route_geometry",
             "route_signature",
@@ -216,11 +220,15 @@ SPECS: list[ModelSpec] = [
             "circling_at": "Circling",
             "cancel_reason": "Cancel reason",
             "cancel_covid": "COVID-19",
+            "restored_at": "Restored",
             "customer_reference": "Customer reference",
         },
         parents=_reservation_parents,
         label=_reservation_label,
-        sentences={"customer_confirmed_at": "Confirmed the trip"},
+        sentences={
+            "customer_confirmed_at": "Confirmed the trip",
+            "restored_at": "Restored the cancelled trip",
+        },
     ),
     ModelSpec(
         model="reservations.TripExtra",

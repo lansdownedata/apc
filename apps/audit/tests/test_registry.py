@@ -331,7 +331,8 @@ def test_sentences_name_the_customer_and_affiliate_actions():
     assert lead["accepted_terms_at"] == "Accepted the terms (version {accepted_terms_version})"
     assert lead["fees_acknowledged_at"] == "Acknowledged the cleaning fee and overtime terms"
     assert registry.spec_for(Reservation).sentences == {
-        "customer_confirmed_at": "Confirmed the trip"
+        "customer_confirmed_at": "Confirmed the trip",
+        "restored_at": "Restored the cancelled trip",
     }
     assert registry.spec_for(Assignment).sentences == {
         "affiliate_confirmed_at": "Confirmed the trip"
