@@ -90,7 +90,8 @@ def test_overtime_and_extras_are_lines_and_the_page_total_follows(client):
     assert "Overtime (1 hr)" in body and "200.00" in body
     assert "Tolls" in body and "12.50" in body
     assert "812.50" in body  # 600 + 200 + 12.50, live
-    assert "300.00" in body  # the deposit still reads the snapshot: 50% of 600
+    # Nothing is paid or held yet, so the deposit follows the edit: 50% of 812.50.
+    assert "406.25" in body
 
 
 def test_the_leads_list_costs_the_same_with_twenty_priced_trips(client):

@@ -396,6 +396,52 @@ def acknowledge_fees(lead: Lead, *, ip: str) -> bool:
     return bool(stamped)
 
 
+# What `Reservation.line_total` (and so `Lead.quote_total`) reads; `revenue_status` because a
+# trip refunded on cancel (Reversed) drops out of the total.
+PRICE_FIELDS = frozenset(
+    {
+        "rate",
+        "hours",
+        "min_hours",
+        "trip_type",
+        "travel_hours",
+        "garage_hours",
+        "discount_pct",
+        "discount_flat",
+        "gratuity_pct",
+        "gratuity_flat",
+        "overtime_hours",
+        "extras_total",
+        "revenue_status",
+    }
+)
+
+
+def refresh_deposit_basis(lead_id: int) -> None:
+    """Keep an open deposit plan's `quote_total` snapshot on the order's live total.
+
+    The deposit is a share of that snapshot. Send quote and a pay-link send take it, but a
+    trip edited, added or removed afterwards left the deposit worked out from the old total.
+    Until money moves (`payments.services._deposit_still_open`: New or Quoted, nothing paid,
+    held or collected) the snapshot follows every trip change; after that it is what the
+    customer agreed to and stays. Called from the `Reservation` signals in `signals.py`."""
+    from apps.payments.services import _deposit_still_open
+
+    from .models import Lead
+
+    plan = (
+        PaymentPlan.objects.select_related("lead")
+        .filter(lead_id=lead_id, lead__status__in=[Lead.Status.NEW, Lead.Status.QUOTED])
+        .first()
+    )
+    if plan is None or not _deposit_still_open(plan.lead, plan):
+        return
+    total = plan.lead.quote_total
+    if total != plan.quote_total:
+        plan.quote_total = total
+        plan.save(update_fields=["quote_total", "updated_at"])
+
+
 class LeadStateError(Exception):
     """A lead cannot make the status change asked of it; the message says why."""
 
