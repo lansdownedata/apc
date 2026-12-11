@@ -538,3 +538,44 @@ def test_a_late_failure_never_overwrites_a_charge_that_went_through(kind, status
     assert plan.fail_reason == ""
     assert plan.lead.has_alert is False
     assert not Notification.objects.filter(lead=plan.lead).exists()
+
+
+def test_a_declined_pay_page_balance_attempt_leaves_the_scheduled_balance_alone():
+    """The customer (or staff in the Payment element) sees the decline on the page and
+    tries again. Only an off-session charge — the cron's or a retry — fails the balance; a
+    scheduled balance stays scheduled, so the 30-day charge still runs."""
+    from apps.notifications.models import Notification
+
+    plan = PaymentPlanFactory(
+        quote_total=Decimal("2670.00"), balance_status=PaymentPlan.BalanceStatus.SCHEDULED
+    )
+    charge = plan.record_charge(kind=Charge.Kind.BALANCE, amount=Decimal("1335.00"))
+    charge.stripe_payment_intent_id = "pi_page"
+    charge.stripe_client_secret = "pi_page_secret"
+    charge.save(update_fields=["stripe_payment_intent_id", "stripe_client_secret"])
+
+    webhooks.process_stripe_event(_failed_event(plan, "pi_page"))
+
+    charge.refresh_from_db()
+    plan.refresh_from_db()
+    plan.lead.refresh_from_db()
+    assert charge.status == Charge.Status.FAILED
+    assert plan.balance_status == PaymentPlan.BalanceStatus.SCHEDULED
+    assert plan.lead.has_alert is False
+    assert not Notification.objects.filter(lead=plan.lead).exists()
+
+
+def test_an_off_session_balance_decline_still_fails_the_balance():
+    plan = PaymentPlanFactory(
+        quote_total=Decimal("2670.00"), balance_status=PaymentPlan.BalanceStatus.SCHEDULED
+    )
+    charge = plan.record_charge(kind=Charge.Kind.BALANCE, amount=Decimal("1335.00"))
+    charge.stripe_payment_intent_id = "pi_cron"
+    charge.save(update_fields=["stripe_payment_intent_id"])
+
+    webhooks.process_stripe_event(_failed_event(plan, "pi_cron"))
+
+    charge.refresh_from_db()
+    plan.refresh_from_db()
+    assert charge.status == Charge.Status.FAILED
+    assert plan.balance_status == PaymentPlan.BalanceStatus.FAILED

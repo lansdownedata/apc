@@ -3,6 +3,7 @@
 import logging
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 
 from apps.notifications.models import Notification
 
@@ -153,10 +154,13 @@ def _balance_failed(intent) -> None:
         # An earlier attempt's failure arriving after the same intent succeeded or was
         # authorized (Stripe does not promise order): the money is real, nothing failed.
         return
-    if kind == Charge.Kind.DEPOSIT:
+    if kind == Charge.Kind.DEPOSIT or (kind == Charge.Kind.BALANCE and _on_page(plan, intent)):
         # PAY-03: a deposit attempt fails with the customer on the pay page, who sees the
         # error and tries again. Record the attempt; the balance, the lead's alert and the
-        # staff bell are no business of it.
+        # staff bell are no business of it. The same goes for a balance paid on the pay
+        # page or the staff Payment element: only an off-session charge (the 30-day run,
+        # Retry balance, Charge card) fails the balance, so one typo on a page can't take
+        # a scheduled balance off the run.
         _mark_failed(plan, pi_id, intent)
         return
     # A final bill or a trip charge is money on top of a booked balance that may well be
@@ -192,6 +196,21 @@ def _balance_failed(intent) -> None:
         Notification.notify(
             plan.lead, Notification.Kind.BALANCE_FAILED, title=default, detail=reason
         )
+
+
+def _on_page(plan, intent) -> bool:
+    """The intent is an on-session one, confirmed on a page by whoever is looking at it:
+    its row carries the client secret `services.open_intent_for` hands the page. An
+    off-session charge's row never has one."""
+    match = Q()
+    if intent.get("id"):
+        match |= Q(stripe_payment_intent_id=intent["id"])
+    charge_id = str((intent.get("metadata") or {}).get("charge_id") or "")
+    if charge_id.isdigit():
+        match |= Q(pk=int(charge_id))
+    if not match:
+        return False
+    return plan.charges.filter(match).exclude(stripe_client_secret="").exists()
 
 
 def _mark_failed(plan, pi_id, intent, *, reason: str = "") -> None:
