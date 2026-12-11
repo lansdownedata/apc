@@ -444,6 +444,7 @@ def _transport(
         identifier=address,
         channel_type=PODIUM_CHANNEL[channel],
         body=_podium_text(row, channel, texts),
+        internal=row.audience == _A.STAFF,
     )
     return _uid(resp)
 
@@ -1010,17 +1011,23 @@ def _due():
 def _send_batch(due) -> int:
     """Send a batch of due rows; returns the count sent.
 
-    With the go-live switch off (APC-90), each due row is closed as SKIPPED with the reason
-    rather than left SCHEDULED: left alone they would pile up and all send at once, weeks
-    stale, the moment the switch flips. A row someone holds the lease on (a click sending it
-    right now) is left to them. One bad row never stops the rest."""
+    With the go-live switch off (APC-90), each due row for a customer, planner, affiliate
+    or driver is closed as SKIPPED with the reason rather than left SCHEDULED: left alone
+    they would pile up and all send at once, weeks stale, the moment the switch flips.
+    Staff rows still go, as internal mail (`apps.core.outbound`). A row someone holds the
+    lease on (a click sending it right now) is left to them. One bad row never stops the
+    rest."""
     if not outbound.enabled():
-        held = due.filter(updated_at__lte=timezone.now()).update(
-            status=TouchPoint.Status.SKIPPED, error=OUTBOUND_OFF, updated_at=timezone.now()
+        staff_keys = MessageTemplate.objects.filter(audience=_A.STAFF).values("key")
+        staff = Q(message__audience=_A.STAFF) | Q(message__isnull=True, kind__in=staff_keys)
+        held = (
+            due.filter(updated_at__lte=timezone.now())
+            .exclude(staff)
+            .update(status=TouchPoint.Status.SKIPPED, error=OUTBOUND_OFF, updated_at=timezone.now())
         )
         if held:
             logger.info("outbound off: %d due touch-point(s) skipped, not sent", held)
-        return 0
+        due = due.filter(staff)
 
     config = NotificationConfig.load()
     master = config.enabled

@@ -1040,6 +1040,45 @@ def test_outbound_off_closes_due_rows_unsent(settings):
     assert later.status == TouchPoint.Status.SCHEDULED
 
 
+def test_outbound_off_still_sends_staff_rows_as_internal_mail(settings):
+    """The go-live switch keeps customers and affiliates from hearing from us; the office
+    still gets its own messages (`apps.core.outbound`)."""
+    settings.OUTBOUND_ENABLED = False
+    lead = _booked()
+    staff = _tp(
+        _added(audience=MessageTemplate.Audience.STAFF, staff_emails=["ops@apc.test"]), lead
+    )
+    customer = _tp(_added(), lead)
+
+    with patch(SEND) as send, patch(POSTMARK, return_value="pm-1") as mail:
+        assert sender.run_touchpoints() == 1
+
+    send.assert_not_called()
+    assert mail.call_args.kwargs["to"] == "ops@apc.test"
+    assert mail.call_args.kwargs["internal"] is True
+    staff.refresh_from_db()
+    customer.refresh_from_db()
+    assert staff.status == TouchPoint.Status.SENT
+    assert (customer.status, customer.error) == (TouchPoint.Status.SKIPPED, sender.OUTBOUND_OFF)
+
+
+def test_a_staff_text_goes_as_internal():
+    lead = _booked()
+    row = _added(audience=MessageTemplate.Audience.STAFF, send_email=False)
+    tp = _tp(row, lead)
+    ops = Recipient(
+        name="Ops", label="Ops (staff)", phone="+12025550199", email="", contact_id=None
+    )
+
+    with (
+        patch.object(sender, "_people", return_value=[ops]),
+        patch(SEND, side_effect=_ok) as send,
+    ):
+        sender.deliver(tp)
+
+    assert send.call_args.kwargs["internal"] is True
+
+
 def test_one_bad_row_never_kills_the_run():
     lead = _booked()
     bad = _tp(_added(), lead)
