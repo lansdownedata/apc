@@ -13,6 +13,7 @@ booked totals, never the processing sequence.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import date, time
@@ -22,7 +23,6 @@ import stripe
 from django.db import transaction
 from django.db.models import Q, Sum
 
-from apps.leads.models import Lead
 from apps.notifications.models import Notification
 from apps.reservations.models import TripExtra, TripReview
 
@@ -62,29 +62,19 @@ def _sum(qs) -> Decimal:
 
 
 def _prepaid(lead_ids: Collection[int]) -> dict[int, Decimal]:
-    """`order_prepaid` for many orders in one query; an order with no money is absent.
-    Money paid in LimoAnywhere before the order came in (APC-146) is the order's too."""
-    c = "payment__charges__"
-    counted = Q(**{f"{c}status": Charge.Status.SUCCEEDED}) & (
-        Q(**{f"{c}kind__in": PREPAID_KINDS})
-        | Q(**{f"{c}kind": Charge.Kind.REFUND, f"{c}reservation__isnull": True})
-    )
-    refund = Q(**{f"{c}kind": Charge.Kind.REFUND})
+    """`order_prepaid` for many orders in one query; an order with no money is absent."""
     rows = (
-        Lead.objects.filter(pk__in=lead_ids)
-        .annotate(
-            paid=Sum(f"{c}amount", filter=counted & ~refund),
-            back=Sum(f"{c}amount", filter=counted & refund),
-        )
-        .filter(Q(paid__isnull=False) | Q(back__isnull=False) | Q(paid_outside_amount__gt=0))
-        .values_list("pk", "paid", "back", "paid_outside_amount")
+        Charge.objects.filter(plan__lead_id__in=lead_ids, status=Charge.Status.SUCCEEDED)
+        .filter(Q(kind__in=PREPAID_KINDS) | Q(kind=Charge.Kind.REFUND, reservation__isnull=True))
+        .values("plan__lead_id", "kind")
+        .annotate(total=Sum("amount"))
         .order_by()
     )
-    net = {}
-    for pk, paid, back, outside in rows:
-        amount = Decimal(paid or 0) - Decimal(back or 0) + Decimal(outside or 0)
-        net[pk] = max(amount.quantize(_CENTS), ZERO)
-    return net
+    net: defaultdict[int, Decimal] = defaultdict(Decimal)
+    for row in rows:
+        amount = Decimal(row["total"]).quantize(_CENTS)
+        net[row["plan__lead_id"]] += -amount if row["kind"] == Charge.Kind.REFUND else amount
+    return {pk: max(amount, ZERO) for pk, amount in net.items()}
 
 
 def order_prepaid(lead) -> Decimal:
@@ -114,11 +104,23 @@ def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
         ).values_list("reservation_id", "prepaid_share")
     )
     by_lead: dict[int, list[tuple]] = {pk: [] for pk in lead_ids}
-    for lead_id, pk, day, clock, status, booked in Reservation.objects.filter(
+    # A trip's own money paid in LimoAnywhere (APC-146) is its share first, never pooled.
+    outside: dict[int, Decimal] = {}
+    for lead_id, pk, day, clock, status, booked, paid_there in Reservation.objects.filter(
         lead_id__in=lead_ids
-    ).values_list("lead_id", "pk", "pickup_date", "pickup_time", "trip_status", "booked_total"):
+    ).values_list(
+        "lead_id",
+        "pk",
+        "pickup_date",
+        "pickup_time",
+        "trip_status",
+        "booked_total",
+        "paid_outside_amount",
+    ):
         # An undated trip (a quote still being built) sorts last; it has no booked total.
         by_lead[lead_id].append((day or date.max, clock or time.max, pk, status, booked))
+        if paid_there:
+            outside[pk] = Decimal(paid_there)
 
     out: dict[int, dict[int, Decimal]] = {}
     for lead_id, trips in by_lead.items():
@@ -127,17 +129,21 @@ def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
         shares: dict[int, Decimal] = {}
         for _, _, pk, _, _ in trips:
             if pk in frozen:
-                take = min(pool, Decimal(frozen[pk]))
-                shares[pk] = take.quantize(_CENTS)
+                own = min(outside.get(pk, ZERO), Decimal(frozen[pk]))
+                take = min(pool, Decimal(frozen[pk]) - own)
+                shares[pk] = (own + take).quantize(_CENTS)
                 pool -= take
         for _, _, pk, status, booked in trips:
             if pk in shares:
                 continue
+            # Money paid in LimoAnywhere stays on its trip, even a cancelled one: it goes
+            # back through LimoAnywhere, never to a sibling.
+            own = min(outside.get(pk, ZERO), Decimal(booked or 0))
             if status in nothing:
-                shares[pk] = ZERO
+                shares[pk] = own.quantize(_CENTS)
                 continue
-            take = min(pool, Decimal(booked or 0))
-            shares[pk] = take.quantize(_CENTS)
+            take = min(pool, Decimal(booked or 0) - own)
+            shares[pk] = (own + take).quantize(_CENTS)
             pool -= take
         out[lead_id] = shares
     return out

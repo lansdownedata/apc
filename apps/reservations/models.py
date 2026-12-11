@@ -302,6 +302,9 @@ class Reservation(TimeStampedModel):
         blank=True,
         on_delete=models.SET_NULL,
     )
+    # What LimoAnywhere was paid for this trip before it came in (APC-146): the trip's own
+    # prepaid money, ahead of any share of the order's deposit or balance.
+    paid_outside_amount = MoneyField()
 
     class Meta:
         ordering = ["sort_order", "id"]

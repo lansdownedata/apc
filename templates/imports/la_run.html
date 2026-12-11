@@ -164,16 +164,16 @@ runs in batches (tripImport() in static/js/app.js) and reloads when done. Undo a
     {% else %}<p class="text-[12.5px] text-muted">{{ confirm_message }}</p>{% endif %}
     {% elif run.status == "applied" %}
     <p class="text-[12.5px] text-muted">Imported {{ run.applied_at|staff_datetime:"M j, Y" }} {{ run.applied_at|date:"T" }}{% if run.applied_by %} by {{ run.applied_by.get_full_name|default:run.applied_by.email }}{% endif %} · {{ counts.contacts_created|default:0|intcomma }} new customers · {{ counts.vendors_created|default:0|intcomma }} new vendors</p>
+    {% elif run.status == "undoing" %}
+    <p class="text-[12.5px] text-ink">The undo stopped part way. Finish it to remove the rest.</p>
     {% elif run.status == "undone" %}
     <p class="text-[12.5px] text-muted">This import was undone. Its orders, trips and the customers and vendors it created are gone.</p>
     {% endif %}
     {% if can_undo %}
-    <form method="post" action="{% url 'la_undo' run.pk %}" x-ref="undo" class="ml-auto">
-      {% csrf_token %}
-      <button type="button"
-              @click="$store.modal.confirm({ variant: 'danger', title: 'Undo this import?', message: 'Deletes every order and trip it created, and the customers and vendors it created that nothing else uses. Refused if any of them has a payment, an invoice or a change since.', confirmText: 'Undo import', onConfirm: () => $refs.undo.submit() })"
-              class="text-[12.5px] font-semibold rounded-full px-3.5 py-2 ring-1 ring-line bg-surface hover:bg-surface2 text-danger focus-gold">Undo this import</button>
-    </form>
+    <div class="ml-auto" x-data="tripImport({ pending: 0, applyUrl: '{% url 'la_undo' run.pk %}', variant: 'danger', title: 'Undo this import?', message: 'Deletes every order and trip it created, and the customers and vendors it created that nothing else uses. Refused if any of them has a payment, an invoice or a change since.', confirmText: 'Undo import', failTitle: 'The undo stopped' })">
+      <button type="button" @click="confirm()"
+              class="text-[12.5px] font-semibold rounded-full px-3.5 py-2 ring-1 ring-line bg-surface hover:bg-surface2 text-danger focus-gold">{% if run.status == "undoing" %}Finish undoing{% else %}Undo this import{% endif %}</button>
+    </div>
     {% endif %}
   </div>
   {% else %}

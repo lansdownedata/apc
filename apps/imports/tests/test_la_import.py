@@ -370,3 +370,30 @@ def test_every_write_carries_the_runs_audit_id(user):
         .filter(order_id=Lead.objects.get().pk)
         .exists()
     )
+
+
+def test_a_second_run_waits_while_another_is_importing(user):
+    first = preview([trip_pair("50001", -30), trip_pair("50002", -60)], user=user)
+    second = preview([trip_pair("50001", -30)], user=user)
+    la_import.apply_batch(first.pk, user=user, max_trips=1)
+    with pytest.raises(ApplyRefused, match="Another LimoAnywhere import"):
+        la_import.apply_batch(second.pk, user=user)
+
+
+def test_past_due_messages_are_skipped_even_with_the_switch_off(user):
+    from apps.messaging import events
+    from apps.messaging.models import NotificationConfig
+
+    config = NotificationConfig.load()
+    config.enabled = False
+    config.save()
+    apply_all(preview([trip_pair("50001", 1)], user=user), user)
+    lead = Lead.objects.get()
+    config.enabled = True
+    config.save()
+    events.schedule_dates(lead, send_inline=False)
+    due = TouchPoint.objects.filter(
+        lead=lead, status="scheduled", scheduled_for__lte=datetime.now(UTC)
+    )
+    assert not due.exists()
+    assert TouchPoint.objects.filter(lead=lead, status="skipped").exists()

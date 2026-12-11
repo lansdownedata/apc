@@ -443,6 +443,7 @@ def _trip(ctx: _Context, lead: Lead, trip: dict, index: int, past: bool) -> Rese
         customer_reference=trip["po"],
         trip_status=status,
         imported_run=ctx.run,
+        paid_outside_amount=_paid_outside(trip, past),
         booked_total=total,
         extras_total=total,
         affiliate_cost=net_pay if vendor else ZERO,
@@ -519,16 +520,69 @@ def _create_order(ctx: _Context, trips: list[dict]) -> Lead:
     return lead
 
 
+def set_paid_outside(lead: Lead, amount: Decimal) -> None:
+    """Correct what an order paid in LimoAnywhere: the order's figure, and each trip's share
+    of it, filled in pickup order up to each trip's booked total. Every row is saved, so
+    the change is audited."""
+    lead.paid_outside_amount = amount
+    lead.paid_outside_source = SOURCE if amount else ""
+    lead.paid_outside_at = timezone.now() if amount else None
+    lead.save(
+        update_fields=[
+            "paid_outside_amount",
+            "paid_outside_source",
+            "paid_outside_at",
+            "updated_at",
+        ]
+    )
+    left = amount
+    for trip in lead.reservations.order_by("pickup_date", "pickup_time", "pk"):
+        share = min(left, Decimal(trip.booked_total or 0))
+        left -= share
+        if trip.paid_outside_amount != share:
+            trip.paid_outside_amount = share
+            trip.save(update_fields=["paid_outside_amount", "updated_at"])
+
+
 def _skip_late_messages(lead: Lead, now: datetime) -> None:
     """A live order runs its time-based messages from now on: those whose moment has passed
     are skipped, never sent late. No event message fires on import."""
     from apps.messaging import events
     from apps.messaging.models import TouchPoint
 
-    events.schedule_dates(lead, send_inline=False)
+    # Made even with the master switch off, so a later reschedule finds them closed rather
+    # than making them afresh and sending them late.
+    events.schedule_dates(lead, send_inline=False, master=True)
     TouchPoint.objects.filter(
         lead=lead, status=TouchPoint.Status.SCHEDULED, scheduled_for__lte=now
     ).update(status=TouchPoint.Status.SKIPPED, error=SKIPPED_LATE)
+
+
+ANOTHER_RUNNING = "Another LimoAnywhere import is running. Let it finish, then import this one."
+
+
+def _lock_la_runs(run_pk: int) -> ImportRun:
+    """Lock every LimoAnywhere run, always in the same order, and return `run_pk`'s. Two
+    runs of the same files can then never create orders at the same moment: the second
+    waits, and then finds the Conf#s the first made."""
+    runs = list(
+        ImportRun.objects.select_for_update()
+        .filter(screen=ImportRun.Screen.LA_TRIPS)
+        .order_by("pk")
+        .only("pk")
+    )
+    if not any(r.pk == run_pk for r in runs):
+        runs.append(ImportRun.objects.select_for_update().get(pk=run_pk))
+    return ImportRun.objects.get(pk=run_pk)
+
+
+def _another_busy(run: ImportRun) -> bool:
+    busy = (ImportRun.Status.APPLYING, ImportRun.Status.UNDOING)
+    return (
+        ImportRun.objects.filter(screen=ImportRun.Screen.LA_TRIPS, status__in=busy)
+        .exclude(pk=run.pk)
+        .exists()
+    )
 
 
 def apply_batch(
@@ -539,9 +593,11 @@ def apply_batch(
     finds the orders made. Every write is credited to `user` under cid "import-<run id>"."""
     started = time.monotonic()
     with transaction.atomic():
-        run = ImportRun.objects.select_for_update().get(pk=run_pk)
+        run = _lock_la_runs(run_pk)
         if run.screen != ImportRun.Screen.LA_TRIPS:
             raise ApplyRefused(NOT_APPLICABLE)
+        if run.status == ImportRun.Status.PREVIEWED and _another_busy(run):
+            raise ApplyRefused(ANOTHER_RUNNING)
         if run.status == ImportRun.Status.APPLIED:
             raise ApplyRefused(ALREADY_APPLIED)
         if run.status not in (ImportRun.Status.PREVIEWED, ImportRun.Status.APPLYING):
@@ -660,40 +716,100 @@ def _undo_refusal(run: ImportRun, lead_ids: list[int], trip_ids: list[int]) -> s
     return ""
 
 
-def undo(run_pk: int, *, user) -> None:
-    """Delete the orders, trips, coverage and vendor payables the run created, and the
-    contacts and vendors it created that nothing else uses, in one audit context. Refused
-    (ApplyRefused, with the reason) once any of it took a payment, an invoice, processing,
-    a message, or a change made outside the import."""
+UNDO_ORDERS_PER_STEP = 25
+
+
+def _unused(obj, ignore: tuple = ()) -> bool:
+    """Nothing else points at `obj`: deleting it would take, empty or block nothing but the
+    `ignore` models' rows (a contact's own phone row, made with it)."""
+    from django.db import router
+    from django.db.models.deletion import Collector, ProtectedError, RestrictedError
+
+    collector = Collector(using=router.db_for_write(type(obj)))
+    try:
+        collector.collect([obj])
+    except (ProtectedError, RestrictedError):
+        return False
+    # Rows another table would have emptied (SET_NULL): querysets, possibly empty.
+    for batches in collector.field_updates.values():
+        for rows in batches:
+            if rows.exists() if hasattr(rows, "exists") else rows:
+                return False
+    skip = (type(obj), *ignore)
+    if any(instances for model, instances in collector.data.items() if model not in skip):
+        return False
+    return not any(qs.exists() for qs in collector.fast_deletes if qs.model not in skip)
+
+
+def _delete_orders(lead_ids: list[int]) -> None:
+    trip_ids = list(Reservation.objects.filter(lead_id__in=lead_ids).values_list("pk", flat=True))
+    # Queryset deletes send each row's delete signal, so every one is logged.
+    AffiliatePayable.objects.filter(assignment__reservation_id__in=trip_ids).delete()
+    Assignment.objects.filter(reservation_id__in=trip_ids).delete()
+    Lead.objects.filter(pk__in=lead_ids).delete()
+
+
+def _delete_created(run: ImportRun) -> None:
+    """The contacts and vendors the run made, where nothing else has come to use them."""
+    from apps.contacts.models import ContactPhone
+
+    created = run.lookups.get("created", {})
+    for contact in Contact.objects.filter(pk__in=created.get("customers", {}).values()):
+        if _unused(contact, ignore=(ContactPhone,)):
+            contact.delete()
+    for vendor in Vendor.objects.filter(pk__in=created.get("vendors", {}).values()):
+        if _unused(vendor):
+            vendor.delete()
+
+
+def undo_batch(run_pk: int, *, user, budget: float = BUDGET_SECONDS, max_orders: int = 400) -> dict:
+    """Delete the run's orders (with their trips, coverage and vendor payables) for about
+    `budget` seconds, at least one step per call; the page calls it until done. The last
+    call deletes the contacts and vendors the run made that nothing else uses. Refused
+    (ApplyRefused, with the reason) while any order left took a payment, an invoice,
+    processing, a message, or a change made outside the import."""
+    started = time.monotonic()
     with transaction.atomic():
-        run = ImportRun.objects.select_for_update().get(pk=run_pk)
+        run = _lock_la_runs(run_pk)
         if run.screen != ImportRun.Screen.LA_TRIPS or run.status not in (
             ImportRun.Status.APPLIED,
             ImportRun.Status.APPLYING,
+            ImportRun.Status.UNDOING,
         ):
             raise ApplyRefused(UNDO_NOT_APPLIED)
-        leads = Lead.objects.filter(imported_run=run)
-        lead_ids = list(leads.values_list("pk", flat=True))
+        lead_ids = list(
+            Lead.objects.filter(imported_run=run).order_by("pk").values_list("pk", flat=True)
+        )
         trip_ids = list(
             Reservation.objects.filter(lead_id__in=lead_ids).values_list("pk", flat=True)
         )
         refusal = _undo_refusal(run, lead_ids, trip_ids)
         if refusal:
             raise ApplyRefused(refusal)
-        created = run.lookups.get("created", {})
+        run.status = ImportRun.Status.UNDOING
+        done = 0
         with audit_context(
             actor=user, source=f"undo import: {run.filename}", cid=f"import-{run.pk}"
         ):
-            # Queryset deletes send each row's delete signal, so every one is logged.
-            AffiliatePayable.objects.filter(assignment__reservation_id__in=trip_ids).delete()
-            Assignment.objects.filter(reservation_id__in=trip_ids).delete()
-            leads.delete()
-            Contact.objects.filter(pk__in=created.get("customers", {}).values()).exclude(
-                leads__isnull=False
-            ).delete()
-            Vendor.objects.filter(pk__in=created.get("vendors", {}).values()).exclude(
-                assignments__isnull=False
-            ).delete()
-        run.status = ImportRun.Status.UNDONE
-        run.counts = run.counts | {"undone_at": timezone.now().isoformat(), "undone_by": user.pk}
+            while lead_ids and done < max_orders:
+                if done and time.monotonic() - started >= budget:
+                    break
+                step = lead_ids[: min(UNDO_ORDERS_PER_STEP, max_orders - done)]
+                _delete_orders(step)
+                lead_ids = lead_ids[len(step) :]
+                done += len(step)
+            if not lead_ids:
+                _delete_created(run)
+                run.status = ImportRun.Status.UNDONE
+                run.counts = run.counts | {
+                    "undone_at": timezone.now().isoformat(),
+                    "undone_by": user.pk,
+                }
         run.save(update_fields=["status", "counts", "updated_at"])
+    return {"done": not lead_ids, "applied": done, "remaining": len(lead_ids)}
+
+
+def undo(run_pk: int, *, user) -> None:
+    """The whole undo in one go (tests, the shell); the page steps through `undo_batch`."""
+    while not undo_batch(run_pk, user=user)["done"]:
+        pass

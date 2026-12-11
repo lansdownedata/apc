@@ -96,7 +96,8 @@ def test_mapping_saves_a_choice_and_apply_imports(client, admin):
 def test_undo_from_the_page(client, admin):
     run = preview([trip_pair("50001", -30)], user=admin)
     client.post(reverse("la_apply", args=[run.pk]))
-    client.post(reverse("la_undo", args=[run.pk]))
+    response = client.post(reverse("la_undo", args=[run.pk]))
+    assert response.json() == {"done": True, "applied": 1, "remaining": 0}
     run.refresh_from_db()
     assert run.status == ImportRun.Status.UNDONE and not Lead.objects.exists()
 

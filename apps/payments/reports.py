@@ -338,7 +338,8 @@ def unpaid_deposit_leads(today: date | None = None, rng: DateRange | None = None
     leads = (
         Lead.objects.filter(status=Lead.Status.BOOKED, billing_group__isnull=True)
         .exclude(contact__company__is_affiliate_account=True)
-        .exclude(imported_run__isnull=False)  # LimoAnywhere orders took no deposit (APC-146)
+        # A LimoAnywhere order took no deposit; one still owed money waits on an account.
+        .exclude(imported_run__isnull=False, awaiting_billing_account=False)
         .filter(Q(payment__isnull=True) | unpaid)
     )
     if rng is None:

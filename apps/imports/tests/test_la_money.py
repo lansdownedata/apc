@@ -103,7 +103,9 @@ def test_an_owner_admin_corrects_the_amount_and_it_is_logged(client, importer):
     client.post(url, {"amount": "1500.00"})
     lead.refresh_from_db()
     assert lead.paid_outside_amount == Decimal("1500.00")
-    entry = AuditEntry.objects.filter(order_id=lead.pk).exclude(cid__startswith="import-").get()
+    changed = AuditEntry.objects.filter(order_id=lead.pk).exclude(cid__startswith="import-")
+    entry = changed.get(content_type__model="lead")
+    assert changed.filter(content_type__model="reservation").exists()
     assert "paid_outside_amount" in entry.changes
     page = client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
     assert "Paid in LimoAnywhere" in page and "data-paid-outside" in page
@@ -123,3 +125,56 @@ def test_agents_cannot_change_it(client, importer):
     client.force_login(UserFactory(role=User.Role.AGENT))
     response = client.post(reverse("la_paid_outside", args=[lead.pk]), {"amount": "1"})
     assert response.status_code == 403
+
+
+def test_each_trip_keeps_what_was_paid_for_it(importer):
+    lead = importer(
+        trip_pair("50001", 20, **{"Payment Status": "BILLED", "Total Payments": "0.00"}),
+        trip_pair("50002", 21, **{"Payment Status": "PAID"}),
+    )
+    first, second = lead.reservations.order_by("pickup_date")
+    assert trip_money.money_for(first).allocated == Decimal("0.00")
+    assert trip_money.money_for(second).allocated == TOTAL
+    assert billable_amount(first) == TOTAL
+    assert billable_amount(second) == Decimal("0.00")
+
+
+def test_a_live_imported_order_that_owes_is_on_the_unpaid_deposit_report(importer):
+    from apps.payments.reports import unpaid_deposit_leads
+
+    owing = importer(trip_pair("50001", 5, **{"Payment Status": "UNPAID", "Total Payments": "0"}))
+    paid = importer(trip_pair("50002", 6))
+    leads = {lead.pk for lead in unpaid_deposit_leads()}
+    assert owing.pk in leads and paid.pk not in leads
+
+
+def test_correcting_the_amount_moves_it_onto_the_trips(client, importer):
+    lead = importer(trip_pair("50001", -30), trip_pair("50002", -29))
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+    client.post(reverse("la_paid_outside", args=[lead.pk]), {"amount": "2000.00"})
+    first, second = lead.reservations.order_by("pickup_date")
+    assert trip_money.money_for(first).allocated == TOTAL
+    assert trip_money.money_for(second).allocated == Decimal("2000.00") - TOTAL
+
+
+def test_revenue_on_a_live_imported_trip_is_only_what_the_portal_is_owed(importer):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.payments import tasks
+    from apps.payments.models import JournalEntry
+    from apps.reservations.models import Reservation
+
+    lead = importer(
+        trip_pair("50001", 20, **{"Payment Status": "BILLED", "Total Payments": "200.00"})
+    )
+    trip = lead.reservations.get()
+    Reservation.objects.filter(pk=trip.pk).update(
+        pickup_date=timezone.localdate() - timedelta(days=1),
+        trip_status=Reservation.TripStatus.DONE,
+    )
+    tasks.recognize_due_revenue()
+    entry = JournalEntry.objects.get(reservation=trip, kind=JournalEntry.Kind.REVENUE_RECOGNIZED)
+    recognised = sum(line.credit for line in entry.lines.all())
+    assert recognised == TOTAL - Decimal("200.00")

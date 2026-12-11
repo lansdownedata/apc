@@ -1130,7 +1130,7 @@ function tripImport(opts) {
     },
     confirm() {
       Alpine.store("modal").confirm({
-        variant: "gold",
+        variant: opts.variant || "gold",
         title: opts.title,
         message: opts.message,
         confirmText: opts.confirmText || "Add trips",

@@ -28,6 +28,7 @@ class ImportRun(TimeStampedModel):
         APPLYING = "applying", "Applying"
         FAILED = "failed", "Failed"
         # A LimoAnywhere import whose orders were deleted again by "Undo this import".
+        UNDOING = "undoing", "Undoing"
         UNDONE = "undone", "Undone"
 
     kind = models.CharField(max_length=10, choices=Kind.choices)

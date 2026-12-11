@@ -105,3 +105,49 @@ def test_a_copy_of_an_imported_trip_is_not_imported_and_blocks_undo(applied, use
     assert copy.imported_run is None and copy.la_confirmation == ""
     with pytest.raises(ApplyRefused, match="changed since"):
         la_import.undo(run.pk, user=user)
+
+
+def test_a_created_contact_with_a_conversation_or_account_is_kept(applied, user):
+    from apps.billing.factories import BillingAccountFactory
+    from apps.messaging.models import Conversation
+
+    run, _ = applied
+    newcomer = Contact.objects.get(name="Riley Newcomer")
+    Conversation.objects.create(contact=newcomer)
+    vendor = Vendor.objects.get(name="Brand New Coaches")
+    BillingAccountFactory(contact=ContactFactory(name="Unrelated"))
+    la_import.undo(run.pk, user=user)
+    assert Contact.objects.filter(pk=newcomer.pk).exists()
+    assert not Vendor.objects.filter(pk=vendor.pk).exists()
+
+
+def test_a_created_contact_with_a_billing_account_is_kept_not_a_crash(applied, user):
+    from apps.billing.factories import BillingAccountFactory
+
+    run, _ = applied
+    newcomer = Contact.objects.get(name="Riley Newcomer")
+    BillingAccountFactory(contact=newcomer)
+    la_import.undo(run.pk, user=user)
+    assert Contact.objects.filter(pk=newcomer.pk).exists()
+
+
+def test_undo_runs_in_batches(applied, user):
+    run, _ = applied
+    first = la_import.undo_batch(run.pk, user=user, max_orders=1)
+    assert first["done"] is False
+    run.refresh_from_db()
+    assert run.status == ImportRun.Status.UNDOING
+    assert Lead.objects.filter(imported_run=run).count() == 1
+    assert la_import.undo_batch(run.pk, user=user, max_orders=1)["done"] is True
+    run.refresh_from_db()
+    assert run.status == ImportRun.Status.UNDONE
+    assert not Lead.objects.filter(imported_run=run).exists()
+
+
+def test_a_created_contact_billing_another_order_is_kept(applied, user):
+    run, _ = applied
+    newcomer = Contact.objects.get(name="Riley Newcomer")
+    other = LeadFactory(billing_contact=newcomer)
+    la_import.undo(run.pk, user=user)
+    other.refresh_from_db()
+    assert other.billing_contact == newcomer

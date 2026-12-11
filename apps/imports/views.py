@@ -95,6 +95,8 @@ def _la_result(run: ImportRun) -> str:
     """ "2,712 trips in 1,250 orders imported · 3 errors", or what the preview found."""
     if run.status == ImportRun.Status.UNDONE:
         return "Undone"
+    if run.status == ImportRun.Status.UNDOING:
+        return "Undo started, not finished"
     applied = run.status in (ImportRun.Status.APPLIED, ImportRun.Status.APPLYING)
     counts = run.counts if run.status == ImportRun.Status.APPLIED else run.preview_counts
     if run.status == ImportRun.Status.APPLYING:
@@ -486,7 +488,8 @@ def _la_run(request: HttpRequest, run: ImportRun) -> HttpResponse:
             "expired": run.is_expired,
             "can_apply": run.status == ImportRun.Status.APPLYING
             or (previewed and not unresolved and not run.is_expired and trips_to_go),
-            "can_undo": run.status in (ImportRun.Status.APPLIED, ImportRun.Status.APPLYING),
+            "can_undo": run.status
+            in (ImportRun.Status.APPLIED, ImportRun.Status.APPLYING, ImportRun.Status.UNDOING),
             "orders_made": made,
             "trips_to_go": trips_to_go,
             "confirm_title": f"Import {_plural(trips_to_go, 'trip')}?",
@@ -536,15 +539,13 @@ def la_apply(request: HttpRequest, pk: int) -> JsonResponse:
 @login_required
 @owner_admin_required
 @require_POST
-def la_undo(request: HttpRequest, pk: int) -> HttpResponse:
+def la_undo(request: HttpRequest, pk: int) -> JsonResponse:
+    """One step of an undo; the run page calls it until done."""
     run = _la_run_or_404(pk)
     try:
-        la_import.undo(run.pk, user=request.user)
+        return JsonResponse(la_import.undo_batch(run.pk, user=request.user))
     except services.ApplyRefused as refused:
-        messages.error(request, str(refused))
-    else:
-        messages.success(request, "Import undone. Its orders are gone.")
-    return redirect("import_run", pk=pk)
+        return JsonResponse({"error": str(refused)}, status=400)
 
 
 LA_PAID_BAD = "Enter an amount from $0 up to the order's total."
@@ -566,8 +567,6 @@ def la_paid_outside(request: HttpRequest, lead_pk: int) -> HttpResponse:
     if amount is None or not amount.is_finite() or amount < 0 or amount > lead.quote_total:
         messages.error(request, LA_PAID_BAD)
     else:
-        lead.paid_outside_amount = amount.quantize(Decimal("0.01"))
-        lead.paid_outside_source = la_import.SOURCE if amount else ""
-        lead.save(update_fields=["paid_outside_amount", "paid_outside_source", "updated_at"])
+        la_import.set_paid_outside(lead, amount.quantize(Decimal("0.01")))
         messages.success(request, "Saved.")
     return redirect("lead_detail", pk=lead.pk)

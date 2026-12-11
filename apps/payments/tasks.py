@@ -198,8 +198,9 @@ def recognize_due_revenue() -> int:
         trip_status__in=EARNED_TERMINAL_STATUSES,
         revenue_status=Reservation.RevenueStatus.DEFERRED,
     )
-    # An imported trip's money never passed through the ledger (APC-146).
-    due = due.filter(imported_run__isnull=True).select_related("lead")
+    # A LimoAnywhere history order is closed there (APC-146); a live imported trip
+    # recognizes only what the portal is owed (`ledger.recognize_reservation`).
+    due = due.exclude(lead__imported_history=True).select_related("lead")
     count = 0
     for reservation in due:
         ledger.recognize_reservation(reservation)
