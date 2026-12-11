@@ -434,7 +434,10 @@ def _delete_members(doomed: list[Reservation]) -> None:
         raise DraftError("A processed trip can't be removed.")
 
     dispatch_services.release_trips(doomed, note="Trip removed from group")
+    lead = doomed[0].lead
     Reservation.objects.filter(pk__in=[r.pk for r in doomed]).delete()
+    # The balance due date may have run from a removed trip: its reminder follows.
+    schedule_new_trips(lead)
 
 
 @transaction.atomic

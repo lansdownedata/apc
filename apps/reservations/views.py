@@ -346,7 +346,10 @@ def reservation_delete(request, pk) -> HttpResponse:
     # The trip is about to stop existing — pull any affiliate offer first, so coverage is
     # released through the one door instead of vanishing with the CASCADE.
     dispatch_services.release_trips([res], note="Trip removed")
+    lead = res.lead
     res.delete()
+    # The balance due date may have run from this trip: its payment reminder follows.
+    schedule_new_trips(lead)
     return redirect("lead_detail", pk=lead_id)
 
 
