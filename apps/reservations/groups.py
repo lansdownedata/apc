@@ -11,6 +11,7 @@ Every write to `group_key` lives here.
 
 from __future__ import annotations
 
+import copy
 import uuid
 from dataclasses import dataclass, field
 from datetime import date
@@ -227,13 +228,41 @@ def clone_reservation(
     return clone
 
 
+def _route_on(route: list[Stop], day: date) -> list[Stop]:
+    """`route` with each stop's flight cache row re-linked for `day`.
+
+    The cache row answers "UA 55 into IAD on Sep 8"; on another day it is a different
+    flight, so a copy carrying it would read "Flight verified" with the wrong day's times
+    and suggest overtime from them. Same rule as the editor's save (`flights.link_flights`):
+    a stop links to the row already cached for its own date, else to nothing."""
+    from .flights import link_flights
+
+    keys = [
+        {
+            "airport_id": s.airport_id,
+            "airline_id": s.airline_id,
+            "flight_number": s.flight_number,
+            "flight_direction": s.flight_direction,
+        }
+        for s in route
+    ]
+    link_flights(keys, day)
+    moved = []
+    for stop, key in zip(route, keys, strict=True):
+        stop = copy.copy(stop)
+        stop.flight_id = key["flight_id"]
+        moved.append(stop)
+    return moved
+
+
 @transaction.atomic
 def copy_to_dates(source: Reservation, dates: list[date]) -> list[Reservation]:
     """One independent copy of `source` per date in `dates` (APC-17).
 
     For a recurring / multi-day programme — a corporate shuttle running Sep 8/9/10 built
     once. Everything travels except the date: vehicle, pricing, passenger count, the whole
-    route including flight info (`clone_reservation`). Pickup *time* is kept — the shuttle
+    route including flight info (`clone_reservation`), its verification re-linked for the
+    copy's own date (`_route_on`). Pickup *time* is kept — the shuttle
     leaves at the same hour each day — and `dropoff_date` moves with `pickup_date` so an
     overnight trip keeps its span.
 
@@ -260,7 +289,7 @@ def copy_to_dates(source: Reservation, dates: list[date]) -> list[Reservation]:
 
     made: list[Reservation] = []
     for offset, day in enumerate(wanted):
-        clone = clone_reservation(source, next_order + offset, stops=route)
+        clone = clone_reservation(source, next_order + offset, stops=_route_on(route, day))
         clone.pickup_date = day
         fields = ["pickup_date"]
         if span is not None:
