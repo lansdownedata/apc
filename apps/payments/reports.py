@@ -41,6 +41,9 @@ def order_balances_with_remaining(lead: Lead) -> dict:
     return balances
 
 
+PAID_OUTSIDE_LABEL = "Paid in LimoAnywhere"
+
+
 def payment_summary(lead: Lead) -> dict:
     """The order's Payment button label and its state (spec 2026-12-04 §5.5), first match
     wins: billed to an account, then what the plan says was paid, then a card on this
@@ -62,6 +65,8 @@ def payment_summary(lead: Lead) -> dict:
             label = "Card · link sent"
     if label:
         return {"payment_label": label, "payment_state": "set"}
+    if lead.paid_outside_amount > 0 and not lead.awaiting_billing_account:
+        return {"payment_label": PAID_OUTSIDE_LABEL, "payment_state": "set"}
     if lead.awaiting_billing_account:
         return {"payment_label": "Waiting on billing account", "payment_state": "waiting"}
     return {"payment_label": "Payment not set", "payment_state": "unset"}
@@ -333,6 +338,7 @@ def unpaid_deposit_leads(today: date | None = None, rng: DateRange | None = None
     leads = (
         Lead.objects.filter(status=Lead.Status.BOOKED, billing_group__isnull=True)
         .exclude(contact__company__is_affiliate_account=True)
+        .exclude(imported_run__isnull=False)  # LimoAnywhere orders took no deposit (APC-146)
         .filter(Q(payment__isnull=True) | unpaid)
     )
     if rng is None:
@@ -480,6 +486,7 @@ def _open_balance_leads():
             payment__balance_status__in=(Bal.SCHEDULED, Bal.FAILED),
         )
         .exclude(contact__company__is_affiliate_account=True)
+        .exclude(imported_history=True)
         .select_related("contact__company", "payment")
         .prefetch_related(
             "reservations",

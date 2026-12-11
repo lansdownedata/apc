@@ -13,7 +13,6 @@ booked totals, never the processing sequence.
 
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import date, time
@@ -23,6 +22,7 @@ import stripe
 from django.db import transaction
 from django.db.models import Q, Sum
 
+from apps.leads.models import Lead
 from apps.notifications.models import Notification
 from apps.reservations.models import TripExtra, TripReview
 
@@ -54,24 +54,37 @@ class TripMoney:
         return (self.line_total - self.allocated).quantize(_CENTS)
 
 
+PAID_OUTSIDE = "Paid in LimoAnywhere: refund it there."
+
+
 def _sum(qs) -> Decimal:
     return Decimal(qs.aggregate(s=Sum("amount"))["s"] or 0).quantize(_CENTS)
 
 
 def _prepaid(lead_ids: Collection[int]) -> dict[int, Decimal]:
-    """`order_prepaid` for many orders in one query; an order with no money is absent."""
+    """`order_prepaid` for many orders in one query; an order with no money is absent.
+    Money paid in LimoAnywhere before the order came in (APC-146) is the order's too."""
+    c = "payment__charges__"
+    counted = Q(**{f"{c}status": Charge.Status.SUCCEEDED}) & (
+        Q(**{f"{c}kind__in": PREPAID_KINDS})
+        | Q(**{f"{c}kind": Charge.Kind.REFUND, f"{c}reservation__isnull": True})
+    )
+    refund = Q(**{f"{c}kind": Charge.Kind.REFUND})
     rows = (
-        Charge.objects.filter(plan__lead_id__in=lead_ids, status=Charge.Status.SUCCEEDED)
-        .filter(Q(kind__in=PREPAID_KINDS) | Q(kind=Charge.Kind.REFUND, reservation__isnull=True))
-        .values("plan__lead_id", "kind")
-        .annotate(total=Sum("amount"))
+        Lead.objects.filter(pk__in=lead_ids)
+        .annotate(
+            paid=Sum(f"{c}amount", filter=counted & ~refund),
+            back=Sum(f"{c}amount", filter=counted & refund),
+        )
+        .filter(Q(paid__isnull=False) | Q(back__isnull=False) | Q(paid_outside_amount__gt=0))
+        .values_list("pk", "paid", "back", "paid_outside_amount")
         .order_by()
     )
-    net: defaultdict[int, Decimal] = defaultdict(Decimal)
-    for row in rows:
-        amount = Decimal(row["total"]).quantize(_CENTS)
-        net[row["plan__lead_id"]] += -amount if row["kind"] == Charge.Kind.REFUND else amount
-    return {pk: max(amount, ZERO) for pk, amount in net.items()}
+    net = {}
+    for pk, paid, back, outside in rows:
+        amount = Decimal(paid or 0) - Decimal(back or 0) + Decimal(outside or 0)
+        net[pk] = max(amount.quantize(_CENTS), ZERO)
+    return net
 
 
 def order_prepaid(lead) -> Decimal:
@@ -357,6 +370,8 @@ def refund_trip(
     reason = (reason or "").strip()
     if not reason:
         raise services.PaymentError("Say why the customer is refunded.")
+    if getattr(trip.lead, "payment", None) is None and trip.lead.paid_outside_amount > 0:
+        raise services.PaymentError(PAID_OUTSIDE)
     money = money_for(trip)
     if amount > money.allocated:
         raise services.PaymentError(

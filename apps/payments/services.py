@@ -526,7 +526,8 @@ def remaining_balance(lead) -> Decimal:
     overtime, extras and every refund's credit line on the trip itself (spec 2026-10-25
     §3, §4.7) — so a price edit on a booked order changes what is owed. The plan's
     `quote_total` snapshot stays the deposit basis only."""
-    leftover = Decimal(lead.quote_total) - ledger.order_balances(lead)["collected"]
+    collected = ledger.order_balances(lead)["collected"] + lead.paid_outside_amount
+    leftover = Decimal(lead.quote_total) - collected
     return leftover if leftover > ZERO else ZERO
 
 
@@ -538,7 +539,8 @@ def remaining_balances(leads, collected: dict[int, Decimal] | None = None) -> di
         collected = ledger.collected_by_lead([lead.pk for lead in leads])
     owed = {}
     for lead in leads:
-        leftover = Decimal(lead.quote_total) - collected.get(lead.pk, ZERO)
+        paid = collected.get(lead.pk, ZERO) + lead.paid_outside_amount  # APC-146
+        leftover = Decimal(lead.quote_total) - paid
         owed[lead.pk] = leftover if leftover > ZERO else ZERO
     return owed
 

@@ -94,3 +94,14 @@ def test_only_an_applied_run_can_be_undone(user):
     run = preview([trip_pair("50001", -30)], user=user)
     with pytest.raises(ApplyRefused):
         la_import.undo(run.pk, user=user)
+
+
+def test_a_copy_of_an_imported_trip_is_not_imported_and_blocks_undo(applied, user):
+    from apps.reservations import groups
+
+    run, _ = applied
+    trip = Reservation.objects.filter(imported_run=run).first()
+    copy = groups.clone_reservation(trip, 5)
+    assert copy.imported_run is None and copy.la_confirmation == ""
+    with pytest.raises(ApplyRefused, match="changed since"):
+        la_import.undo(run.pk, user=user)

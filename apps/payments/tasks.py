@@ -169,6 +169,7 @@ def charge_due_balances() -> int:
         PaymentPlan.objects.filter(balance_status=PaymentPlan.BalanceStatus.SCHEDULED)
         .exclude(stripe_payment_method_id="")
         .exclude(lead__billing_group__isnull=False)  # invoiced, never charged (APC-105)
+        .exclude(lead__imported_history=True)  # closed in LimoAnywhere (APC-146)
         .select_related("lead")
     )
     for plan in scheduled:
@@ -196,7 +197,9 @@ def recognize_due_revenue() -> int:
         pickup_date__lt=today,
         trip_status__in=EARNED_TERMINAL_STATUSES,
         revenue_status=Reservation.RevenueStatus.DEFERRED,
-    ).select_related("lead")
+    )
+    # An imported trip's money never passed through the ledger (APC-146).
+    due = due.filter(imported_run__isnull=True).select_related("lead")
     count = 0
     for reservation in due:
         ledger.recognize_reservation(reservation)

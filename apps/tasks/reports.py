@@ -78,6 +78,7 @@ def review_report_rows(since, until) -> list[dict]:
     candidates = (
         Reservation.objects.filter(lead__status=Lead.Status.BOOKED, pickup_date__range=window)
         .exclude(lead__review_reported__isnull=False)
+        .exclude(lead__imported_history=True)
         .values("lead_id")
     )
     trips: dict[int, list[Reservation]] = defaultdict(list)

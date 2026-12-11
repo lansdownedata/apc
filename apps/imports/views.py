@@ -545,3 +545,29 @@ def la_undo(request: HttpRequest, pk: int) -> HttpResponse:
     else:
         messages.success(request, "Import undone. Its orders are gone.")
     return redirect("import_run", pk=pk)
+
+
+LA_PAID_BAD = "Enter an amount from $0 up to the order's total."
+
+
+@login_required
+@owner_admin_required
+@require_POST
+def la_paid_outside(request: HttpRequest, lead_pk: int) -> HttpResponse:
+    """Correct what an imported order paid in LimoAnywhere. Lead is audited, so the change
+    is logged as this person's, with the old and new amounts."""
+    from decimal import InvalidOperation
+
+    lead = get_object_or_404(Lead.objects.real(), pk=lead_pk, imported_run__isnull=False)
+    try:
+        amount = Decimal((request.POST.get("amount") or "").replace(",", "").strip())
+    except InvalidOperation:
+        amount = None
+    if amount is None or not amount.is_finite() or amount < 0 or amount > lead.quote_total:
+        messages.error(request, LA_PAID_BAD)
+    else:
+        lead.paid_outside_amount = amount.quantize(Decimal("0.01"))
+        lead.paid_outside_source = la_import.SOURCE if amount else ""
+        lead.save(update_fields=["paid_outside_amount", "paid_outside_source", "updated_at"])
+        messages.success(request, "Saved.")
+    return redirect("lead_detail", pk=lead.pk)

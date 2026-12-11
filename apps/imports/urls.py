@@ -10,6 +10,7 @@ urlpatterns = [
     path("<int:pk>/la-mapping/", views.la_mapping, name="la_mapping"),
     path("<int:pk>/la-apply/", views.la_apply, name="la_apply"),
     path("<int:pk>/la-undo/", views.la_undo, name="la_undo"),
+    path("orders/<int:lead_pk>/paid-outside/", views.la_paid_outside, name="la_paid_outside"),
     path("trips/template.xlsx", views.trips_template, name="import_trips_template"),
     path("trips/<int:lead_pk>/upload/", views.trips_upload, name="import_trips_upload"),
     path("<slug:screen>/template.xlsx", views.template, name="import_template"),

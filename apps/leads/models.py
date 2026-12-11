@@ -356,7 +356,9 @@ class Lead(TimeStampedModel):
             return "On account"  # invoiced, not a card plan (APC-105)
         plan = getattr(self, "payment", None)
         if plan is None:
-            return ""
+            # An order imported from LimoAnywhere and paid there (APC-146).
+            paid_outside = self.paid_outside_amount > 0 and not self.awaiting_billing_account
+            return "Paid in LimoAnywhere" if paid_outside else ""
         deposit_paid = plan.deposit_status == plan.DepositStatus.PAID
         balance_paid = plan.balance_status == plan.BalanceStatus.PAID
         if plan.balance_status == plan.BalanceStatus.FAILED:

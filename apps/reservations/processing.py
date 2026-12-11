@@ -99,6 +99,7 @@ def _base(filters: Filters):
     qs = (
         Reservation.objects.filter(lead__status="booked", pickup_date__isnull=False)
         .exclude(trip_status__in=NEVER)
+        .exclude(lead__imported_history=True)
         .select_related("lead__contact", "lead__payment", "vehicle", "review")
         .prefetch_related(
             Prefetch("stops", queryset=Stop.objects.order_by("sequence")),
@@ -915,6 +916,7 @@ def _bill_queryset(*, vendor=None, q: str = ""):
             pickup_date__isnull=False,
         )
         .exclude(trip_status__in=NO_VENDOR_BILL)
+        .exclude(lead__imported_history=True)
         .distinct()
     )
 
