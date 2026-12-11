@@ -240,9 +240,12 @@ def _validate_flight_info(
             stop["airline_id"], stop["flight_number"] = None, ""
     airport_ids = {s["airport_id"] for s in stops if s["airport_id"] is not None}
     if airport_ids:
-        known = set(Airport.objects.filter(pk__in=airport_ids).values_list("pk", flat=True))
-        if airport_ids - known:
+        zones = dict(Airport.objects.filter(pk__in=airport_ids).values_list("pk", "timezone"))
+        if airport_ids - set(zones):
             raise DraftError("unknown airport")
+        # Kept for `_zone`, so the pickup's zone costs no query of its own.
+        for stop in stops:
+            stop["airport_timezone"] = zones.get(stop["airport_id"], "")
     airline_ids = {s["airline_id"] for s in stops if s["airline_id"] is not None}
     unknown = airline_ids - grandfathered_airline_ids
     private_ids: set[int] = set()
@@ -377,14 +380,16 @@ def _derive_dropoff_and_hours(data: dict, trip_type: str) -> None:
     transfer no longer derives it from drop-off − pickup (it is priced at the rate-card
     minimum unless overridden — spec 2026-08-28).
     """
-    from datetime import datetime, timedelta
+    from datetime import datetime
+
+    from .services import derive_dropoff
 
     pd, pt = data.get("pickup_date"), data.get("pickup_time")
     if trip_type == Reservation.TripType.HOURLY:
         billed = data["hours"] if data["hours"] > 0 else data["min_hours"]
-        if pd and pt and billed:
-            end = datetime.combine(pd, pt) + timedelta(hours=float(billed))
-            data["dropoff_date"], data["dropoff_time"] = end.date(), end.time()
+        end = derive_dropoff(pd, pt, billed_hours=billed, drive_seconds=None, zone=_zone(data))
+        if end is not None:
+            data["dropoff_date"], data["dropoff_time"] = end
             # Derived from the billed hours, not typed — same standing as a transfer's.
             data["dropoff_estimated"] = True
         return
@@ -396,6 +401,29 @@ def _derive_dropoff_and_hours(data: dict, trip_type: str) -> None:
         data["dropoff_estimated"] = False
         return
     _derive_transfer_dropoff(data)
+
+
+def _zone(data: dict) -> str:
+    """The zone the trip will be saved in, read from the parsed pickup stop the way
+    `Reservation.refresh_pickup_timezone` reads the saved one; TIME_ZONE when it has
+    neither an airport nor coordinates. Drop-off times are worked out in it, so a span
+    across a DST change ends when the hours have actually run."""
+    from types import SimpleNamespace
+
+    from django.conf import settings
+
+    from .timezones import resolve
+
+    stops = data.get("stops") or []
+    if not stops:
+        return settings.TIME_ZONE
+    first = stops[0]
+    pickup = SimpleNamespace(
+        airport=SimpleNamespace(timezone=first.get("airport_timezone") or ""),
+        latitude=first.get("latitude"),
+        longitude=first.get("longitude"),
+    )
+    return resolve(pickup) or settings.TIME_ZONE
 
 
 def _derive_transfer_dropoff(data: dict) -> None:
@@ -422,7 +450,11 @@ def _derive_transfer_dropoff(data: dict) -> None:
         )
     billed = data["hours"] if data["hours"] > 0 else data["min_hours"]
     end = derive_dropoff(
-        data.get("pickup_date"), data.get("pickup_time"), billed_hours=billed, drive_seconds=drive
+        data.get("pickup_date"),
+        data.get("pickup_time"),
+        billed_hours=billed,
+        drive_seconds=drive,
+        zone=_zone(data),
     )
     if end is not None:
         data["dropoff_date"], data["dropoff_time"] = end
@@ -473,7 +505,8 @@ def save_reservation_from_draft(
     international = data.pop("international")
     if international is not None:
         data["international"] = international
-    link_flights(stops, data.get("pickup_date"))
+    # A departure at the drop-off flies on the drop-off's day (an 11 PM run to the airport).
+    link_flights(stops, data.get("pickup_date"), dropoff_date=data.get("dropoff_date"))
     is_new = instance is None
     prev_pickup = None if is_new else (instance.pickup_date, instance.pickup_time)
     # Only a booked order's trips have messages to re-send (below): nothing to read else.
