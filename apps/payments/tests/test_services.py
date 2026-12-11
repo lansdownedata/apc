@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
@@ -200,3 +201,76 @@ def test_a_saved_card_decline_keeps_the_intent_id():
         charge = services.charge_saved_card(plan, "50.00")
     assert charge.status == Charge.Status.FAILED
     assert charge.stripe_payment_intent_id == "pi_d2"
+
+
+# --- an off-session balance attempt still in flight (a double-click, a timeout) ------------
+
+
+def _carded(total="2670.00"):
+    return PaymentPlanFactory(
+        quote_total=Decimal(total), stripe_customer_id="cus_1", stripe_payment_method_id="pm_1"
+    )
+
+
+@contextmanager
+def _succeeds(pi="pi_1"):
+    """Stripe confirms the off-session intent; yields the `create` mock."""
+    intent = MagicMock(id=pi, status="succeeded", payment_method=None)
+    with (
+        patch.object(services.stripe.PaymentIntent, "create", return_value=intent) as create,
+        patch.object(services.stripe.PaymentIntent, "retrieve", return_value=intent),
+        patch("apps.integrations.la_sync.push_lead_bookings"),
+    ):
+        yield create
+
+
+def test_retry_balance_resends_an_attempt_still_in_flight_under_its_own_key():
+    """The first press is still between its save and Stripe's answer: the second re-sends
+    the same attempt, so Stripe replays it instead of charging the card again."""
+    plan = _carded()
+    pending = plan.record_charge(kind=Charge.Kind.BALANCE, amount=Decimal("1335.00"))
+
+    with _succeeds() as create:
+        charge = services.charge_balance(plan)
+
+    assert charge.pk == pending.pk
+    assert create.call_args.kwargs["idempotency_key"] == pending.idempotency_key
+    assert create.call_args.kwargs["amount"] == 133500
+    assert plan.charges.filter(kind=Charge.Kind.BALANCE).count() == 1
+
+
+def test_charge_card_resends_an_attempt_still_in_flight_for_the_same_amount():
+    plan = _carded()
+    pending = plan.record_charge(kind=Charge.Kind.BALANCE, amount=Decimal("500.00"))
+
+    with _succeeds() as create:
+        charge = services.charge_saved_card(plan, "500.00")
+
+    assert charge.pk == pending.pk
+    assert create.call_args.kwargs["idempotency_key"] == pending.idempotency_key
+    assert plan.charges.filter(kind=Charge.Kind.BALANCE).count() == 1
+
+
+def test_charge_card_counts_an_attempt_in_flight_as_collected():
+    plan = _carded()
+    plan.record_charge(kind=Charge.Kind.BALANCE, amount=Decimal("2000.00"))
+
+    with _succeeds() as create, pytest.raises(services.PaymentError, match="still going through"):
+        services.charge_saved_card(plan, "1000.00")
+
+    create.assert_not_called()
+    assert plan.charges.filter(kind=Charge.Kind.BALANCE).count() == 1
+
+
+def test_a_pay_page_intent_is_not_an_off_session_attempt_in_flight():
+    plan = _carded()
+    # The pay page's intent carries its client secret.
+    page = plan.record_charge(kind=Charge.Kind.BALANCE, amount=Decimal("2670.00"))
+    page.stripe_payment_intent_id, page.stripe_client_secret = "pi_page", "pi_page_secret"
+    page.save(update_fields=["stripe_payment_intent_id", "stripe_client_secret"])
+
+    with _succeeds("pi_2") as create:
+        charge = services.charge_saved_card(plan, "500.00")
+
+    assert charge.pk != page.pk
+    assert create.call_args.kwargs["idempotency_key"] == charge.idempotency_key

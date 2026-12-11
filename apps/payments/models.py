@@ -73,7 +73,16 @@ class PaymentPlan(TimeStampedModel):
     # --- balance schedule ---
     @property
     def earliest_pickup(self):
-        dates = [r.pickup_date for r in self.lead.reservations.all() if r.pickup_date]
+        """The first pickup the order still owes for. A cancelled trip owes nothing and
+        never pulls the balance forward; a no-show or late cancel is chargeable, so it
+        counts like a trip that ran. Read from `reservations.all()` so a prefetch serves it."""
+        from apps.reservations.models import Reservation
+
+        dates = [
+            r.pickup_date
+            for r in self.lead.reservations.all()
+            if r.pickup_date and r.trip_status != Reservation.TripStatus.CANCELLED
+        ]
         return min(dates) if dates else None
 
     @property
@@ -476,9 +485,10 @@ class StripeEvent(TimeStampedModel):
     """Inbound Stripe webhook log, one row per event id (APC-126).
 
     Stripe retries an event until it sees a 200, and retries can overlap, so the unique
-    `event_id` is the gate: the insert that wins handles the event, every later delivery of
-    the same id is acknowledged and goes no further. The payload is kept so a disputed
-    payment can be traced to exactly what Stripe told us.
+    `event_id` is the gate: the insert that wins handles the event, and a later delivery of
+    a `processed` event is acknowledged and goes no further. One left unprocessed (its
+    handler raised) is handled again by a retry (`webhooks.handle_delivery`). The payload
+    is kept so a disputed payment can be traced to exactly what Stripe told us.
     """
 
     event_id = models.CharField(max_length=64, unique=True)

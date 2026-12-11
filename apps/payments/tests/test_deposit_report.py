@@ -41,6 +41,19 @@ def test_lists_unpaid_orders_with_a_trip_inside_the_window():
     assert [r["lead"].pk for r in rows] == [inside.pk]
 
 
+def test_a_cancelled_trip_inside_the_window_does_not_list_the_order():
+    from apps.reservations.models import Reservation
+
+    lead = _order(WINDOW + 20)
+    TransferReservationFactory(
+        lead=lead,
+        rate=Decimal("400.00"),
+        pickup_date=TODAY + timedelta(days=5),
+        trip_status=Reservation.TripStatus.CANCELLED,
+    )
+    assert reports.unpaid_deposit_rows(today=TODAY) == []
+
+
 def test_excludes_paid_deposits_and_quotes():
     _order(5, deposit=PaymentPlan.DepositStatus.PAID)
     quoted = LeadFactory(status=Lead.Status.QUOTED)

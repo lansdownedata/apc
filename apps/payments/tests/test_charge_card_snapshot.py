@@ -259,3 +259,25 @@ def test_no_payment_method_leaves_card_changed_at_empty():
     services._store_card(plan, None)
     plan.refresh_from_db()
     assert plan.card_changed_at is None
+
+
+def test_trip_recognition_shows_an_amount_only_once_the_trip_is_recognized():
+    """A deferred trip has recognised nothing yet; "Deferred $0.00" beside a captured
+    deposit read as if the trip were worth nothing. It shows its status alone."""
+    from django.template.loader import render_to_string
+
+    from apps.reservations.factories import ReservationFactory
+    from apps.reservations.models import Reservation
+
+    waiting = ReservationFactory(rate=Decimal("400.00"), hours=1, min_hours=0)
+    earned = ReservationFactory(
+        lead=waiting.lead,
+        revenue_status=Reservation.RevenueStatus.RECOGNIZED,
+        recognized_amount=Decimal("250.00"),
+    )
+    body = render_to_string("payments/_money_card.html", {"reservations": [waiting, earned]})
+    block = body[body.index("Trip recognition") :]
+
+    assert "$0.00" not in block
+    assert "$250.00" in block
+    assert block.count("Deferred") == 1 and block.count("Recognized") == 1
