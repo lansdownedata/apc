@@ -6,7 +6,7 @@ BOOKED lead with a card on file and the balance scheduled — the exact case eve
 skips. Unpaid deposits are the office's job (the deposit report + Send payment link).
 """
 
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -65,8 +65,10 @@ def test_scheduling_is_idempotent():
 
 
 def test_anchor_is_72_hours_before_the_balance_due_date():
-    plan = _plan()
-    events.schedule_dates(plan.lead)
+    # Booked well before the window opens, so the date is pickup less 30 days.
+    with patch("django.utils.timezone.now", return_value=datetime(2026, 10, 1, 12, tzinfo=UTC)):
+        plan = _plan()
+        events.schedule_dates(plan.lead)
     tp = _reminder(plan.lead).get()
     expected = timezone.make_aware(
         datetime.combine(PICKUP - timedelta(days=30), time.min),

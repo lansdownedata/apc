@@ -738,7 +738,9 @@ def quote_deposit_success(request, token: str) -> HttpResponse:
             except payment_services.PaymentError:
                 pass
 
-    paid_in_full = plan is not None and payment_services.remaining_balance(lead) <= ZERO
+    balance_amount = payment_services.remaining_balance(lead) if plan is not None else ZERO
+    paid_in_full = plan is not None and balance_amount <= ZERO
+    due = plan.balance_due_date if plan else None
     return render(
         request,
         "public/deposit_success.html",
@@ -747,7 +749,9 @@ def quote_deposit_success(request, token: str) -> HttpResponse:
             "deposit_amount": plan.deposit_amount if plan else None,
             "paid_in_full": paid_in_full,
             "deposit_paid": plan is not None and plan.deposit_status == plan.DepositStatus.PAID,
-            "balance_due": plan.balance_due_date if plan else None,
+            "balance_due": due,
+            "balance_soon": due is not None and due <= plan._today() and balance_amount > ZERO,
+            "balance_amount": balance_amount,
         },
     )
 

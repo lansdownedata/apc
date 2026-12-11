@@ -525,6 +525,7 @@ def _open_balance_leads():
         .select_related("contact__company", "payment")
         .prefetch_related(
             "reservations",
+            "payment__charges",  # the balance date floors at the first succeeded deposit
             Prefetch(
                 "payment__charges",
                 queryset=failed.order_by("-updated_at", "-pk"),

@@ -3,6 +3,7 @@ and whose balance is still open, one status each, first rule that applies wins."
 
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 import pytest
 from django.db import connection
@@ -53,7 +54,7 @@ def _order(
         pickup_time=clock,
         pickup_timezone="America/New_York",
     )
-    PaymentPlanFactory(
+    plan = PaymentPlanFactory(
         lead=lead,
         quote_total=Decimal(total),
         deposit_status=deposit,
@@ -62,6 +63,9 @@ def _order(
         card_brand="visa" if card else "",
         card_last4="4417" if card else "",
     )
+    # Booked long before the report's day: the balance date floors at the deposit day.
+    with patch("django.utils.timezone.now", return_value=NOW - timedelta(days=120)):
+        ChargeFactory(plan=plan, kind=Charge.Kind.DEPOSIT, status=Charge.Status.SUCCEEDED)
     paid = Decimal(collected) if collected is not None else Decimal(total) / 2
     if paid:
         ledger.post_capture(
