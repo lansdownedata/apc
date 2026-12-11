@@ -202,6 +202,85 @@ def test_a_cancelled_trip_takes_no_prepaid_money():
     assert trip_money.money_for(b).prepaid == Decimal("185.00")
 
 
+def _added_trip(lead, rate, *, days=5):
+    """A trip added to a booked order: priced, never frozen (`booked_total` 0)."""
+    trip = ReservationFactory(
+        lead=lead,
+        trip_type="hourly",
+        pickup_date=timezone.localdate() + timedelta(days=days),
+        pickup_time=time(9, 0),
+        rate=Decimal(rate),
+        hours=1,
+        min_hours=0,
+    )
+    trip.booked_total = Decimal("0.00")
+    trip.save(update_fields=["booked_total"])
+    return trip
+
+
+def test_a_balance_paid_on_the_live_total_covers_a_trip_added_after_booking():
+    # Book $1,000, deposit $500, add a $400 trip, the customer pays the $900 balance: the
+    # added trip is paid for, and processing must not charge it again.
+    lead, _plan, (a,) = _booked_order(("1000", "1", "0"))
+    b = _added_trip(lead, "400")
+    _collect(lead, "500.00", "dep")
+    _collect(lead, "900.00", "bal", JournalEntry.Kind.BALANCE_CAPTURED, Charge.Kind.BALANCE)
+
+    assert trip_money.money_for(a).difference == Decimal("0.00")
+    mb = trip_money.money_for(b)
+    assert (mb.prepaid, mb.difference) == (Decimal("400.00"), Decimal("0.00"))
+
+
+def test_a_balance_paid_on_a_repriced_total_covers_the_raise():
+    lead, _plan, (a,) = _booked_order(("1000", "1", "0"))
+    a.rate = Decimal("1200")
+    a.save(update_fields=["rate"])
+    _collect(lead, "500.00", "dep")
+    _collect(lead, "700.00", "bal", JournalEntry.Kind.BALANCE_CAPTURED, Charge.Kind.BALANCE)
+
+    ma = trip_money.money_for(a)
+    assert (ma.prepaid, ma.difference) == (Decimal("1200.00"), Decimal("0.00"))
+
+
+def test_leftover_prepaid_money_skips_a_trip_already_charged_on_its_own():
+    lead, plan, (a,) = _booked_order(("1000", "1", "0"))
+    b = _added_trip(lead, "400", days=3)
+    c = _added_trip(lead, "300", days=6)
+    _collect(lead, "1300.00", "full")
+    ChargeFactory(
+        plan=plan,
+        kind=Charge.Kind.TRIP,
+        reservation=b,
+        amount=Decimal("400.00"),
+        status=Charge.Status.SUCCEEDED,
+    )
+
+    assert trip_money.money_for(b).difference == Decimal("0.00")
+    mc = trip_money.money_for(c)
+    assert (mc.prepaid, mc.difference) == (Decimal("300.00"), Decimal("0.00"))
+
+
+def test_leftover_prepaid_money_never_moves_a_settled_share_nor_reaches_a_cancelled_trip():
+    from apps.reservations.models import Reservation, TripReview
+
+    lead, _plan, (a,) = _booked_order(("1000", "1", "0"))
+    gone = _added_trip(lead, "200", days=3)
+    gone.trip_status = Reservation.TripStatus.CANCELLED
+    gone.save(update_fields=["trip_status"])
+    b = _added_trip(lead, "400", days=4)
+    TripReview.objects.create(
+        reservation=b, processed_at=timezone.now(), prepaid_share=Decimal("0.00")
+    )
+    c = _added_trip(lead, "300", days=6)
+    _collect(lead, "1300.00", "full")
+
+    shares = trip_money.allocation(lead)
+    assert shares[gone.pk] == Decimal("0.00")
+    assert shares[b.pk] == Decimal("0.00")
+    assert shares[c.pk] == Decimal("300.00")
+    assert shares[a.pk] == Decimal("1000.00")
+
+
 # --- Task 3: charge a trip's difference ---------------------------------------------------
 
 

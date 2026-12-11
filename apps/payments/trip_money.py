@@ -3,12 +3,14 @@
 Charges still hang off the order's `PaymentPlan`, but each finished trip is settled on its
 own: what the order *prepaid* (deposit, balance, a historical final bill) is allocated to
 its trips in pickup order, each taking up to the total frozen when the order booked
-(`Reservation.booked_total`), and the trip's own TRIP charges and refunds sit on top. The
-difference between the trip's live `line_total` and that allocation is what processing
-charges (> 0) or refunds (< 0).
+(`Reservation.booked_total`), then whatever is left tops trips up to their live total (a
+balance collected after a trip was added or repriced paid for it), and the trip's own TRIP
+charges and refunds sit on top. The difference between the trip's live `line_total` and
+that allocation is what processing charges (> 0) or refunds (< 0).
 
-The allocation is deterministic whatever order trips are processed in: it reads frozen
-booked totals, never the processing sequence.
+The booked-total pass is deterministic whatever order trips are processed in: it reads
+frozen booked totals, never the processing sequence, and a processed trip keeps the share
+it was settled against.
 """
 
 from __future__ import annotations
@@ -61,20 +63,39 @@ def _sum(qs) -> Decimal:
     return Decimal(qs.aggregate(s=Sum("amount"))["s"] or 0).quantize(_CENTS)
 
 
-def _prepaid(lead_ids: Collection[int]) -> dict[int, Decimal]:
-    """`order_prepaid` for many orders in one query; an order with no money is absent."""
+def _money(lead_ids: Collection[int]) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
+    """Succeeded money on many orders in one query: ({lead pk: prepaid pool}, {reservation
+    pk: the trip's own charges less its own refunds}). The pool is `order_prepaid`; an order
+    or a trip with no money is absent."""
     rows = (
         Charge.objects.filter(plan__lead_id__in=lead_ids, status=Charge.Status.SUCCEEDED)
-        .filter(Q(kind__in=PREPAID_KINDS) | Q(kind=Charge.Kind.REFUND, reservation__isnull=True))
-        .values("plan__lead_id", "kind")
+        .filter(
+            Q(kind__in=PREPAID_KINDS)
+            | Q(kind=Charge.Kind.REFUND)
+            | Q(kind__in=services.TRIP_MONEY_KINDS, reservation__isnull=False)
+        )
+        .values("plan__lead_id", "kind", "reservation_id")
         .annotate(total=Sum("amount"))
         .order_by()
     )
-    net: defaultdict[int, Decimal] = defaultdict(Decimal)
+    pools: defaultdict[int, Decimal] = defaultdict(Decimal)
+    own: defaultdict[int, Decimal] = defaultdict(Decimal)
     for row in rows:
         amount = Decimal(row["total"]).quantize(_CENTS)
-        net[row["plan__lead_id"]] += -amount if row["kind"] == Charge.Kind.REFUND else amount
-    return {pk: max(amount, ZERO) for pk, amount in net.items()}
+        if row["kind"] in PREPAID_KINDS:
+            pools[row["plan__lead_id"]] += amount
+        elif row["kind"] != Charge.Kind.REFUND:
+            own[row["reservation_id"]] += amount
+        elif row["reservation_id"] is None:
+            pools[row["plan__lead_id"]] -= amount
+        else:
+            own[row["reservation_id"]] -= amount
+    return {pk: max(amount, ZERO) for pk, amount in pools.items()}, dict(own)
+
+
+def _prepaid(lead_ids: Collection[int]) -> dict[int, Decimal]:
+    """`order_prepaid` for many orders in one query; an order with no money is absent."""
+    return _money(lead_ids)[0]
 
 
 def order_prepaid(lead) -> Decimal:
@@ -93,7 +114,7 @@ def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
     if not lead_ids:
         return {}
     nothing = (Reservation.TripStatus.CANCELLED,)  # COVID-19 is Cancelled with a flag
-    pools = _prepaid(lead_ids)
+    pools, own_money = _money(lead_ids)
     # A processed trip keeps the share it was settled against (APC-102, Moe 2026-10-25): a
     # sibling cancelled or added later moves the other trips' shares, never a settled one.
     frozen = dict(
@@ -103,58 +124,63 @@ def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
             prepaid_share__isnull=False,
         ).values_list("reservation_id", "prepaid_share")
     )
-    by_lead: dict[int, list[tuple]] = {pk: [] for pk in lead_ids}
+    by_lead: dict[int, list] = {pk: [] for pk in lead_ids}
     # A trip's own money paid in LimoAnywhere (APC-146) is its share first, never pooled.
     outside: dict[int, Decimal] = {}
-    for lead_id, pk, day, clock, status, booked, paid_there in Reservation.objects.filter(
-        lead_id__in=lead_ids
-    ).values_list(
-        "lead_id",
-        "pk",
-        "pickup_date",
-        "pickup_time",
-        "trip_status",
-        "booked_total",
-        "paid_outside_amount",
-    ):
-        # An undated trip (a quote still being built) sorts last; it has no booked total.
-        by_lead[lead_id].append((day or date.max, clock or time.max, pk, status, booked))
-        if paid_there:
-            outside[pk] = Decimal(paid_there)
+    for trip in Reservation.objects.filter(lead_id__in=lead_ids):
+        by_lead[trip.lead_id].append(trip)
+        if trip.paid_outside_amount:
+            outside[trip.pk] = Decimal(trip.paid_outside_amount)
 
     out: dict[int, dict[int, Decimal]] = {}
     for lead_id, trips in by_lead.items():
-        trips.sort(key=lambda t: t[:3])
+        # An undated trip (a quote still being built) sorts last; it has no booked total.
+        trips.sort(key=lambda t: (t.pickup_date or date.max, t.pickup_time or time.max, t.pk))
         pool = pools.get(lead_id, ZERO)
         shares: dict[int, Decimal] = {}
-        for _, _, pk, _, _ in trips:
-            if pk in frozen:
-                own = min(outside.get(pk, ZERO), Decimal(frozen[pk]))
-                take = min(pool, Decimal(frozen[pk]) - own)
-                shares[pk] = (own + take).quantize(_CENTS)
+        for trip in trips:
+            if trip.pk in frozen:
+                own = min(outside.get(trip.pk, ZERO), Decimal(frozen[trip.pk]))
+                take = min(pool, Decimal(frozen[trip.pk]) - own)
+                shares[trip.pk] = (own + take).quantize(_CENTS)
                 pool -= take
-        for _, _, pk, status, booked in trips:
-            if pk in shares:
+        for trip in trips:
+            if trip.pk in shares:
                 continue
+            booked = Decimal(trip.booked_total or 0)
             # Money paid in LimoAnywhere stays on its trip, even a cancelled one: it goes
             # back through LimoAnywhere, never to a sibling.
-            own = min(outside.get(pk, ZERO), Decimal(booked or 0))
-            if status in nothing:
-                shares[pk] = own.quantize(_CENTS)
+            own = min(outside.get(trip.pk, ZERO), booked)
+            if trip.trip_status in nothing:
+                shares[trip.pk] = own.quantize(_CENTS)
                 continue
-            take = min(pool, Decimal(booked or 0) - own)
-            shares[pk] = (own + take).quantize(_CENTS)
+            take = min(pool, booked - own)
+            shares[trip.pk] = (own + take).quantize(_CENTS)
             pool -= take
+        # What is left was collected against the live total (a balance paid after a trip
+        # was added or repriced): it tops each unsettled, uncancelled trip up to what it
+        # still owes, in pickup order, so processing never charges that trip a second time.
+        for trip in trips:
+            if pool <= ZERO:
+                break
+            if trip.pk in frozen or trip.trip_status in nothing:
+                continue
+            paid = shares[trip.pk] + own_money.get(trip.pk, ZERO)
+            take = min(pool, trip.line_total - paid)
+            if take > ZERO:
+                shares[trip.pk] = (shares[trip.pk] + take).quantize(_CENTS)
+                pool -= take
         out[lead_id] = shares
     return out
 
 
 def allocation(lead) -> dict[int, Decimal]:
     """The prepaid share of each trip, by reservation pk: trips in pickup order, each taking
-    up to its `booked_total` (0 when it was added after booking or never frozen). A plain
-    cancellation takes nothing — its money is the next trip's, or a refund's. A no-show, a
-    late cancel or a trip the affiliate dropped keeps its share: that is exactly the money
-    processing settles (spec §4.1)."""
+    up to its `booked_total` (0 when it was added after booking or never frozen), then what
+    is left topping each up to its live total. A plain cancellation takes nothing — its
+    money is the next trip's, or a refund's. A no-show, a late cancel or a trip the
+    affiliate dropped keeps its share: that is exactly the money processing settles (spec
+    §4.1)."""
     return allocations([lead])[lead.pk]
 
 
