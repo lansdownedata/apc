@@ -13,10 +13,14 @@ from django.utils import timezone
 
 from .models import PodiumCredential
 
-AUTHORIZE_URL = "https://api.podium.com/oauth/authorize"
-TOKEN_URL = "https://api.podium.com/oauth/token"
 DEFAULT_EXPIRES_IN = 36000  # 10 hours, per Podium docs
 TIMEOUT = 30
+
+
+def _url(path: str) -> str:
+    """`path` on the Podium host named by `PODIUM_API_BASE`, read at call time so a test or
+    a local stub can point it elsewhere. The OAuth endpoints live on the API host."""
+    return f"{settings.PODIUM_API_BASE.rstrip('/')}{path}"
 
 
 def build_authorize_url(state: str) -> str:
@@ -28,13 +32,13 @@ def build_authorize_url(state: str) -> str:
         "scope": " ".join(settings.PODIUM_SCOPES),
         "state": state,
     }
-    return f"{AUTHORIZE_URL}?{urlencode(params)}"
+    return f"{_url('/oauth/authorize')}?{urlencode(params)}"
 
 
 def exchange_code(code: str) -> PodiumCredential:
     """Exchange an authorization code for tokens and store them."""
     resp = requests.post(
-        TOKEN_URL,
+        _url("/oauth/token"),
         data={
             "grant_type": "authorization_code",
             "code": code,
@@ -51,7 +55,7 @@ def exchange_code(code: str) -> PodiumCredential:
 def refresh(credential: PodiumCredential) -> PodiumCredential:
     """Use the stored refresh token to obtain a fresh access token."""
     resp = requests.post(
-        TOKEN_URL,
+        _url("/oauth/token"),
         data={
             "grant_type": "refresh_token",
             "refresh_token": credential.refresh_token,

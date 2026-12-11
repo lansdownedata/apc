@@ -23,6 +23,17 @@ def test_build_authorize_url_includes_params(settings):
         assert fragment in url
 
 
+def test_the_oauth_urls_follow_the_podium_api_base_setting(settings):
+    settings.PODIUM_API_BASE = "http://127.0.0.1:9"
+    assert services.build_authorize_url("st8").startswith("http://127.0.0.1:9/oauth/authorize?")
+    fake = MagicMock()
+    fake.json.return_value = {"access_token": "AT", "expires_in": 36000}
+    with patch.object(services.requests, "post", return_value=fake) as post:
+        services.exchange_code("the-code")
+        services.refresh(PodiumCredential.current())
+    assert [c.args[0] for c in post.call_args_list] == ["http://127.0.0.1:9/oauth/token"] * 2
+
+
 # --- service: token exchange + refresh -------------------------------------
 def test_exchange_code_stores_credential():
     fake = MagicMock()

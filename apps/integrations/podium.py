@@ -19,7 +19,6 @@ from .models import PodiumCredential
 
 logger = logging.getLogger(__name__)
 
-API_BASE = "https://api.podium.com/v4"
 TIMEOUT = 30
 
 # Podium's message webhooks identify the sender only by user UID, so outbound
@@ -84,13 +83,18 @@ def get_credential() -> PodiumCredential:
     return cred
 
 
+def api_base() -> str:
+    """The v4 API root on the host `PODIUM_API_BASE` names, read at call time."""
+    return f"{settings.PODIUM_API_BASE.rstrip('/')}/v4"
+
+
 def _request(
     method: str, path: str, *, json=None, params=None, timeout: float | None = None
 ) -> dict:
     cred = get_credential()
     resp = requests.request(
         method,
-        f"{API_BASE}{path}",
+        f"{api_base()}{path}",
         headers={
             "Authorization": f"Bearer {cred.access_token}",
             "Accept": "application/json",
