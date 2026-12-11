@@ -239,7 +239,7 @@
       an empty lead would snapshot a $0 plan (the server refuses it too).
       {% endcomment %}
       <button class="btn-ghost flex items-center gap-1.5 text-[12.5px] font-medium text-emerald-700 rounded-lg px-3.5 py-2 ring-1 ring-emerald-200 bg-surface hover:bg-emerald-50 disabled:opacity-50 disabled:cursor-not-allowed"
-              {% if not reservations %}disabled title="Add a trip first"{% endif %}
+              {% if not reservations %}disabled title="Add a trip first"{% elif not has_live_trip %}disabled title="Every trip is cancelled"{% endif %}
               @click="$store.modal.confirm({
                 title: 'Book this order without a payment?',
                 variant: 'gold',

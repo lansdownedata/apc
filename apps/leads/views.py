@@ -270,6 +270,8 @@ def lead_detail(request, pk):
         **payment_reports.cleaning_hold(lead),
         "wedding_open": request.GET.get("wedding") == "1",
         "reservations": reservations,
+        # Book now needs a trip still to run (a reopened order's trips stay cancelled).
+        "has_live_trip": any(not r.is_cancelled for r in reservations),
         "payment": getattr(lead, "payment", None),
         "balances": payment_reports.order_balances_with_remaining(lead),
         # The Cancel & refund dialog's trips (APC-127), as a JSON string for the attribute.
@@ -524,6 +526,8 @@ def lead_mark_booked(request, pk: int) -> HttpResponse:
         return _transition_refused(request, "Only new or quoted leads can be booked.")
     if not lead.reservations.exists():
         return _transition_refused(request, "Add at least one trip before booking.")
+    if not services.has_live_trip(lead):
+        return _transition_refused(request, services.NO_LIVE_TRIP)
     if lead.farm_in_requests.filter(status=FarmInRequest.Status.PENDING).exists():
         return _transition_refused(request, "Use Accept on the GNet request")
     try:

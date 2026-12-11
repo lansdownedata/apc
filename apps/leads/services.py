@@ -229,6 +229,8 @@ def send_quote(lead: Lead, *, base_url: str, channels: set[str] | None = None) -
             http_status=400,
             error="Add at least one reservation before sending the quote.",
         )
+    if not has_live_trip(lead):
+        return SendQuoteResult(ok=False, http_status=400, error=NO_LIVE_TRIP)
     # Who the Send-quote row reaches on this order (APC-129); each chosen channel needs
     # someone with an address on it.
     key = "send_quote_on_account" if lead.on_account else "send_quote"
@@ -400,6 +402,17 @@ class LeadStateError(Exception):
 
 STALE_DRAFT_AFTER = timedelta(hours=24)
 CHANGE_CUSTOMER_REFUSED = "The customer on this order can no longer be changed."
+
+
+NO_LIVE_TRIP = "Every trip on this order is cancelled. Add a trip first."
+
+
+def has_live_trip(lead: Lead) -> bool:
+    """Whether any trip on the order is still to run: reopening a cancelled order (Lost ->
+    New) leaves its trips cancelled, and booking or quoting only those would sell nothing."""
+    from apps.dispatch.selectors import CANCELLED_STATUSES
+
+    return lead.reservations.exclude(trip_status__in=CANCELLED_STATUSES).exists()
 
 
 def can_discard(lead: Lead) -> bool:
