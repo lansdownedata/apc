@@ -1,9 +1,11 @@
 """Stripe webhook processing — reconcile deposit + balance outcomes."""
 
 import logging
+from datetime import timedelta
 
 from django.db import IntegrityError, transaction
 from django.db.models import Q
+from django.utils import timezone
 
 from apps.notifications.models import Notification
 
@@ -25,27 +27,57 @@ _SUCCESS_KINDS = {
 }
 
 
+# How long a delivery owns an event it is handling. Past this, a retry may take it over:
+# the earlier one is gone (a request is cut off long before, by the 30 s router timeout).
+EVENT_LEASE = timedelta(minutes=2)
+
+
+class EventInFlight(Exception):
+    """Another delivery of this event is being handled right now; Stripe should retry."""
+
+
 def handle_delivery(event) -> None:
     """One webhook delivery, handled once (APC-126).
 
     Stripe retries an event until it sees a 200, and retries can overlap, so the unique
-    `StripeEvent.event_id` is the gate: the insert that wins handles the event, and every
-    later delivery of the same id is acknowledged without reaching the handler. A payload
-    with no id (a hand-built one in a test) is handled but not recorded.
+    `StripeEvent.event_id` is the gate. The delivery that inserts the row handles the event
+    and marks it processed; a later delivery of a processed event is acknowledged without
+    reaching the handler. One whose handling never finished (the handler raised, so Stripe
+    saw a 500 and retries) is handled again by the next delivery to claim it — unless the
+    claim is younger than `EVENT_LEASE`, when that delivery may still be running:
+    `EventInFlight` sends Stripe away to come back later, rather than acknowledging an
+    event that may yet fail. A payload with no id (a hand-built one in a test) is handled
+    but not recorded.
     """
     event_id = event.get("id")
     if not event_id:
         process_stripe_event(event)
         return
-    try:
-        with transaction.atomic():
-            logged = StripeEvent.objects.create(
-                event_id=event_id, event_type=event["type"], payload=dict(event)
-            )
-    except IntegrityError:
+    logged = _claim(event)
+    if logged is None:
         return
     process_stripe_event(event)
     logged.mark_processed()
+
+
+def _claim(event) -> StripeEvent | None:
+    """This delivery's hold on the event: its new log row, or the existing unprocessed one
+    re-stamped. None when the event is already processed."""
+    try:
+        with transaction.atomic():
+            return StripeEvent.objects.create(
+                event_id=event["id"], event_type=event["type"], payload=dict(event)
+            )
+    except IntegrityError:
+        pass
+    with transaction.atomic():
+        logged = StripeEvent.objects.select_for_update().get(event_id=event["id"])
+        if logged.processed:
+            return None
+        if logged.updated_at > timezone.now() - EVENT_LEASE:
+            raise EventInFlight(event["id"])
+        logged.save(update_fields=["updated_at"])  # the claim's time, for the next retry
+    return logged
 
 
 def process_stripe_event(event) -> None:

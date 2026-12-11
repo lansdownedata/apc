@@ -485,9 +485,10 @@ class StripeEvent(TimeStampedModel):
     """Inbound Stripe webhook log, one row per event id (APC-126).
 
     Stripe retries an event until it sees a 200, and retries can overlap, so the unique
-    `event_id` is the gate: the insert that wins handles the event, every later delivery of
-    the same id is acknowledged and goes no further. The payload is kept so a disputed
-    payment can be traced to exactly what Stripe told us.
+    `event_id` is the gate: the insert that wins handles the event, and a later delivery of
+    a `processed` event is acknowledged and goes no further. One left unprocessed (its
+    handler raised) is handled again by a retry (`webhooks.handle_delivery`). The payload
+    is kept so a disputed payment can be traced to exactly what Stripe told us.
     """
 
     event_id = models.CharField(max_length=64, unique=True)

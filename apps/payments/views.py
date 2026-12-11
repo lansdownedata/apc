@@ -44,7 +44,11 @@ def stripe_webhook(request):
         event = stripe.Webhook.construct_event(request.body, sig, settings.STRIPE_WEBHOOK_SECRET)
     except (ValueError, stripe.error.SignatureVerificationError):
         return HttpResponseBadRequest("Invalid signature.")
-    webhooks.handle_delivery(event.to_dict())
+    try:
+        webhooks.handle_delivery(event.to_dict())
+    except webhooks.EventInFlight:
+        # Another delivery of this event is mid-handling: Stripe retries a non-2xx later.
+        return HttpResponse(status=409)
     return HttpResponse(status=200)
 
 

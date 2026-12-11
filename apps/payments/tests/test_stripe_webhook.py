@@ -579,3 +579,65 @@ def test_an_off_session_balance_decline_still_fails_the_balance():
     plan.refresh_from_db()
     assert charge.status == Charge.Status.FAILED
     assert plan.balance_status == PaymentPlan.BalanceStatus.FAILED
+
+
+# --- a delivery whose handling failed is handled again ------------------------------------
+
+
+def _backdate(event_id, minutes):
+    """Age an event's claim, as time passing between Stripe's retries would."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.payments.models import StripeEvent
+
+    StripeEvent.objects.filter(event_id=event_id).update(
+        updated_at=timezone.now() - timedelta(minutes=minutes)
+    )
+
+
+def test_a_retry_of_an_event_whose_handler_failed_runs_again():
+    """The first delivery crashed mid-handler (Stripe saw a 500): its retry must reach the
+    handler, not be dropped as a duplicate."""
+    from apps.payments.models import StripeEvent
+
+    plan = PaymentPlanFactory(quote_total=Decimal("2670.00"))
+    event = {"id": "evt_fail", **_pi_event(plan.lead_id)}
+    with patch.object(webhooks, "process_stripe_event", side_effect=RuntimeError("db blip")):
+        with pytest.raises(RuntimeError):
+            webhooks.handle_delivery(event)
+    assert StripeEvent.objects.get(event_id="evt_fail").processed is False
+    _backdate("evt_fail", minutes=10)
+
+    with patch.object(webhooks, "process_stripe_event") as handle:
+        webhooks.handle_delivery(event)
+
+    handle.assert_called_once()
+    (logged,) = StripeEvent.objects.filter(event_id="evt_fail")
+    assert logged.processed is True
+
+
+def test_a_delivery_overlapping_one_still_being_handled_is_asked_to_come_back(client):
+    """Retries can overlap: while the first delivery is still inside its handler, a second
+    must neither run the handler alongside it nor be acknowledged (if the first then fails,
+    a 200 here would lose the event). A 409 has Stripe deliver it again later."""
+    from apps.payments.models import StripeEvent
+
+    plan = PaymentPlanFactory(quote_total=Decimal("2670.00"))
+    event = {"id": "evt_busy", **_pi_event(plan.lead_id)}
+    StripeEvent.objects.create(event_id="evt_busy", event_type=event["type"], payload=event)
+
+    with (
+        patch("apps.payments.views.stripe.Webhook.construct_event", return_value=_as_event(event)),
+        patch("apps.payments.views.webhooks.process_stripe_event") as handle,
+    ):
+        resp = client.post(
+            "/webhooks/stripe/",
+            data=b"{}",
+            content_type="application/json",
+            HTTP_STRIPE_SIGNATURE="t=1,v1=abc",
+        )
+
+    assert resp.status_code == 409
+    handle.assert_not_called()
