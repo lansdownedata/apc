@@ -277,6 +277,8 @@ def lead_detail(request, pk):
         dispatch_selectors.attach_coverage(reservations)
         # The trip line's checklist icon (APC-54) — three queries for the whole order.
         task_selectors.attach_green_lit(reservations)
+    # A cancelled trip's Restore button and what its dialog says (no query without one).
+    payment_services.attach_restore(lead, reservations, request.user)
     # A linked set is several trips in the database and one line on the screen (APC-14).
     reservation_lines = groups.as_lines(reservations)
 
