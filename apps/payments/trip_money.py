@@ -54,6 +54,9 @@ class TripMoney:
         return (self.line_total - self.allocated).quantize(_CENTS)
 
 
+PAID_OUTSIDE = "Paid in LimoAnywhere: refund it there."
+
+
 def _sum(qs) -> Decimal:
     return Decimal(qs.aggregate(s=Sum("amount"))["s"] or 0).quantize(_CENTS)
 
@@ -101,11 +104,23 @@ def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
         ).values_list("reservation_id", "prepaid_share")
     )
     by_lead: dict[int, list[tuple]] = {pk: [] for pk in lead_ids}
-    for lead_id, pk, day, clock, status, booked in Reservation.objects.filter(
+    # A trip's own money paid in LimoAnywhere (APC-146) is its share first, never pooled.
+    outside: dict[int, Decimal] = {}
+    for lead_id, pk, day, clock, status, booked, paid_there in Reservation.objects.filter(
         lead_id__in=lead_ids
-    ).values_list("lead_id", "pk", "pickup_date", "pickup_time", "trip_status", "booked_total"):
+    ).values_list(
+        "lead_id",
+        "pk",
+        "pickup_date",
+        "pickup_time",
+        "trip_status",
+        "booked_total",
+        "paid_outside_amount",
+    ):
         # An undated trip (a quote still being built) sorts last; it has no booked total.
         by_lead[lead_id].append((day or date.max, clock or time.max, pk, status, booked))
+        if paid_there:
+            outside[pk] = Decimal(paid_there)
 
     out: dict[int, dict[int, Decimal]] = {}
     for lead_id, trips in by_lead.items():
@@ -114,17 +129,21 @@ def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
         shares: dict[int, Decimal] = {}
         for _, _, pk, _, _ in trips:
             if pk in frozen:
-                take = min(pool, Decimal(frozen[pk]))
-                shares[pk] = take.quantize(_CENTS)
+                own = min(outside.get(pk, ZERO), Decimal(frozen[pk]))
+                take = min(pool, Decimal(frozen[pk]) - own)
+                shares[pk] = (own + take).quantize(_CENTS)
                 pool -= take
         for _, _, pk, status, booked in trips:
             if pk in shares:
                 continue
+            # Money paid in LimoAnywhere stays on its trip, even a cancelled one: it goes
+            # back through LimoAnywhere, never to a sibling.
+            own = min(outside.get(pk, ZERO), Decimal(booked or 0))
             if status in nothing:
-                shares[pk] = ZERO
+                shares[pk] = own.quantize(_CENTS)
                 continue
-            take = min(pool, Decimal(booked or 0))
-            shares[pk] = take.quantize(_CENTS)
+            take = min(pool, Decimal(booked or 0) - own)
+            shares[pk] = (own + take).quantize(_CENTS)
             pool -= take
         out[lead_id] = shares
     return out
@@ -357,6 +376,8 @@ def refund_trip(
     reason = (reason or "").strip()
     if not reason:
         raise services.PaymentError("Say why the customer is refunded.")
+    if getattr(trip.lead, "payment", None) is None and trip.lead.paid_outside_amount > 0:
+        raise services.PaymentError(PAID_OUTSIDE)
     money = money_for(trip)
     if amount > money.allocated:
         raise services.PaymentError(

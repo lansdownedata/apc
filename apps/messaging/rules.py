@@ -42,6 +42,7 @@ Check = tuple[Verdict, str]
 SEND: Check = ("send", "")
 DISABLED = "message disabled"
 SERVICE_TYPE_MISMATCH = "service type no longer matches"
+HISTORY = "imported from LimoAnywhere as history"
 # Why the lead follow-up stood down: the customer already has a quote.
 QUOTE_SENT = "quote already sent"
 # The TouchPoint error when every person a combining send would reach already had that
@@ -585,6 +586,8 @@ def check(tp: TouchPoint, row: MessageTemplate, *, master: bool | None = None) -
     off = has_switch(row) and not row.enabled
     if not master or off or row.archived_at is not None:
         return "skip", DISABLED
+    if lead is not None and lead.imported_history:
+        return "skip", HISTORY
     if tp.lead_id is None:
         # An invite or a staff report: there is no order to be lost, cancelled or run.
         return SEND

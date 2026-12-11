@@ -12,7 +12,6 @@ from apps.core.templatetags.phone_filters import phone_display
 from apps.leads.models import Lead, VehicleType
 
 from . import groups
-from .models import stop_position
 
 
 def reservation_draft(r, *, quantity: int = 1) -> dict:
@@ -31,6 +30,8 @@ def reservation_draft(r, *, quantity: int = 1) -> dict:
         "rate": float(r.rate),
         "hours": float(r.hours),
         "minHours": float(r.min_hours),
+        "travelHours": float(r.travel_hours),
+        "garageHours": float(r.garage_hours),
         "gratuityPct": float(r.gratuity_pct),
         "gratuityFlat": float(r.gratuity_flat),
         "discountPct": float(r.discount_pct),
@@ -53,6 +54,7 @@ def reservation_draft(r, *, quantity: int = 1) -> dict:
         ],
         "stops": [
             {
+                "type": s.stop_type,
                 "address": s.address,
                 "note": s.note,
                 "name": s.name,
@@ -71,13 +73,11 @@ def reservation_draft(r, *, quantity: int = 1) -> dict:
                 "flight": s.flight_number,
                 "direction": s.flight_direction,
                 # Pre-rendered pill for a stop already linked to a cached flight, so the
-                # editor opens with the check shown, warning included, worded for where
-                # the stop sits on the route. Client-only; the parser ignores it.
-                "pill": s.flight.pill(position=stop_position(i, len(stops)))
-                if s.flight_id
-                else None,
+                # editor opens with the check shown, warning included, worded for what
+                # the stop is. Client-only; the parser ignores it.
+                "pill": s.flight.pill(position=s.stop_type) if s.flight_id else None,
             }
-            for i, s in enumerate(stops)
+            for s in stops
         ],
     }
 
@@ -104,7 +104,14 @@ def editor_context(request, lead: Lead | None, reservations, *, trip_defaults=No
 
     vehicles = list(
         VehicleType.objects.filter(active=True).values(
-            "id", "name", "rate", "hourly_min_hours", "transfer_min_hours", "cleaning_fee"
+            "id",
+            "name",
+            "rate",
+            "hourly_min_hours",
+            "transfer_min_hours",
+            "travel_hours",
+            "garage_hours",
+            "cleaning_fee",
         )
     )
     sizes = {m.pk: line.size for line in groups.as_lines(reservations) for m in line.members}
@@ -125,6 +132,9 @@ def editor_context(request, lead: Lead | None, reservations, *, trip_defaults=No
                 "rate": float(v["rate"]),
                 "hourlyMin": float(v["hourly_min_hours"]),
                 "transferMin": float(v["transfer_min_hours"]),
+                # Copied onto a trip with the rate and minimum (APC-142).
+                "travelHours": float(v["travel_hours"]),
+                "garageHours": float(v["garage_hours"]),
                 # "+ Cleaning fee" pre-fills the trip's vehicle type fee (APC-95).
                 "cleaningFee": float(v["cleaning_fee"]),
             }

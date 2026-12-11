@@ -11,7 +11,13 @@ from django.db import transaction
 
 from apps.audit.children import track_children
 
-from .models import FlightDirection, Reservation, Stop
+from .models import STOP_DIRECTION_DEFAULT, FlightDirection, Reservation, Stop
+
+_REVERSED_TYPE = {
+    Stop.StopType.PICKUP: Stop.StopType.DROPOFF,
+    Stop.StopType.DROPOFF: Stop.StopType.PICKUP,
+    Stop.StopType.STOP: Stop.StopType.STOP,
+}
 
 
 @transaction.atomic
@@ -21,9 +27,13 @@ def reverse_route(reservation: Reservation, *, propagate: bool = False) -> Reser
     - `Stop.sequence` is reversed; every other column stays with its stop.
     - Flight direction is re-derived for the two new endpoints (a pickup meets an
       *arrival*, a drop-off catches a *departure* — `drafts._apply_flight_directions`);
-      a middle airport stop keeps the side the agent chose.
+      a middle airport stop on its old type's default side takes the new type's default,
+      and one the agent set against its type keeps that side.
     - A flight cache row on a stop whose direction flipped is dropped — it answered a
       question ("UA 123 arriving at IAD") that no longer applies.
+    - Types swap with the direction of travel (APC-143): a pickup becomes a drop-off and
+      back, a plain stop stays a stop, so the new first stop is the Pickup and the new
+      last the Drop-off.
     - Intermediate `scheduled_time`s are cleared (they would otherwise run backwards);
       the endpoints take the trip's own pickup / drop-off time, matching
       `drafts._derive_endpoint_stop_times`.
@@ -38,6 +48,8 @@ def reverse_route(reservation: Reservation, *, propagate: bool = False) -> Reser
             stop.sequence = last - i
 
         for stop in stops:
+            old_type = stop.stop_type
+            stop.stop_type = _REVERSED_TYPE[old_type]
             before = stop.flight_direction
             if stop.airport_id is None:
                 stop.flight_direction = ""
@@ -45,7 +57,10 @@ def reverse_route(reservation: Reservation, *, propagate: bool = False) -> Reser
                 stop.flight_direction = FlightDirection.ARRIVAL
             elif stop.sequence == last:
                 stop.flight_direction = FlightDirection.DEPARTURE
-            # a middle airport stop keeps its chosen side
+            elif before and before == STOP_DIRECTION_DEFAULT[old_type]:
+                # a middle airport stop on its old type's side moves to the new type's
+                stop.flight_direction = STOP_DIRECTION_DEFAULT[stop.stop_type]
+            # otherwise a middle airport stop keeps the side the agent chose
             if stop.flight_direction != before:
                 stop.flight_id = None
 
@@ -57,7 +72,7 @@ def reverse_route(reservation: Reservation, *, propagate: bool = False) -> Reser
                 stop.scheduled_time = None
 
         Stop.objects.bulk_update(
-            stops, ["sequence", "flight_direction", "flight_id", "scheduled_time"]
+            stops, ["sequence", "stop_type", "flight_direction", "flight_id", "scheduled_time"]
         )
     reservation.refresh_pickup_timezone()
 

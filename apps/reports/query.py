@@ -37,11 +37,12 @@ class ReportQuery:
         except ValueError:
             page = 1
         return cls(
-            range=ranges.resolve(params, report.default_preset, today),
+            range=ranges.resolve(params, report.default_preset, today, report.presets),
             show=show,
             sort=sort,
             desc=bool(sort) and params.get("desc") == "1",
-            problems_first=not sort and params.get("problems") != "0",
+            problems_first=not sort
+            and (not report.problems_toggle or params.get("problems") != "0"),
             page=page,
         )
 

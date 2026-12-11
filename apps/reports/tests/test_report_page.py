@@ -2,7 +2,9 @@
 state (dates, Show, sort, problems first, page) all in the URL."""
 
 import re
+from dataclasses import replace
 from datetime import date, timedelta
+from decimal import Decimal
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
@@ -68,7 +70,7 @@ def _row(
 
 
 def _fake(rows: list[Row], **kw) -> Report:
-    return Report(
+    report = Report(
         key=FAKE,
         title="Test report",
         group="Money",
@@ -93,8 +95,8 @@ def _fake(rows: list[Row], **kw) -> Report:
             visual={"kind": "split"},
             rows=rows[:3],
         ),
-        **kw,
     )
+    return replace(report, **kw)
 
 
 @pytest.fixture
@@ -137,7 +139,17 @@ def test_report_the_user_may_not_see_is_403(client, admin, fake):
 
 
 @pytest.mark.parametrize(
-    "key", ["unpaid-balances", "unpaid-deposits", "missing-po", "missing-driver-details"]
+    "key",
+    [
+        "unpaid-balances",
+        "unpaid-deposits",
+        "missing-po",
+        "missing-driver-details",
+        "sales-to-date",
+        "sales-by-month",
+        "sales-by-year",
+        "affiliate-revenue",
+    ],
 )
 def test_every_registered_report_renders_empty(client, admin, key):
     resp = client.get(_url(key))
@@ -435,3 +447,146 @@ def test_detail_panel_is_a_labelled_dialog_and_rows_are_labelled(client, admin, 
     assert 'id="report-detail-title"' in body
     assert 'aria-label="Open details for Q-7"' in body
     assert 'role="menu"' not in body.split('id="switch-report"')[1][:200]
+
+
+# --- report hooks for the revenue reports (spec 2026-12-09) ---
+
+
+def test_problems_toggle_can_be_hidden(client, admin, fake):
+    report = fake([_row(1, TODAY)], problems_toggle=False)
+    body = client.get(_url()).content.decode()
+    assert "Problems first" not in body
+    query = ReportQuery.from_params(report, {"problems": "0"}, TODAY)
+    assert query.problems_first and query.params() == {"preset": "n30"}
+
+
+def test_year_reports_step_by_year_instead_of_a_range_picker(client, admin, fake):
+    fake([], dates="year", default_preset="ytd", presets=("ytd", "year"))
+    resp = client.get(_url(year="2025"))
+    body = resp.content.decode()
+    assert resp.context["query"].range.label == "2025"
+    assert 'data-picker="range"' not in body
+    nav = resp.context["year_nav"]
+    assert nav["label"] == "2025"
+    assert dict(parse_qsl(urlsplit(nav["previous"]).query)) == {"year": "2024"}
+    assert dict(parse_qsl(urlsplit(nav["next"]).query)) == {"year": "2026"}
+    assert 'aria-label="Previous year, 2024"' in body
+    assert 'aria-label="Next year, 2026"' in body
+
+
+def test_reports_without_dates_show_no_date_control(client, admin, fake):
+    fake([], dates="none", default_preset="all", presets=("all",))
+    resp = client.get(_url())
+    body = resp.content.decode()
+    assert 'data-picker="range"' not in body
+    assert resp.context["year_nav"] is None
+    assert "Previous year" not in body
+
+
+def test_range_reports_keep_the_range_picker(client, admin, fake):
+    fake([])
+    body = client.get(_url()).content.decode()
+    assert 'data-picker="range"' in body
+
+
+def test_last_column_is_a_pill_unless_the_report_says_not(client, admin, fake):
+    fake([_row(1, TODAY, problem=True)])
+    assert "chip-danger" in client.get(_url()).content.decode()
+    fake([_row(1, TODAY, problem=True)], status_pill=False)
+    body = client.get(_url()).content.decode()
+    assert "chip-danger" not in body
+    assert "Declined" in body
+
+
+def test_numeric_columns_align_right(client, admin, fake):
+    report = fake([_row(1, TODAY, owed=40)])
+    columns = tuple(
+        Column(c.key, c.label, visible=c.visible, numeric=c.key == "owed") for c in report.columns
+    )
+    fake([_row(1, TODAY, owed=40)], columns=columns)
+    resp = client.get(_url())
+    assert [h["numeric"] for h in resp.context["headers"]] == [False, True, False]
+    assert [numeric for _, _, numeric in resp.context["table"][0]["cells"]] == [
+        False,
+        True,
+        False,
+    ]
+    assert resp.content.decode().count('data-numeric="1"') == 2
+
+
+def test_card_trend_shows_beside_the_summary(client, admin, fake):
+    fake(
+        [],
+        card=lambda rows, rng, now: Card(
+            big="$48,200",
+            big_label="revenue",
+            stat_value="$1,205",
+            stat_text="per trip",
+            tone="ok",
+            next="",
+            visual={},
+            rows=[],
+            trend="+12%",
+            trend_label="vs same dates last year",
+            trend_tone="ok",
+        ),
+    )
+    body = client.get(_url()).content.decode()
+    assert "+12%" in body and "vs same dates last year" in body
+
+
+def test_page_draws_paired_and_bar_charts(client, admin, fake):
+    visual = {
+        "kind": "bars",
+        "bars": [
+            {"label": "2025", "value": Decimal("100"), "current": False},
+            {"label": "2026", "value": Decimal("50"), "current": True},
+        ],
+    }
+    fake(
+        [],
+        card=lambda rows, rng, now: Card(
+            big="$50",
+            big_label="",
+            stat_value="",
+            stat_text="",
+            tone="ok",
+            next="",
+            visual=visual,
+            rows=[],
+        ),
+    )
+    resp = client.get(_url())
+    assert resp.context["visual"]["kind"] == "bars"
+    body = resp.content.decode()
+    assert '<table class="sr-only">' in body
+
+
+def test_existing_reports_keep_their_forward_presets_and_sales_reports_look_back(client, admin):
+    def offered(key: str) -> list[str]:
+        resp = client.get(_url(key))
+        return [p["id"] for p in resp.context["range_picker"]["presets"]]
+
+    for key in ("unpaid-balances", "unpaid-deposits", "missing-po", "missing-driver-details"):
+        assert offered(key) == ["n7", "n30", "n60", "p30n60", "this_month", "next_month"]
+    for key in ("sales-to-date", "affiliate-revenue"):
+        assert offered(key) == ["ytd", "p365", "last_year", "all"]
+    assert client.get(_url("unpaid-balances", preset="ytd")).context["query"].range.preset == (
+        "n60"
+    )
+    assert client.get(_url("sales-to-date", preset="n7")).context["query"].range.preset == "ytd"
+
+
+def test_the_header_bar_names_the_report(client, admin):
+    """The shell's header reads `page_title`; without it a report said "Lead Manager"."""
+    assert client.get(_url("unpaid-balances")).context["page_title"] == "Unpaid balances"
+
+
+def test_the_first_column_keeps_room_for_its_name():
+    """Every cell is `max-w-0` so long text truncates instead of widening the table; the
+    first column (the affiliate, customer or order a row is about) also gets a floor, else
+    it shrinks to its heading and reads "Chesapeake Executiv..." beside empty space."""
+    from django.conf import settings
+
+    src = (settings.BASE_DIR / "templates" / "reports" / "_table.html").read_text()
+    assert "{% if forloop.first %} min-w-[13rem]{% endif %}" in src

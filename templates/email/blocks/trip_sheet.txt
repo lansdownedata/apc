@@ -3,5 +3,5 @@ Vehicle: {{ trip.vehicle.name|default:"TBD" }}
 Passengers: {{ trip.passengers }}
 
 Routing:
-{% for stop in stops %}  {{ forloop.counter }}. {{ stop.address }}{% if stop.name %} ({{ stop.name }}){% endif %}{% if stop.flight_label %} - flight {{ stop.flight_label }}{% if stop.flight_id and stop.flight.scheduled_at %} {% if stop.flight_direction == 'departure' %}dep{% else %}arr{% endif %} {{ stop.flight.time_local }} {{ stop.flight.tz_abbr }}{% if stop.flight.terminal %}, Terminal {{ stop.flight.terminal }}{% endif %}{% endif %}{% endif %}
+{% for stop in stops %}  {{ forloop.counter }}. {{ stop.get_stop_type_display }}: {{ stop.address }}{% if stop.name %} ({{ stop.name }}){% endif %}{% if stop.flight_label %} - flight {{ stop.flight_label }}{% if stop.flight_id and stop.flight.scheduled_at %} {% if stop.flight_direction == 'departure' %}dep{% else %}arr{% endif %} {{ stop.flight.time_local }} {{ stop.flight.tz_abbr }}{% if stop.flight.terminal %}, Terminal {{ stop.flight.terminal }}{% endif %}{% endif %}{% endif %}
 {% endfor %}{% endautoescape %}

@@ -251,3 +251,59 @@ def test_apply_update_locks_the_reservation_row_before_writing(sedan):
         if q["sql"].startswith("UPDATE") and Reservation._meta.db_table in q["sql"]
     )
     assert first_lock < first_res_write
+
+
+def test_build_types_the_stops_by_position(sedan):
+    """GNet has no stop types: the ends are the pickup and drop-off, the rest are stops."""
+    payload = sample_payload()
+    payload["locations"]["stops"] = [{"address": "First stop", "stopNumber": "1"}]
+    stops = _req(payload).reservation.stops.order_by("sequence")
+    assert [s.stop_type for s in stops] == ["pickup", "stop", "dropoff"]
+
+
+# --- travel and garage time (APC-142) --------------------------------------------------
+
+
+def test_build_copies_the_vehicles_travel_and_garage_time(sedan):
+    VehicleType.objects.filter(pk=sedan.pk).update(
+        travel_hours=Decimal("0.5"), garage_hours=Decimal("1")
+    )
+    res = _req().reservation
+    res.refresh_from_db()
+    assert (res.travel_hours, res.garage_hours) == (Decimal("0.5"), Decimal("1"))
+    assert res.line_total == Decimal("412.50")  # 165 x (1 + 0.5 + 1)
+    assert farm_in.price_quote(sample_payload()) == res.line_total
+
+
+def test_apply_update_gives_a_vehicleless_trip_the_travel_and_garage_time(sedan):
+    req = _req()
+    res = req.reservation
+    Reservation.objects.filter(pk=res.pk).update(vehicle=None)
+    res.refresh_from_db()
+    VehicleType.objects.filter(pk=sedan.pk).update(
+        travel_hours=Decimal("0.25"), garage_hours=Decimal("0.75")
+    )
+    payload = sample_payload()
+    farm_in_order.apply_update(res, req.lead, payload, summary=farm_in.summarize(payload))
+    res.refresh_from_db()
+    assert (res.travel_hours, res.garage_hours) == (Decimal("0.25"), Decimal("0.75"))
+
+
+def test_apply_update_keeps_a_middle_type_staff_set_on_an_unchanged_stop(sedan):
+    """APC-143 follow-up: a requester update rebuilds the stops, but a middle stop whose
+    address is unchanged at its place keeps the type staff gave it; a new one is a Stop."""
+    payload = sample_payload()
+    payload["locations"]["stops"] = [
+        {"address": "First stop", "stopNumber": "1"},
+        {"address": "Second stop", "stopNumber": "2"},
+    ]
+    req = _req(payload)
+    res = req.reservation
+    res.stops.filter(sequence__in=[1, 2]).update(stop_type="dropoff")
+    payload["locations"]["stops"] = [
+        {"address": "First stop", "stopNumber": "1"},
+        {"address": "A new second stop", "stopNumber": "2"},
+    ]
+    farm_in_order.apply_update(res, req.lead, payload, summary=farm_in.summarize(payload))
+    stops = res.stops.order_by("sequence")
+    assert [s.stop_type for s in stops] == ["pickup", "dropoff", "stop", "dropoff"]

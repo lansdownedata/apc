@@ -105,6 +105,7 @@ def _entering(config: TaskConfig, now) -> set[int]:
     candidates = set(
         Reservation.objects.filter(lead__status=Lead.Status.BOOKED, pickup_date__range=window)
         .exclude(trip_status__in=CANCELLED_STATUSES)
+        .exclude(lead__imported_history=True)
         .exclude(Exists(Task.objects.filter(reservation=OuterRef("pk"), kind="ops_review")))
         .values_list("lead_id", flat=True)
     )

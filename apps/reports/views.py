@@ -19,7 +19,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from apps.accounts.permissions import owner_admin_required
 
-from . import dashboard, exports, ranges, registry
+from . import dashboard, exports, ranges, registry, sales
 from .format import as_of, split
 from .models import DashboardCard
 from .query import ALL, ReportQuery
@@ -39,6 +39,7 @@ def reports_dashboard(request: HttpRequest) -> HttpResponse:
         "reports/dashboard.html",
         {
             "nav": "reports",
+            "page_title": "Reports",
             "cards": cards,
             "as_of": as_of(now),
             "dashboard_config": {
@@ -86,7 +87,7 @@ def reports_card_range(request: HttpRequest, key: str) -> JsonResponse:
         raise PermissionDenied
     preset = request.POST.get("preset", "")
     if preset:
-        if preset not in ranges.PRESETS:
+        if preset not in report.presets or preset not in ranges.PRESETS:
             return _error("Pick one of the date ranges.")
         entry.range_preset, entry.range_start, entry.range_end = preset, None, None
     else:
@@ -163,8 +164,9 @@ def report_detail(request: HttpRequest, key: str) -> HttpResponse:
     now = timezone.now()
     today = timezone.localdate(now)
     query = ReportQuery.from_params(report, request.GET, today)
-    rows = report.rows(query.range, now)
-    card = report.card(rows, query.range, now)
+    with sales.one_pass():
+        rows = report.rows(query.range, now)
+        card = report.card(rows, query.range, now)
     page_obj = Paginator(query.apply(rows), PAGE_SIZE).get_page(query.page)
     query = replace(query, page=page_obj.number)
 
@@ -182,6 +184,7 @@ def report_detail(request: HttpRequest, key: str) -> HttpResponse:
             {
                 "key": column.key,
                 "label": column.label,
+                "numeric": column.numeric,
                 "aria_sort": ("descending" if query.desc else "ascending") if on else "none",
                 "href": link(
                     sort=column.key, desc=on and not query.desc, problems_first=False, page=1
@@ -195,9 +198,22 @@ def report_detail(request: HttpRequest, key: str) -> HttpResponse:
                 {"label": label, "on": query.show == value, "href": link(show=value, page=1)}
             )
     table = [
-        {"row": row, "cells": [split(row.cells.get(c.key, "")) for c in visible]}
+        {"row": row, "cells": [(*split(row.cells.get(c.key, "")), c.numeric) for c in visible]}
         for row in page_obj.object_list
     ]
+    year_nav = None
+    if report.dates == "year":
+        year = query.range.end.year
+        year_nav = {
+            "label": str(year),
+            "previous_year": year - 1,
+            "next_year": year + 1,
+            "previous": link(range=ranges.year_range(year - 1), page=1),
+            "next": link(range=ranges.year_range(year + 1), page=1),
+        }
+    # Charts that answer the page's question draw on it too (number, then chart, then rows).
+    on_page = (card.visual or {}).get("kind") in dashboard.PAGE_VISUALS
+    visual = dashboard.visual_for(card.visual) if on_page else None
     export_params = replace(query, page=1).params()
     export_path = reverse("report_export", args=[report.key])
     export_links = {
@@ -209,6 +225,7 @@ def report_detail(request: HttpRequest, key: str) -> HttpResponse:
         "reports/report.html",
         {
             "nav": "reports",
+            "page_title": report.title,
             "report": report,
             "query": query,
             "card": card,
@@ -228,7 +245,11 @@ def report_detail(request: HttpRequest, key: str) -> HttpResponse:
             "detail_rows": [_detail(report, row) for row in page_obj.object_list],
             "switch_groups": _switch_groups(request.user, report),
             "as_of": as_of(now),
-            "range_picker": ranges.picker_config(query.range, today, "page"),
+            "range_picker": ranges.picker_config(
+                query.range, today, "page", presets=report.presets
+            ),
+            "year_nav": year_nav,
+            "visual": visual,
             "on_dashboard": DashboardCard.objects.filter(report_key=report.key).exists(),
         },
     )

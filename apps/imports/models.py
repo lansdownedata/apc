@@ -6,7 +6,8 @@ from apps.core.models import TimeStampedModel
 
 
 class ImportRun(TimeStampedModel):
-    """One workbook import or export on the Contacts / Vendors screens."""
+    """One workbook import or export on the Contacts / Vendors screens, or trips imported into
+    one order (APC-144)."""
 
     class Kind(models.TextChoices):
         IMPORT = "import", "Import"
@@ -16,11 +17,19 @@ class ImportRun(TimeStampedModel):
         CONTACTS = "contacts", "Contacts"
         VENDORS = "vendors", "Vendors"
         REPORTS = "reports", "Reports"
+        TRIPS = "trips", "Trips"
+        # APC-146: LimoAnywhere's trip history, two CSV exports joined on Conf#.
+        LA_TRIPS = "la_trips", "LimoAnywhere trips"
 
     class Status(models.TextChoices):
         PREVIEWED = "previewed", "Preview"
         APPLIED = "applied", "Applied"
+        # A trip import applies in batches (Heroku's 30 s limit); it resumes from here.
+        APPLYING = "applying", "Applying"
         FAILED = "failed", "Failed"
+        # A LimoAnywhere import whose orders were deleted again by "Undo this import".
+        UNDOING = "undoing", "Undoing"
+        UNDONE = "undone", "Undone"
 
     kind = models.CharField(max_length=10, choices=Kind.choices)
     screen = models.CharField(max_length=10, choices=Screen.choices)
@@ -47,6 +56,17 @@ class ImportRun(TimeStampedModel):
         on_delete=models.SET_NULL,
         related_name="+",
     )
+    # The order a trip import adds to (APC-144); blank for every other screen. A discarded
+    # draft order leaves its run in the history.
+    lead = models.ForeignKey(
+        "leads.Lead",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="import_runs",
+    )
+    # A trip import's address lookups, one per distinct address, so confirm never repeats one.
+    lookups = models.JSONField(default=dict, blank=True)
 
     class Meta:
         ordering = ["-created_at"]

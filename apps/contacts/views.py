@@ -66,6 +66,35 @@ _LTV_FIELD = DecimalField(max_digits=12, decimal_places=2)
 _REAL_LEAD = ~Q(leads__status=Lead.Status.DRAFT)
 
 
+def _imported_trips(**lead_filter):
+    """Trips of booked orders imported from LimoAnywhere that have no payment plan: their
+    booked totals stand in for the plan total lifetime value sums (APC-146)."""
+    from apps.reservations.models import Reservation
+
+    return Reservation.objects.filter(
+        lead__status=Lead.Status.BOOKED,
+        lead__imported_run__isnull=False,
+        lead__payment__isnull=True,
+        booked_total__isnull=False,
+        **lead_filter,
+    )
+
+
+def _imported_ltv(**lead_filter):
+    """`_imported_trips` summed per contact, as a correlated subquery."""
+    return (
+        _imported_trips(**lead_filter)
+        .values("lead__contact")
+        .annotate(total=Sum("booked_total"))
+        .values("total")
+    )
+
+
+def _imported_ltv_total(**lead_filter) -> Decimal:
+    total = _imported_trips(**lead_filter).aggregate(total=Sum("booked_total"))["total"]
+    return total or Decimal("0.00")
+
+
 @login_required
 def contact_list(request: HttpRequest) -> HttpResponse:
     """Directory of contacts with SQL-computed LTV (booked plans only), trip count,
@@ -89,6 +118,10 @@ def contact_list(request: HttpRequest) -> HttpResponse:
         trips=Count("leads__reservations", distinct=True, filter=_REAL_LEAD),
         lifetime_value=Coalesce(
             Subquery(booked_ltv, output_field=_LTV_FIELD),
+            Value(Decimal("0.00"), output_field=_LTV_FIELD),
+        )
+        + Coalesce(
+            Subquery(_imported_ltv(lead__contact=OuterRef("pk")), output_field=_LTV_FIELD),
             Value(Decimal("0.00"), output_field=_LTV_FIELD),
         ),
         last_lead_at=Max("leads__updated_at", filter=_REAL_LEAD),
@@ -183,6 +216,8 @@ def _contact_stats(contact: Contact, leads: list[Lead]) -> dict[str, object]:
     ltv = PaymentPlan.objects.filter(
         lead__contact=contact, lead__status=Lead.Status.BOOKED
     ).aggregate(total=Sum("quote_total"))["total"] or Decimal("0.00")
+    if any(lead.imported_run_id for lead in leads):  # only then is there more to read
+        ltv += _imported_ltv_total(lead__contact=contact)
     open_leads = [lead for lead in leads if lead.status in OPEN_STATUSES]
     return {
         "ltv": ltv,
@@ -378,6 +413,7 @@ def company_detail(request: HttpRequest, pk: int) -> HttpResponse:
     ltv = PaymentPlan.objects.filter(
         lead__contact__company=company, lead__status=Lead.Status.BOOKED
     ).aggregate(total=Sum("quote_total"))["total"] or Decimal("0.00")
+    ltv += _imported_ltv_total(lead__contact__company=company)
     orders = Lead.objects.filter(contact__company=company, status=Lead.Status.BOOKED).count()
     theirs = Lead.objects.real().filter(contact__company=company)
     trips = theirs.aggregate(n=Count("reservations"))["n"] or 0

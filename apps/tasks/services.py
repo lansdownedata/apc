@@ -121,7 +121,7 @@ def _create_missing(lead: Lead, config: TaskConfig, now: datetime):
         # Locked AND re-read: the caller's instance may predate the change that brought
         # us here (a queryset .update(), another request).
         lead = Lead.objects.select_for_update().get(pk=lead.pk)
-        if lead.status != Lead.Status.BOOKED:
+        if lead.status != Lead.Status.BOOKED or lead.imported_history:
             return None, None
         facts = load_facts([lead])[lead.pk]
         _post_trip_state(facts, config, now)

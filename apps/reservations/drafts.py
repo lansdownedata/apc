@@ -11,7 +11,7 @@ from django.db import transaction
 from apps.audit.children import track_children
 
 from .flights import link_flights
-from .models import Reservation, Stop
+from .models import STOP_DIRECTION_DEFAULT, Reservation, Stop, position_type
 from .passengers import parse_passengers, save_passengers
 from .services import initial_status, sheet_signature
 
@@ -28,6 +28,9 @@ def _money(value) -> Decimal:
         amount = Decimal(str(value if value not in (None, "") else 0))
     except (InvalidOperation, TypeError) as exc:
         raise DraftError(f"invalid number: {value!r}") from exc
+    # JSON allows a bare NaN, and comparing a NaN raises: refuse it before the sign check.
+    if not amount.is_finite():
+        raise DraftError(f"invalid number: {value!r}")
     if amount < 0:
         raise DraftError("amounts cannot be negative")
     return amount
@@ -40,6 +43,17 @@ def _whole_hours(value) -> Decimal:
     if hours != hours.to_integral_value():
         raise DraftError("overtime is billed in whole hours")
     return hours
+
+
+POSITIONING_RANGE = "travel and garage time must be between 0 and 24 hours"
+
+
+def _positioning_hours(value) -> Decimal:
+    """Travel or garage time (APC-142): 0 to 24 hours, the Settings range."""
+    hours = _money(value)
+    if hours > 24:
+        raise DraftError(POSITIONING_RANGE)
+    return hours.quantize(Decimal("0.01"))
 
 
 def _extras(raw) -> list[dict]:
@@ -165,9 +179,10 @@ def _direction(value) -> str:
 
 
 def _apply_flight_directions(stops: list[dict]) -> None:
-    """The ends are fixed by position — a pickup meets an arrival, a drop-off catches a
-    departure — whatever the client sent; a middle stop keeps its choice (or blank). No
-    airport → no direction (spec §4.2)."""
+    """The ends are fixed — the first stop (a pickup) meets an arrival, the last (a
+    drop-off) catches a departure — whatever the client sent. A middle stop keeps its
+    choice; with none it takes its type's side (APC-143: pickup arriving, drop-off
+    departing, a plain stop none). No airport → no direction (spec §4.2)."""
     last = len(stops) - 1
     for i, stop in enumerate(stops):
         if stop["airport_id"] is None:
@@ -176,6 +191,27 @@ def _apply_flight_directions(stops: list[dict]) -> None:
             stop["flight_direction"] = "arrival"
         elif i == last:
             stop["flight_direction"] = "departure"
+        elif not stop["flight_direction"]:
+            stop["flight_direction"] = STOP_DIRECTION_DEFAULT[stop["stop_type"]]
+
+
+STOP_ENDS_MESSAGE = "A trip starts with a pickup and ends with a drop-off."
+
+
+def _stop_types(raw_stops: list[dict]) -> list[str]:
+    """Each stop's type (APC-143). A stop posted without one takes it from its place, so
+    the public widget, the customer form and farm-in, which never send types, keep
+    working. The first must be a Pickup and the last a Drop-off."""
+    count = len(raw_stops)
+    types = []
+    for i, s in enumerate(raw_stops):
+        kind = str(s.get("type") or "").strip() or position_type(i, count)
+        if kind not in Stop.StopType.values:
+            raise DraftError("unknown stop type")
+        types.append(kind)
+    if types[0] != Stop.StopType.PICKUP or types[-1] != Stop.StopType.DROPOFF:
+        raise DraftError(STOP_ENDS_MESSAGE)
+    return types
 
 
 def _validate_flight_info(
@@ -240,6 +276,8 @@ def parse_draft(payload: dict, *, grandfathered_airline_ids: frozenset[int] = fr
     ):
         raise DraftError("a reservation needs at least a pickup and a drop-off")
 
+    stop_types = _stop_types(raw_stops)
+
     try:
         pax = max(1, int(payload.get("pax") or 1))
     except (ValueError, TypeError) as exc:
@@ -255,6 +293,9 @@ def parse_draft(payload: dict, *, grandfathered_airline_ids: frozenset[int] = fr
         "rate": _money(payload.get("rate")),
         "hours": _money(payload.get("hours")),
         "min_hours": _money(payload.get("minHours")),
+        # Priced at the rate, never part of the billed hours the drop-off is derived from.
+        "travel_hours": _positioning_hours(payload.get("travelHours")),
+        "garage_hours": _positioning_hours(payload.get("garageHours")),
         "gratuity_pct": _money(payload.get("gratuityPct")),
         "gratuity_flat": _money(payload.get("gratuityFlat")),
         "discount_pct": _money(payload.get("discountPct")),
@@ -275,6 +316,7 @@ def parse_draft(payload: dict, *, grandfathered_airline_ids: frozenset[int] = fr
         "international": (bool(payload["international"]) if "international" in payload else None),
         "stops": [
             {
+                "stop_type": kind,
                 "address": (s.get("address") or "").strip()[:255],
                 "note": (s.get("note") or "").strip()[:255],
                 "name": (s.get("name") or "").strip()[:160],
@@ -296,7 +338,7 @@ def parse_draft(payload: dict, *, grandfathered_airline_ids: frozenset[int] = fr
                     _direction(s.get("direction")) if _pk(s.get("airport")) is not None else ""
                 ),
             }
-            for s in raw_stops
+            for s, kind in zip(raw_stops, stop_types, strict=True)
         ],
     }
     _validate_flight_info(data["stops"], grandfathered_airline_ids)
@@ -460,6 +502,7 @@ def save_reservation_from_draft(
                 Stop(
                     reservation=instance,
                     sequence=i,
+                    stop_type=s["stop_type"],
                     address=s["address"],
                     note=s["note"],
                     name=s["name"],

@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from apps.core import outbound
 from apps.core.choices import Account
+from apps.leads.models import HISTORY_CLOSED
 from apps.messaging import events
 from apps.notifications.models import Notification
 from apps.reservations.models import Reservation
@@ -44,6 +45,13 @@ def _card_order_only(lead) -> None:
     opens or takes card money refuses it, so no page or button can slip past."""
     if lead.on_account:
         raise PaymentError(ON_ACCOUNT_MESSAGE)
+
+
+def _live_order_only(lead) -> None:
+    """An order imported from LimoAnywhere as history (APC-146) was closed as paid there: no
+    card is taken, saved or charged on it and no quote, pay or terms link goes out."""
+    if lead.imported_history:
+        raise PaymentError(HISTORY_CLOSED)
 
 
 def close_open_intents(lead) -> int:
@@ -127,6 +135,7 @@ def open_intent_for(
     a fresh idempotency key) is created and the old PENDING one is abandoned, not cancelled —
     Stripe expires unconfirmed intents on its own.
     """
+    _live_order_only(plan.lead)
     _card_order_only(plan.lead)
     amount = Decimal(amount)
     existing = (
@@ -526,7 +535,8 @@ def remaining_balance(lead) -> Decimal:
     overtime, extras and every refund's credit line on the trip itself (spec 2026-10-25
     §3, §4.7) — so a price edit on a booked order changes what is owed. The plan's
     `quote_total` snapshot stays the deposit basis only."""
-    leftover = Decimal(lead.quote_total) - ledger.order_balances(lead)["collected"]
+    collected = ledger.order_balances(lead)["collected"] + lead.paid_outside_amount
+    leftover = Decimal(lead.quote_total) - collected
     return leftover if leftover > ZERO else ZERO
 
 
@@ -538,7 +548,8 @@ def remaining_balances(leads, collected: dict[int, Decimal] | None = None) -> di
         collected = ledger.collected_by_lead([lead.pk for lead in leads])
     owed = {}
     for lead in leads:
-        leftover = Decimal(lead.quote_total) - collected.get(lead.pk, ZERO)
+        paid = collected.get(lead.pk, ZERO) + lead.paid_outside_amount  # APC-146
+        leftover = Decimal(lead.quote_total) - paid
         owed[lead.pk] = leftover if leftover > ZERO else ZERO
     return owed
 
@@ -709,6 +720,7 @@ def create_admin_payment_intent(plan: PaymentPlan, amount) -> tuple[Charge, str]
 
 def save_payment_method(plan: PaymentPlan, payment_method_id: str) -> PaymentPlan:
     """Attach a Stripe PaymentMethod to the plan's customer and store brand/last4."""
+    _live_order_only(plan.lead)
     customer = get_or_create_customer(plan)
     pm = _stripe().PaymentMethod.retrieve(payment_method_id)
     attached_to = getattr(pm, "customer", None)
@@ -1337,6 +1349,7 @@ def expire_authorization(charge: Charge) -> Charge:
 
 def charge_saved_card(plan: PaymentPlan, amount) -> Charge:
     """Off-session charge of the card already on the plan."""
+    _live_order_only(plan.lead)
     _card_order_only(plan.lead)
     amount = _owed_amount(plan, amount)
     if not plan.stripe_payment_method_id or not plan.stripe_customer_id:
@@ -1470,6 +1483,7 @@ def send_terms_link(lead, *, base_url: str, sender_name: str) -> str:
     """
     from apps.leads import services as lead_services
 
+    _live_order_only(lead)
     if not outbound.enabled():
         raise PaymentError(outbound.OFF_MESSAGE)
     if lead.status != lead.Status.BOOKED:
@@ -1558,6 +1572,7 @@ def send_pay_link(lead, *, base_url: str, sender_name: str) -> str:
     """
     from apps.integrations.podium import PodiumAPIError
 
+    _live_order_only(lead)
     _card_order_only(lead)
     from apps.leads import services as lead_services
 

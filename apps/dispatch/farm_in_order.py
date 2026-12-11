@@ -22,7 +22,7 @@ from apps.core.phone import to_e164
 from apps.dispatch import farm_in
 from apps.leads.models import Lead
 from apps.reservations.flights import link_flights
-from apps.reservations.models import Passenger, Reservation, Stop
+from apps.reservations.models import Passenger, Reservation, Stop, position_type
 
 if TYPE_CHECKING:
     from apps.dispatch.farm_in import Summary
@@ -30,7 +30,15 @@ if TYPE_CHECKING:
 _TEXT_MAX = 255
 _COORD = Decimal("0.000001")
 _MAX_HEADCOUNT = 32767
-_RATE_CARD_FIELDS = ["trip_type", "vehicle", "rate", "min_hours", "hours"]
+_RATE_CARD_FIELDS = [
+    "trip_type",
+    "vehicle",
+    "rate",
+    "min_hours",
+    "hours",
+    "travel_hours",
+    "garage_hours",
+]
 
 
 def build(payload: dict, company: Company, *, summary: Summary) -> tuple[Lead, Reservation]:
@@ -95,10 +103,16 @@ def apply_update(reservation: Reservation, lead: Lead, payload: dict, *, summary
         _apply_rate_card(reservation, summary)
         fields += _RATE_CARD_FIELDS
     reservation.save(update_fields=fields)
+    # A middle type staff chose survives when the requester left that stop where it was.
+    kept = {
+        (s.sequence, s.address): s.stop_type
+        for s in reservation.stops.all()
+        if s.stop_type != Stop.StopType.STOP
+    }
     with track_children(reservation, route=True, passengers=True):
         reservation.stops.all().delete()
         reservation.named_passengers.all().delete()
-        _write_stops_and_passengers(reservation, payload, summary)
+        _write_stops_and_passengers(reservation, payload, summary, kept_types=kept)
 
 
 def _res_no(payload: dict) -> str:
@@ -122,16 +136,37 @@ def _apply_rate_card(reservation: Reservation, summary: Summary) -> None:
         vehicle.hourly_min_hours if summary.hourly else vehicle.transfer_min_hours
     )
     reservation.hours = 0
+    reservation.travel_hours = vehicle.travel_hours
+    reservation.garage_hours = vehicle.garage_hours
 
 
-def _write_stops_and_passengers(reservation: Reservation, payload: dict, summary: Summary) -> None:
-    """Create the trip's stops and named passengers, then let the pickup stop set the zone."""
+def _write_stops_and_passengers(
+    reservation: Reservation,
+    payload: dict,
+    summary: Summary,
+    *,
+    kept_types: dict[tuple[int, str], str] | None = None,
+) -> None:
+    """Create the trip's stops and named passengers, then let the pickup stop set the zone.
+
+    GNet sends no stop types: the ends are the pickup and drop-off and a middle stop is a
+    Stop, unless `kept_types` holds a type for that (sequence, address) from before.
+    """
     stops = _stop_dicts(payload)
+    kept_types = kept_types or {}
+
+    def stop_type(i: int, address: str) -> str:
+        default = position_type(i, len(stops))
+        if default != Stop.StopType.STOP:
+            return default
+        return kept_types.get((i, address), default)
+
     link_flights(stops, reservation.pickup_date)
     Stop.objects.bulk_create(
         Stop(
             reservation=reservation,
             sequence=i,
+            stop_type=stop_type(i, s["address"]),
             address=s["address"],
             note=s["note"],
             name=s["name"],

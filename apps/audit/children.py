@@ -22,6 +22,7 @@ from apps.reservations.models import Passenger, Reservation, Stop
 from .models import AuditEntry
 
 ROUTE_FIELDS = (
+    "stop_type",
     "address",
     "name",
     "note",
@@ -41,6 +42,7 @@ def _stop_values(stop: Stop) -> dict[str, str | None]:
     `HH:MM:SS` (rendered in the trip's zone at display time)."""
     time = stop.scheduled_time
     return {
+        "stop_type": stop.stop_type,
         "address": stop.address,
         "name": stop.name,
         "note": stop.note,

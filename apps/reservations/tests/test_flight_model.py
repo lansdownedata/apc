@@ -525,9 +525,7 @@ def _mismatched_route(iad, united):
     ).get(pk=res.pk)
 
 
-def test_a_saved_stops_pill_words_its_warning_by_its_place_on_the_route(
-    iad, united, django_assert_num_queries
-):
+def test_a_saved_stops_pill_words_its_warning_by_its_type(iad, united, django_assert_num_queries):
     with patch("django.utils.timezone.now", return_value=NOW):
         res = _mismatched_route(iad, united)
         pickup, middle, dropoff = res.stops.all()
@@ -538,7 +536,7 @@ def test_a_saved_stops_pill_words_its_warning_by_its_place_on_the_route(
     assert pills[0]["detail"].endswith("This stop is a pickup, which expects an arriving flight.")
     assert pills[1]["detail"].endswith("This stop is set to Departing.")
     assert pills[2]["detail"].endswith("This stop is a drop-off, which expects a departing flight.")
-    assert positions == ["pickup", "", "dropoff"]
+    assert positions == ["pickup", "stop", "dropoff"]
 
 
 # --- fix wave C (M-4): the roll-up says a mismatched flight is to check, not missing -------
@@ -575,8 +573,8 @@ def test_the_roll_up_counts_mismatched_flights_as_to_check(iad, united):
 
 
 def test_the_flight_pill_include_names_the_prefetches_it_relies_on():
-    """The pill words a mismatch by the stop's route position, read from the reservation's
-    prefetched stops: the include's own comment must say so (fix wave C, round 1)."""
+    """The pill words a mismatch by the stop's route position, which is its own type and
+    reads none of the trip's other stops: the include's own comment must say so."""
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[3]

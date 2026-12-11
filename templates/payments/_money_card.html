@@ -19,7 +19,7 @@
       <span class="font-display text-[15px] font-semibold text-ink">Payments &amp; Ledger</span>
       {% if lead.accepted_terms_at %}
       <span class="ml-auto text-[12px] text-muted" title="The customer accepted the terms online, on the pay page or the terms link">Terms accepted {{ lead.terms_accepted_on }} · v{{ lead.accepted_terms_version }}</span>
-      {% elif lead.status == 'booked' %}
+      {% elif lead.status == 'booked' and not lead.imported_history %}
       <span class="ml-auto text-[12px] text-muted">Terms not accepted online</span>
       <span x-data="sendPayLink('{% url 'order_send_terms_link' lead.pk %}', 'Terms link sent')" class="ml-2">
         <button type="button" class="text-[12px] font-medium text-goldd hover:underline focus-visible:underline disabled:opacity-50" :disabled="busy" @click="send()" x-text="busy ? 'Sending…' : 'Send terms link'">Send terms link</button>
@@ -47,6 +47,8 @@
         {% if uninvoiced_processed %}
         <span class="text-muted">&middot; {{ uninvoiced_processed }} trip{{ uninvoiced_processed|pluralize }} not yet invoiced</span>
         {% endif %}
+      {% elif lead.imported_history %}
+        <span class="font-semibold text-ink">LimoAnywhere</span>
       {% else %}
         <span class="font-semibold text-ink">Card</span>
         <span class="text-muted">&middot; {% if payment %}{{ payment.deposit_pct }}% deposit, balance 30 days before pickup{% else %}deposit and balance by card{% endif %}</span>
@@ -77,12 +79,29 @@
       </div>
     </div>
 
+    {% if lead.paid_outside_source or lead.outside_invoice_number %}
+    <div class="px-5 py-3 border-b border-line flex flex-wrap items-center gap-x-4 gap-y-2 text-[12.5px]" data-paid-outside>
+      {% if lead.paid_outside_source %}<span class="text-ink">Paid in LimoAnywhere <span class="num font-semibold">${{ lead.paid_outside_amount|floatformat:2|intcomma }}</span></span>{% endif %}
+      {% if lead.outside_invoice_number %}<span class="text-muted">Invoiced in LimoAnywhere #{{ lead.outside_invoice_number }}</span>{% endif %}
+      {% if user.is_owner_admin %}
+      <form method="post" action="{% url 'la_paid_outside' lead.pk %}" class="ml-auto flex items-center gap-2">
+        {% csrf_token %}
+        <label for="paid-outside-{{ lead.pk }}" class="text-muted">Paid in LimoAnywhere</label>
+        <input id="paid-outside-{{ lead.pk }}" name="amount" inputmode="decimal" value="{{ lead.paid_outside_amount|floatformat:2 }}" class="field num !w-28 text-[12.5px]">
+        <button type="submit" class="text-[12px] font-semibold rounded-full px-3 py-1.5 ring-1 ring-line bg-surface hover:bg-surface2 text-ink focus-gold">Save</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+
     <!-- Payment plan -->
     <div class="px-5 py-4 border-b border-line">
       <div class="font-display text-[12.5px] font-semibold text-ink mb-3 flex items-center gap-1.5">
         <i class="ti ti-calendar-dollar text-[14px] text-muted"></i> {% if lead.on_account %}On account{% else %}Payment plan{% endif %}
       </div>
-      {% if lead.on_account %}
+      {% if lead.imported_history %}
+        <p class="text-[12.5px] text-muted">Paid in LimoAnywhere. This order was imported as history and is closed, so nothing is collected here.</p>
+      {% elif lead.on_account %}
         {% comment %} The modal shows these where it renders (payments/_payment_modal.html has
            the same gate); without it they read here, so a lost or trip-less order still
            says where its invoices go. {% endcomment %}

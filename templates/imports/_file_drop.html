@@ -1,0 +1,22 @@
+{% comment %}
+One file field as the import drop zone: drop a file on it or click to browse; it shows the chosen
+file's name. The Excel upload modal (imports/_upload_body.html) and the LimoAnywhere import page use
+it. Include with name, field_id, accept (".xlsx", ".csv") and hint; required=1 to require a file,
+aria_label to name the field when a heading outside the drop zone does.
+{% endcomment %}
+<label class="group relative flex items-center gap-3 rounded-2xl border border-dashed border-line bg-surface2/40 px-4 py-3 cursor-pointer transition-colors hover:border-gold/60 hover:bg-surface2/70 focus-within:border-gold focus-within:ring-4 focus-within:ring-gold/25"
+       x-data="{ name: '', dragging: false }"
+       :class="dragging && 'border-gold ring-4 ring-gold/25 bg-surface2/70'"
+       @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false"
+       @drop.prevent="dragging = false; $refs.file.files = $event.dataTransfer.files; name = $refs.file.files[0]?.name || ''">
+  <input type="file" id="{{ field_id }}" name="{{ name }}" accept="{{ accept }}" class="sr-only" x-ref="file"{% if required %} required{% endif %}{% if aria_label %} aria-label="{{ aria_label }}"{% endif %}
+         @change="name = $event.target.files[0]?.name || ''">
+  <span class="shrink-0 grid place-items-center w-9 h-9 rounded-full bg-goldl text-goldd ring-1 ring-gold/25">
+    <i class="ti text-[18px]" :class="name ? 'ti-file-check' : 'ti-upload'"></i>
+  </span>
+  <span class="min-w-0 flex-1">
+    <span x-show="!name" class="block text-[13px] text-ink">Drop a {{ accept }} file, or <span class="text-goldd font-medium group-hover:underline">browse</span></span>
+    <span x-show="name" x-cloak class="block text-[13px] font-medium text-ink truncate" x-text="name"></span>
+    <span class="block text-[11.5px] text-muted">{{ hint }}</span>
+  </span>
+</label>

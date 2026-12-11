@@ -605,7 +605,9 @@ def _trip_context(reservation) -> dict[str, str]:
     # `run_touchpoints`) pays no extra query here. `Stop.Meta.ordering` is already
     # sequence, so the prefetched cache comes back in the right order.
     stops = list(reservation.stops.all())
-    ctx["trip_routing"] = " → ".join(s.address for s in stops if s.address)
+    from apps.reservations.services import route_text
+
+    ctx["trip_routing"] = " → ".join(route_text(stops))
     ctx["trip_passengers"] = str(reservation.passengers)
     ctx["trip_passenger_names"] = reservation.passenger_name_list
     ctx["trip_vehicle"] = (reservation.vehicle.name if reservation.vehicle else "") or (

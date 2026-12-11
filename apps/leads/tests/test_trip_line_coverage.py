@@ -101,3 +101,16 @@ def test_the_workspace_still_costs_a_flat_number_of_queries(client, agent):
         _workspace(client, big)
 
     assert len(eight_trips) <= len(one_trip)
+
+
+def test_the_route_dots_follow_each_stops_type(client, agent):
+    """APC-143: the dot says what the stop is, not where it sits."""
+    import re
+
+    from apps.reservations.models import Stop
+
+    lead = LeadFactory()
+    trip = ReservationFactory(lead=lead, stops=["Dulles", "Hay-Adams", "Le Diplomate", "Home"])
+    Stop.objects.filter(reservation=trip, sequence=1).update(stop_type="dropoff")
+    body = _workspace(client, lead)
+    assert re.findall(r'data-route-dot="(\w+)"', body) == ["pickup", "dropoff", "stop", "dropoff"]

@@ -123,13 +123,13 @@
       {% for stop in stops %}
         <li class="flex gap-2.5">
           <div class="flex flex-col items-center pt-[5px]">
-            <span class="w-2.5 h-2.5 rounded-full ring-2 ring-white shadow shrink-0 {% if forloop.first %}bg-gold{% elif forloop.last %}bg-charcoal{% else %}bg-slate-300{% endif %}"></span>
+            <span class="w-2.5 h-2.5 rounded-full shrink-0 {% if stop.stop_type == 'pickup' %}bg-gold ring-2 ring-white shadow{% elif stop.stop_type == 'dropoff' %}bg-charcoal ring-2 ring-white shadow{% else %}bg-surface border-2 border-slate-400{% endif %}"></span>
             {% if not forloop.last %}<span class="route-line w-[2px] flex-1 min-h-[0.75rem] mt-1"></span>{% endif %}
           </div>
           <div class="min-w-0 flex-1 pb-1.5">
             <div class="flex items-baseline gap-2">
-              <span class="text-[10px] font-medium uppercase tracking-wide {% if forloop.first %}text-goldd{% elif forloop.last %}text-ink{% else %}text-muted{% endif %}">
-                {% if forloop.first %}Pickup{% elif forloop.last %}Drop-off{% else %}Stop {{ forloop.counter0 }}{% endif %}
+              <span data-stop-type="{{ stop.stop_type }}" class="text-[10px] font-medium uppercase tracking-wide {% if stop.stop_type == 'pickup' %}text-goldd{% elif stop.stop_type == 'dropoff' %}text-ink{% else %}text-muted{% endif %}">
+                {{ stop.get_stop_type_display }}
               </span>
               {% if not forloop.first and not forloop.last and stop.scheduled_time %}
                 <span class="text-[10.5px] text-muted num">{{ stop.scheduled_time|staff_clock }}</span>

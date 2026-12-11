@@ -332,3 +332,52 @@ def test_a_blank_cleaning_fee_saves_as_no_fee(client):
 
     vt.refresh_from_db()
     assert vt.cleaning_fee == Decimal("0.00")
+
+
+# --- travel and garage time (APC-142) --------------------------------------------------
+
+
+def _vehicle_post(client, **over):
+    data = {
+        "name": "Positioned Coach",
+        "capacity": 56,
+        "description": "",
+        "sort_order": 0,
+        "active": "on",
+        "overtime_class": "large",
+    }
+    data.update(over)
+    return client.post(reverse("vehicle_type_create"), data)
+
+
+def test_travel_and_garage_time_save(client):
+    client.force_login(UserFactory(role="owner_admin"))
+    response = _vehicle_post(client, travel_hours="0.5", garage_hours="1")
+    assert response.status_code == 302
+    coach = VehicleType.objects.get(name="Positioned Coach")
+    assert (coach.travel_hours, coach.garage_hours) == (Decimal("0.5"), Decimal("1"))
+
+
+def test_blank_travel_and_garage_time_save_as_zero(client):
+    client.force_login(UserFactory(role="owner_admin"))
+    assert _vehicle_post(client, travel_hours="", garage_hours="").status_code == 302
+    coach = VehicleType.objects.get(name="Positioned Coach")
+    assert (coach.travel_hours, coach.garage_hours) == (Decimal("0"), Decimal("0"))
+
+
+@pytest.mark.parametrize("field", ["travel_hours", "garage_hours"])
+@pytest.mark.parametrize("value", ["25", "-1"])
+def test_travel_and_garage_time_stay_within_a_day(client, field, value):
+    client.force_login(UserFactory(role="owner_admin"))
+    response = _vehicle_post(client, **{field: value})
+    assert response.status_code == 200
+    assert field in response.context["form"].errors
+    assert not VehicleType.objects.filter(name="Positioned Coach").exists()
+
+
+def test_the_form_shows_travel_and_garage_time_with_one_help_line(client):
+    client.force_login(UserFactory(role="owner_admin"))
+    html = client.get(reverse("vehicle_type_create")).content.decode()
+    assert 'name="travel_hours"' in html and 'name="garage_hours"' in html
+    assert "Travel time (hours)" in html and "Garage time (hours)" in html
+    assert html.count("Charged at the hourly rate. Does not change trip times.") == 1

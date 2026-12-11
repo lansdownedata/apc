@@ -876,7 +876,9 @@ def _stale(prefix: str, realm: str) -> Q:
 
 def _billable():
     """Payables that are bills: approved or paid, for more than nothing."""
-    return AffiliatePayable.objects.filter(status__in=_BILLED, invoice_amount__gt=0)
+    return AffiliatePayable.objects.filter(status__in=_BILLED, invoice_amount__gt=0).exclude(
+        assignment__reservation__lead__imported_history=True  # paid in LimoAnywhere (APC-146)
+    )
 
 
 def pending_vendors(realm: str, start: date | None = None):

@@ -1,0 +1,29 @@
+{% comment %}
+The pairs visual (Sales by month): per group two bars, the first series in gold and the second
+muted, both scaled to the tallest (dashboard._pairs()). Each group's figures are in its title,
+and a visually hidden table carries them for screen readers.
+{% endcomment %}
+<div class="flex flex-col gap-2">
+  <div class="flex items-end gap-1 sm:gap-1.5" aria-hidden="true">
+    {% for g in v.groups %}
+    <div class="flex-1 min-w-0 flex flex-col items-center gap-1.5" title="{{ g.title }}">
+      <div class="w-full h-28 flex items-end justify-center gap-px">
+        <span class="w-1/2 max-w-3 rounded-t-sm bg-gold" style="height: {{ g.a_pct|stringformat:'.1f' }}%"></span>
+        <span class="w-1/2 max-w-3 rounded-t-sm bg-bar-sched" style="height: {{ g.b_pct|stringformat:'.1f' }}%"></span>
+      </div>
+      <span class="text-[11px] text-muted whitespace-nowrap">{{ g.label }}</span>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-ink/70" aria-hidden="true">
+    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-gold"></span>{{ v.series.0 }}</span>
+    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-bar-sched"></span>{{ v.series.1 }}</span>
+  </div>
+  <table class="sr-only">
+    <caption>Sales by month, {{ v.series.0 }} and {{ v.series.1 }}</caption>
+    <thead><tr><th scope="col">Month</th><th scope="col">{{ v.series.0 }}</th><th scope="col">{{ v.series.1 }}</th></tr></thead>
+    <tbody>
+      {% for g in v.groups %}<tr><th scope="row">{{ g.label }}</th><td>{{ g.a_text }}</td><td>{{ g.b_text }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>

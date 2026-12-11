@@ -123,6 +123,7 @@ def board_trips(filters: BoardFilters) -> list[Reservation]:
             pickup_date__range=(filters.start, filters.end),
         )
         .exclude(trip_status__in=CANCELLED_STATUSES)
+        .exclude(lead__imported_history=True)
         .select_related("lead", "lead__contact", "vehicle")
         .prefetch_related(
             Prefetch(

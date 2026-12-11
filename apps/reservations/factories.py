@@ -6,7 +6,15 @@ from django.utils import timezone
 from apps.addresses.factories import AirlineFactory, AirportFactory
 from apps.leads.factories import LeadFactory, VehicleTypeFactory
 
-from .models import Flight, FlightDirection, Passenger, Reservation, Stop, TripExtra
+from .models import (
+    Flight,
+    FlightDirection,
+    Passenger,
+    Reservation,
+    Stop,
+    TripExtra,
+    position_type,
+)
 
 
 class ReservationFactory(factory.django.DjangoModelFactory):
@@ -25,12 +33,14 @@ class ReservationFactory(factory.django.DjangoModelFactory):
     def stops(self, create, extracted, **kwargs):
         if not create:
             return
-        if extracted is not None:
-            for i, address in enumerate(extracted):
-                Stop.objects.create(reservation=self, sequence=i, address=address)
-        else:
-            Stop.objects.create(reservation=self, sequence=0, address="Pickup")
-            Stop.objects.create(reservation=self, sequence=1, address="Drop-off")
+        addresses = list(extracted) if extracted is not None else ["Pickup", "Drop-off"]
+        for i, address in enumerate(addresses):
+            Stop.objects.create(
+                reservation=self,
+                sequence=i,
+                address=address,
+                stop_type=position_type(i, len(addresses)),
+            )
 
 
 class TransferReservationFactory(ReservationFactory):

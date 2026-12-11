@@ -4,8 +4,8 @@
 Renders from stop.flight.pill() when the stop is linked to a cached row, else the
 "unverified" form — gold everywhere, but `dispatch=1` makes it amber (dispatchers read
 green = verified / amber = not). Never queries: every caller select_relates
-flight__airport/__airline AND prefetches the reservation's stops, which
-Stop.route_position reads to word a mismatched flight by the stop's place. {% endcomment %}
+flight__airport/__airline. Stop.route_position, which words a mismatched flight, is the
+stop's own type (APC-143), so it reads none of the trip's other stops. {% endcomment %}
 {% if stop.airport_id and stop.flight_label %}
   {% if stop.flight_id %}{% with p=stop.flight_pill %}
     <span class="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full num whitespace-nowrap {{ p.chip }}" title="{{ p.detail }}"><i class="ti {{ p.icon }} text-[13px]"></i>{% if compact %}{{ p.label_compact }}{% else %}{{ p.label }}{% endif %}</span>

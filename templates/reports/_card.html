@@ -12,12 +12,17 @@ and the top rows. Both bodies render so a resize in edit mode previews right awa
       <a href="{{ c.link }}" class="text-[14.5px] font-semibold text-ink rounded hover:text-goldd hover:underline underline-offset-4 focus-gold">{{ c.report.title }}</a>
       <div class="mt-0.5 text-[12px] text-muted">{{ c.report.question }}</div>
     </div>
+    {% if c.report.dates == "range" %}
     {% include "reports/_range_picker.html" with picker=c.picker label=c.range.label %}
+    {% elif c.report.dates == "year" %}
+    <span data-part="year" class="text-[12.5px] font-medium text-muted num">{{ c.range.end.year }}</span>
+    {% endif %}
   </div>
 
   <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
     <span class="font-display text-4xl leading-none font-semibold text-ink num">{{ c.card.big }}</span>
     <span class="text-[13.5px] text-ink/80">{{ c.card.big_label }}</span>
+    {% include "reports/_trend.html" with card=c.card %}
   </div>
 
   <div class="-mt-1.5 flex flex-col gap-1">
@@ -41,8 +46,15 @@ and the top rows. Both bodies render so a resize in edit mode previews right awa
     {% include "reports/_visual_split.html" with v=c.visual %}
     {% elif c.visual.kind == "buckets" %}
     {% include "reports/_visual_buckets.html" with v=c.visual %}
+    {% elif c.visual.kind == "ranked" %}
+    {% include "reports/_visual_ranked.html" with v=c.visual %}
+    {% elif c.visual.kind == "pairs" %}
+    {% include "reports/_visual_pairs.html" with v=c.visual %}
+    {% elif c.visual.kind == "bars" %}
+    {% include "reports/_visual_bars.html" with v=c.visual %}
     {% endif %}
 
+    {% if not c.visual.replaces_rows %}
     <ul class="flex flex-col border-t border-line">
       {% for r in c.rows %}
       <li class="border-b border-line">
@@ -56,6 +68,7 @@ and the top rows. Both bodies render so a resize in edit mode previews right awa
       <li class="py-3.5 text-[13px] text-muted">Nothing in these dates.</li>
       {% endfor %}
     </ul>
+    {% endif %}
   </div>
 
   <div class="mt-auto flex justify-end">

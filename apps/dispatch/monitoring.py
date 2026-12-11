@@ -143,6 +143,7 @@ def _monitored_trips(cfg: DispatchAlertConfig, now) -> list[Reservation]:
             pickup_date__range=((now - lookback).date(), (now + lookahead).date()),
         )
         .exclude(trip_status__in=CANCELLED_STATUSES)
+        .exclude(lead__imported_history=True)
         .select_related("lead", "lead__contact")
         .prefetch_related(
             Prefetch(

@@ -37,7 +37,14 @@ DEFAULT = [
     ("missing-po", "L"),
     ("missing-driver-details", "L"),
     ("unpaid-deposits", "L"),
+    # Revenue (APC-145, migration 0003): after the first four.
+    ("sales-to-date", "L"),
+    ("sales-by-month", "L"),
+    ("sales-by-year", "L"),
+    ("affiliate-revenue", "L"),
 ]
+# The cards whose large body lists rows (the revenue cards draw a chart instead).
+ROW_CARDS = ["unpaid-balances", "missing-po", "missing-driver-details", "unpaid-deposits"]
 # 2:14 PM EST on Dec 2.
 NOW = datetime(2026, 12, 2, 19, 14, tzinfo=UTC)
 FAKE = "test-card"
@@ -110,8 +117,8 @@ def fake(monkeypatch):
                 visual=visual,
                 rows=r[:3],
             ),
-            **kw,
         )
+        report = replace(report, **kw)
         monkeypatch.setitem(registry._REPORTS, FAKE, report)
         DashboardCard.objects.all().delete()
         DashboardCard.objects.create(report_key=FAKE, position=0, size="L")
@@ -152,12 +159,11 @@ def test_cards_follow_the_saved_order_with_spans():
 
 def test_spans_per_size():
     user = UserFactory(role=User.Role.OWNER_ADMIN)
-    for card, size in zip(
-        DashboardCard.objects.order_by("position"), ["S", "M", "L", "XL"], strict=True
-    ):
+    sizes = ["S", "M", "L", "XL"] * 2
+    for card, size in zip(DashboardCard.objects.order_by("position"), sizes, strict=True):
         card.size = size
         card.save(update_fields=["size"])
-    assert [c["span"] for c in dashboard.cards_for(user, NOW)] == [3, 4, 6, 12]
+    assert [c["span"] for c in dashboard.cards_for(user, NOW)] == [3, 4, 6, 12] * 2
 
 
 def test_card_range_is_preset_then_custom_then_report_default():
@@ -179,12 +185,13 @@ def test_card_range_is_preset_then_custom_then_report_default():
     )
     assert by_key["missing-driver-details"].preset == "n7"  # the report's default
     assert by_key["unpaid-deposits"].preset == "n30"
+    assert by_key["sales-to-date"].preset == "ytd"
 
 
 def test_unknown_saved_key_is_skipped(client, admin):
     DashboardCard.objects.create(report_key="retired-report", position=9, size="L")
     keys = [c["report"].key for c in dashboard.cards_for(admin, NOW)]
-    assert "retired-report" not in keys and len(keys) == 4
+    assert "retired-report" not in keys and len(keys) == len(DEFAULT)
     assert client.get(reverse("reports_dashboard")).status_code == 200
 
 
@@ -333,6 +340,7 @@ def test_dashboard_config_lists_layout_and_catalog(client, admin):
         "Money": ["unpaid-balances", "unpaid-deposits"],
         "Billing": ["missing-po"],
         "Dispatch": ["missing-driver-details"],
+        "Sales": ["sales-to-date", "sales-by-month", "sales-by-year", "affiliate-revenue"],
     }
     assert 'id="reports-dashboard"' in resp.content.decode()
 
@@ -389,7 +397,7 @@ def test_query_count_is_constant(client, admin):
             resp = client.get(reverse("reports_dashboard"))
         assert resp.status_code == 200
         assert {c["report"].key: len(c["card"].rows) for c in resp.context["cards"]} == {
-            key: 3 for key, _ in DEFAULT
+            key: 3 if key in ROW_CARDS else 0 for key, _ in DEFAULT
         }
         return len(ctx.captured_queries)
 
@@ -668,3 +676,123 @@ def test_endpoints_take_post_only(client, admin):
     assert client.get(reverse("reports_layout")).status_code == 405
     assert client.get(reverse("reports_card_range", args=["missing-po"])).status_code == 405
     assert client.get(reverse("reports_toggle", args=["missing-po"])).status_code == 405
+
+
+# --- the revenue visuals (spec 2026-12-09) ---
+
+
+def test_ranked_visual_bars_are_shares_of_the_largest(admin, fake):
+    fake(
+        {
+            "kind": "ranked",
+            "items": [
+                {"label": "Acme", "value": Decimal("400"), "note": "4 trips · 80%", "url": "/a/"},
+                {"label": "Dana", "value": Decimal("100"), "note": "1 trip · 20%", "url": "/d/"},
+            ],
+            "empty": "No trips in these dates.",
+        }
+    )
+    visual = dashboard.cards_for(admin, NOW)[0]["visual"]
+    assert visual["replaces_rows"] is True
+    assert [(i["text"], i["pct"]) for i in visual["items"]] == [("$400", 100.0), ("$100", 25.0)]
+
+
+def test_pairs_visual_scales_both_series_to_one_max(admin, fake):
+    fake(
+        {
+            "kind": "pairs",
+            "series": ("2026", "2025"),
+            "groups": [
+                {"label": "Jan", "a": Decimal("200"), "b": Decimal("100")},
+                {"label": "Feb", "a": Decimal("0"), "b": Decimal("50")},
+            ],
+        }
+    )
+    visual = dashboard.cards_for(admin, NOW)[0]["visual"]
+    assert [(g["a_pct"], g["b_pct"]) for g in visual["groups"]] == [(100.0, 50.0), (0.0, 25.0)]
+    assert visual["groups"][0]["title"] == "Jan: 2026 $200, 2025 $100"
+    assert visual["replaces_rows"]
+    assert {"pairs", "bars"} == dashboard.PAGE_VISUALS
+
+
+def test_bars_visual_and_zero_max(client, admin, fake):
+    fake(
+        {
+            "kind": "bars",
+            "bars": [
+                {"label": "2025", "value": Decimal("0"), "current": False},
+                {"label": "2026", "value": Decimal("0"), "current": True},
+            ],
+        }
+    )
+    visual = dashboard.cards_for(admin, NOW)[0]["visual"]
+    assert [b["pct"] for b in visual["bars"]] == [0.0, 0.0]
+    assert visual["bars"][1]["title"] == "2026: $0"
+    body = client.get(reverse("reports_dashboard")).content.decode()
+    assert "Nothing in these dates." not in body
+    assert '<table class="sr-only">' in body
+
+
+def test_card_without_a_range_shows_no_picker(client, admin, fake):
+    fake({}, dates="none", default_preset="all", presets=("all",))
+    body = client.get(reverse("reports_dashboard")).content.decode()
+    assert 'data-picker="range"' not in body
+
+
+def test_card_shows_its_trend(client, admin, fake):
+    report = fake({})
+    card = report.card([], None, NOW)
+    monkeypatched = replace(card, trend="−8%", trend_label="vs same days last year")
+    registry._REPORTS[FAKE] = replace(report, card=lambda r, rng, now: monkeypatched)
+    body = client.get(reverse("reports_dashboard")).content.decode()
+    assert "−8%" in body and "vs same days last year" in body
+
+
+def test_revenue_cards_follow_an_edited_layout():
+    """0003 appends after whatever is there, keeping an admin's own order and sizes."""
+    import importlib
+
+    from django.apps import apps as django_apps
+
+    migration = importlib.import_module("apps.reports.migrations.0003_revenue_cards")
+    DashboardCard.objects.filter(report_key__in=migration.REVENUE).delete()
+    DashboardCard.objects.filter(report_key="missing-po").update(position=7, size="S")
+    migration.seed(django_apps, None)
+    assert _layout()[-5:] == [
+        ("missing-po", "S"),
+        ("sales-to-date", "L"),
+        ("sales-by-month", "L"),
+        ("sales-by-year", "L"),
+        ("affiliate-revenue", "L"),
+    ]
+    migration.seed(django_apps, None)
+    assert DashboardCard.objects.count() == len(DEFAULT)
+
+
+def test_card_range_refuses_a_preset_the_report_does_not_offer(client, admin):
+    resp = client.post(reverse("reports_card_range", args=["unpaid-balances"]), {"preset": "ytd"})
+    assert resp.status_code == 400
+    resp = client.post(reverse("reports_card_range", args=["sales-to-date"]), {"preset": "n7"})
+    assert resp.status_code == 400
+    resp = client.post(reverse("reports_card_range", args=["sales-to-date"]), {"preset": "p365"})
+    assert resp.status_code == 200
+    by_key = {c["report"].key: c for c in dashboard.cards_for(admin, NOW)}
+    assert [p["id"] for p in by_key["unpaid-balances"]["picker"]["presets"]][0] == "n7"
+    assert [p["id"] for p in by_key["sales-to-date"]["picker"]["presets"]] == [
+        "ytd",
+        "p365",
+        "last_year",
+        "all",
+    ]
+    assert by_key["sales-to-date"]["range"].preset == "p365"
+
+
+def test_a_saved_preset_the_report_no_longer_offers_falls_back(admin):
+    DashboardCard.objects.filter(report_key="unpaid-balances").update(range_preset="ytd")
+    by_key = {c["report"].key: c for c in dashboard.cards_for(admin, NOW)}
+    assert by_key["unpaid-balances"]["range"].preset == "n60"
+
+
+def test_the_header_bar_names_the_reports_page(client, admin):
+    """The shell's header reads `page_title`; without it Reports said "Lead Manager"."""
+    assert client.get(reverse("reports_dashboard")).context["page_title"] == "Reports"

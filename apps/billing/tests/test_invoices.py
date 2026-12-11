@@ -474,3 +474,26 @@ def test_blank_invoice_po_writes_nothing(accountant) -> None:
     )
     trip.lead.refresh_from_db()
     assert trip.lead.po_number == ""
+
+
+def test_line_description_names_travel_and_garage_time() -> None:
+    """APC-142: the line says what the extra money is for; the service hours stay 4."""
+    trip = _trip(
+        [("Union Station", ""), ("The Wharf", "")],
+        trip_type=Reservation.TripType.HOURLY,
+        rate=100,
+        hours=4,
+        min_hours=0,
+        travel_hours=Decimal("0.5"),
+        garage_hours=Decimal("1"),
+        overtime_hours=1,
+        vehicle=None,
+        pickup_date=date(2026, 10, 18),
+    )
+    first, second = invoices.line_description(trip).split("\n")
+    assert first == (
+        f"Trip #{trip.reference} · Hourly, 4 hrs + 0.5 hrs travel + 1 hr garage"
+        " + 1 hr overtime · Sun Oct 18"
+    )
+    assert second.endswith(f"Total ${trip.line_total:,.2f}")
+    assert trip.line_total == Decimal("650.00")

@@ -2,14 +2,35 @@ from datetime import date, time
 
 import pytest
 
-from apps.reports.ranges import PRESETS, DateRange, query_params, resolve
+from apps.reports.ranges import (
+    BACKWARD,
+    FORWARD,
+    PRESETS,
+    YEAR,
+    DateRange,
+    picker_config,
+    query_params,
+    resolve,
+    year_range,
+)
 from apps.reservations.factories import ReservationFactory
 
 TODAY = date(2026, 12, 2)
 
 
 def test_preset_ids_and_labels():
-    assert list(PRESETS) == ["n7", "n30", "n60", "p30n60", "this_month", "next_month"]
+    assert list(PRESETS) == [
+        "n7",
+        "n30",
+        "n60",
+        "p30n60",
+        "this_month",
+        "next_month",
+        "ytd",
+        "p365",
+        "last_year",
+        "all",
+    ]
     assert PRESETS["p30n60"] == "Last 30 + next 60 days"
 
 
@@ -87,3 +108,52 @@ def test_late_evening_trip_on_end_date_is_inside():
         pickup_date=date(2026, 12, 9), pickup_time=time(23, 30), pickup_timezone="America/New_York"
     )
     assert resolve({"preset": "n7"}, "n30", TODAY).contains(trip.pickup_date, TODAY)
+
+
+def test_backward_presets():
+    """Revenue looks back (spec 2026-12-09): no overdue rows ride along."""
+    expected = {
+        "ytd": (date(2026, 1, 1), TODAY, "Year to date"),
+        "p365": (date(2025, 12, 3), TODAY, "Past 365 days"),
+        "last_year": (date(2025, 1, 1), date(2025, 12, 31), "Last year"),
+        "all": (date(2000, 1, 1), TODAY, "All time"),
+    }
+    for preset, (start, end, label) in expected.items():
+        rng = resolve({"preset": preset}, "n7", TODAY)
+        assert (rng.start, rng.end, rng.label) == (start, end, label)
+        assert rng.include_overdue is False
+
+
+def test_year_param_round_trip():
+    rng = resolve({"year": "2025"}, "ytd", TODAY)
+    assert (rng.start, rng.end, rng.preset, rng.label) == (
+        date(2025, 1, 1),
+        date(2025, 12, 31),
+        "year",
+        "2025",
+    )
+    assert rng.include_overdue is False
+    assert query_params(rng) == {"year": "2025"}
+    assert resolve(query_params(rng), "ytd", TODAY) == rng
+    assert year_range(2024) == resolve({"year": "2024"}, "ytd", TODAY)
+
+
+@pytest.mark.parametrize("year", ["abc", "99999", "0", ""])
+def test_bad_year_falls_back(year):
+    assert resolve({"year": year}, "ytd", TODAY).preset == "ytd"
+
+
+def test_a_report_resolves_only_its_own_presets():
+    """Forward reports keep their six presets; the revenue reports get the four looking back."""
+    assert resolve({"preset": "ytd"}, "n30", TODAY, FORWARD).preset == "n30"
+    assert resolve({"preset": "n7"}, "ytd", TODAY, BACKWARD).preset == "ytd"
+    assert resolve({"year": "2025"}, "n30", TODAY, FORWARD).preset == "n30"
+    assert resolve({"year": "2025"}, "ytd", TODAY, (*BACKWARD, YEAR)).label == "2025"
+
+
+def test_picker_offers_the_reports_presets():
+    rng = resolve({}, "n30", TODAY)
+    assert [p["id"] for p in picker_config(rng, TODAY, "x")["presets"]] == list(FORWARD)
+    assert FORWARD == ("n7", "n30", "n60", "p30n60", "this_month", "next_month")
+    backward = picker_config(rng, TODAY, "x", presets=(*BACKWARD, YEAR))["presets"]
+    assert [p["id"] for p in backward] == ["ytd", "p365", "last_year", "all"]

@@ -50,14 +50,17 @@
       <i class="ti ti-route text-[17px] text-gold mr-2"></i>
       <span class="font-display text-[15px] font-semibold text-ink">Trips</span>
       <span class="ml-auto text-[12px] text-muted mr-3">{{ reservation_lines|length }} movement{{ reservation_lines|length|pluralize }}</span>
+      {% if not lead.imported_history %}
       <button type="button" @click="$dispatch('reservation-new')"
               class="btn-ghost inline-flex items-center gap-1.5 text-[12px] font-medium text-ink rounded-lg px-3 py-1.5 ring-1 ring-line bg-surface hover:bg-black/5">
         <i class="ti ti-plus text-[14px]"></i> Add reservation
       </button>
+      {% if not lead.farm_in %}{% include "imports/_trip_import_menu.html" with lead=lead %}{% endif %}
+      {% endif %}
     </div>
     <div class="divide-y divide-line/70">
       {% for line in reservation_lines %}
-      {% include "components/trip_line.html" with line=line actions="ops" %}
+      {% include "components/trip_line.html" with line=line actions="ops" closed=lead.imported_history %}
       {% empty %}
       <div class="px-5 py-12 text-center text-[13px] text-muted">
         <i class="ti ti-car-off text-[26px] text-slate-300"></i>

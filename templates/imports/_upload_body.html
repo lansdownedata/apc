@@ -1,0 +1,10 @@
+{% comment %}
+The upload modal's body for an Excel menu (APC-141, APC-144). excelMenu() (static/js/app.js) copies
+this <template> into $store.modal. Include with screen and template_url.
+{% endcomment %}
+<template id="import-modal-body-{{ screen }}">
+    <div class="mt-3 grid gap-3 text-left">
+      {% include "imports/_file_drop.html" with name="file" field_id="import-file" accept=".xlsx" hint="Nothing is saved until you apply the preview." %}
+      <a href="{{ template_url }}" class="justify-self-start text-[12.5px] font-medium text-goldd hover:underline focus-visible:underline focus-visible:outline-none">Download the template</a>
+    </div>
+</template>

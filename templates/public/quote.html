@@ -70,6 +70,10 @@
     border:2px solid #9ca3af;border-radius:50%;background:#fff}
   .itinerary li:not(:last-child):after{content:'';position:absolute;left:7px;top:16px;
     bottom:0;width:1px;background:repeating-linear-gradient(to bottom,#d4d4d8 0 4px,transparent 4px 8px)}
+  .itinerary li.pickup:before{border-color:rgb(var(--gold));background:rgb(var(--gold))}
+  .itinerary li.dropoff:before{border-color:#17191d;background:#17191d}
+  .itinerary .kind{font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;
+    color:rgb(var(--muted))}
   .itinerary .venue{font-weight:600;overflow-wrap:anywhere}
   .itinerary .addr{font-size:13px;color:rgb(var(--muted));overflow-wrap:anywhere}
   .itinerary .when{font-size:13px;color:rgb(var(--muted))}
@@ -128,11 +132,12 @@
           </h3>
           <ul class="itinerary">
             {% for stop in r.stops.all %}
-            <li>
+            <li class="{{ stop.stop_type }}">
+              <div class="kind">{{ stop.get_stop_type_display }}</div>
               {% if stop.name %}<div class="venue">{{ stop.name }}</div>{% endif %}
               <div class="addr">{{ stop.address }}</div>
               {% if stop.flight_label_long %}
-              <div class="when">{% if forloop.first %}Arriving on{% elif forloop.last %}Departing on{% endif %} {{ stop.flight_label_long }}</div>
+              <div class="when">{% if stop.flight_direction == 'arrival' or not stop.flight_direction and stop.stop_type == 'pickup' %}Arriving on{% elif stop.flight_direction == 'departure' or not stop.flight_direction and stop.stop_type == 'dropoff' %}Departing on{% endif %} {{ stop.flight_label_long }}</div>
               {% endif %}
               {% if stop.scheduled_time %}
               <div class="when">{{ r|pickup_clock_tz:stop.scheduled_time }}</div>
