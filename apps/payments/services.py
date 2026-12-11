@@ -983,12 +983,23 @@ def record_authorization(plan: PaymentPlan, payment_intent_id: str) -> Charge:
 
     Deliberately posts **no ledger entry**: an authorization is not revenue, not cash, and
     may never become either. The books only learn about it at capture.
+
+    A hold that lands on an order already marked Lost (a pay page left open, or the
+    reconcile sweep finding it late) is cancelled at Stripe instead of recorded: Confirm
+    and Cancel both refuse a Lost order, so a recorded hold would sit on the card with
+    nothing able to let it go. That raises `PaymentError` for the page to show.
     """
     from apps.leads.models import Lead
 
     intent = _stripe().PaymentIntent.retrieve(payment_intent_id, expand=["payment_method"])
     if intent.status not in ("requires_capture", "succeeded"):
         raise PaymentError(f"Payment has not been authorized ({intent.status}).")
+    if intent.status == "requires_capture" and (
+        Lead.objects.filter(pk=plan.lead_id).values_list("status", flat=True).first()
+        == Lead.Status.LOST
+    ):
+        _release_lost_hold(plan, payment_intent_id)
+        raise PaymentError("This booking is closed, so the hold on the card was released.")
 
     charge = plan.charges.filter(stripe_payment_intent_id=payment_intent_id).first()
     if charge is None:
@@ -1037,6 +1048,27 @@ def record_authorization(plan: PaymentPlan, payment_intent_id: str) -> Charge:
         # hold is taken now rather than left for the bank to drop.
         return _capture_held_deposit(plan, charge)
     return charge
+
+
+def _release_lost_hold(plan: PaymentPlan, payment_intent_id: str) -> None:
+    """Cancel a deposit hold placed on a Lost order and mark its row RELEASED. A cancel
+    Stripe refuses because the intent is already cancelled (the webhook and the page both
+    got here) is the same outcome; anything else is raised."""
+    try:
+        _stripe().PaymentIntent.cancel(payment_intent_id)
+    except stripe.error.StripeError:
+        intent = _stripe().PaymentIntent.retrieve(payment_intent_id)
+        if getattr(intent, "status", "") != "canceled":
+            raise
+    with transaction.atomic():
+        open_rows = plan.charges.select_for_update().filter(
+            stripe_payment_intent_id=payment_intent_id,
+            status__in=(Charge.Status.PENDING, Charge.Status.AUTHORIZED),
+        )
+        for charge in open_rows:
+            charge.status = Charge.Status.RELEASED
+            charge.failure_reason = "Released: the order was lost"
+            charge.save(update_fields=["status", "failure_reason", "updated_at"])
 
 
 def _clear_awaiting_account(lead) -> None:

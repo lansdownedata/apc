@@ -389,3 +389,35 @@ def test_a_late_authorization_webhook_never_undoes_the_capture():
     charge.refresh_from_db()
     assert charge.status == Charge.Status.SUCCEEDED
     assert plan.deposit_status == PaymentPlan.DepositStatus.PAID
+
+
+# --- a hold that lands after the order was marked Lost -------------------------------------
+
+
+def test_a_hold_landing_on_a_lost_order_is_released_not_recorded():
+    """The pay page was left open (or the reconcile sweep finds the hold) after staff marked
+    the order Lost. Confirm and Cancel both refuse a Lost order, so a recorded hold would sit
+    on the card with nothing able to let it go: it is cancelled at Stripe instead."""
+    plan = _authorizable_plan()
+    charge = plan.record_charge(kind=Charge.Kind.DEPOSIT, amount=plan.deposit_amount)
+    charge.stripe_payment_intent_id = "pi_late"
+    charge.save(update_fields=["stripe_payment_intent_id"])
+    plan.lead.status = Lead.Status.LOST
+    plan.lead.save(update_fields=["status"])
+
+    with (
+        patch.object(
+            services.stripe.PaymentIntent, "retrieve", return_value=_authorized_intent("pi_late")
+        ),
+        patch.object(services.stripe.PaymentIntent, "cancel") as cancel,
+        pytest.raises(services.PaymentError, match="released"),
+    ):
+        services.record_authorization(plan, "pi_late")
+
+    cancel.assert_called_once_with("pi_late")
+    charge.refresh_from_db()
+    plan.refresh_from_db()
+    plan.lead.refresh_from_db()
+    assert charge.status == Charge.Status.RELEASED
+    assert plan.deposit_status != PaymentPlan.DepositStatus.AUTHORIZED
+    assert plan.lead.status == Lead.Status.LOST
