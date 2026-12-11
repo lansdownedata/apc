@@ -382,6 +382,22 @@ def test_template_has_text_date_columns_and_accepted_values(sedan):
     assert "Wedding" in [c.value for c in accepted["C"]]
 
 
+def test_template_examples_pick_a_vehicle_that_seats_their_passengers(sedan):
+    """A user who copies an example row must not get "4 passengers is more than the Sedan
+    seats (3)": each example names the first vehicle big enough for its own party."""
+    from apps.leads.factories import VehicleTypeFactory
+    from apps.leads.models import VehicleType
+
+    for other in VehicleType.objects.exclude(pk=sedan.pk):
+        other.active = False
+        other.save(update_fields=["active"])
+    VehicleTypeFactory(name="Van", capacity=6, sort_order=sedan.sort_order + 1)
+    rows = trips._examples()
+    vehicle = trips.COLUMN_NAMES.index("Vehicle")
+    passengers = trips.COLUMN_NAMES.index("Passengers")
+    assert [(r[vehicle], r[passengers]) for r in rows] == [("Sedan", "2"), ("Van", "4")]
+
+
 def test_template_examples_are_skipped_when_uploaded_back(lead, sedan):
     run = ImportRunFactory(screen=ImportRun.Screen.TRIPS, lead=lead, filename="t.xlsx")
     run.file.save("t.xlsx", ContentFile(trips.template_bytes()))

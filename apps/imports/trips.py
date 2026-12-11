@@ -161,15 +161,19 @@ def spec() -> SheetSpec:
 
 def _examples() -> list[list[str]]:
     day = (timezone.localdate() + timedelta(days=30)).isoformat()
-    vehicles = _active_names(VehicleType)
-    vehicle = vehicles[0] if vehicles else ""
+
+    def seats(party: int) -> str:
+        """The first active vehicle that seats the example's party, so a copied row works."""
+        rows = VehicleType.objects.filter(active=True, capacity__gte=party)
+        return rows.order_by("sort_order", "name").values_list("name", flat=True).first() or ""
+
     note = "Example — delete this row"
     blank_end = {field: "" for field in END_FIELDS}
     transfer = {
         "Date": day,
         "Pickup time": "14:30",
         "Trip type": "Transfer",
-        "Vehicle": vehicle,
+        "Vehicle": seats(2),
         "Passengers": "2",
         "Lead passenger": "Jordan Example",
         "Lead passenger phone": "(202) 555-0143",
@@ -188,7 +192,7 @@ def _examples() -> list[list[str]]:
         "Date": day,
         "Pickup time": "9:00 AM",
         "Trip type": "Hourly",
-        "Vehicle": vehicle,
+        "Vehicle": seats(4),
         "Passengers": "4",
         "Notes": note,
         "Pickup street": "1600 Pennsylvania Ave NW",
