@@ -15,6 +15,9 @@ from .models import Reservation, Stop
 from .passengers import parse_passengers, save_passengers
 from .services import initial_status, sheet_signature
 
+TRANSFER_STOP_LIMIT = "Transfers allow one extra stop. Switch the trip to Hourly to add more."
+HOURLY_TO_TRANSFER_STOPS = "Remove extra stops first: a transfer allows one."
+
 
 class DraftError(ValueError):
     """Invalid reservation draft payload — surfaced to the client as HTTP 400."""
@@ -41,7 +44,9 @@ def _whole_hours(value) -> Decimal:
 
 def _extras(raw) -> list[dict]:
     """The editor posts the full list of a trip's extras; each row is a kind, a label and a
-    positive amount. Garbled input raises, never coerces."""
+    positive amount. Garbled input raises, never coerces. Only a Custom ("other") extra
+    carries the agent's name for it; a preset takes its kind's name (a saved one keeps its
+    stored name, see `pricing.replace_extras`)."""
     from .models import TripExtra
 
     rows = []
@@ -54,7 +59,12 @@ def _extras(raw) -> list[dict]:
         amount = _money(item.get("amount"))
         if amount <= 0:
             raise DraftError("extra amounts must be above zero")
-        label = str(item.get("label") or "").strip()[:80] or TripExtra.Kind.default_label(kind)
+        if kind == TripExtra.Kind.OTHER:
+            label = str(item.get("label") or "").strip()[:80]
+            if not label:
+                raise DraftError("name the custom extra")
+        else:
+            label = TripExtra.Kind.default_label(kind)
         rows.append({"id": _pk(item.get("id")), "kind": kind, "label": label, "amount": amount})
     return rows
 
@@ -261,6 +271,8 @@ def parse_draft(payload: dict, *, grandfathered_airline_ids: frozenset[int] = fr
         "dropoff_time": _time(payload.get("dropoffTime")),
         # None = the surface posted no list (wedding builder): leave the saved one alone.
         "passenger_list": parse_passengers(payload.get("passengerList")),
+        # None = the surface has no International box (wedding builder): leave it alone.
+        "international": (bool(payload["international"]) if "international" in payload else None),
         "stops": [
             {
                 "address": (s.get("address") or "").strip()[:255],
@@ -375,6 +387,25 @@ def _derive_transfer_dropoff(data: dict) -> None:
         data["dropoff_estimated"] = True
 
 
+def _check_transfer_stops(payload: dict, instance: Reservation | None) -> None:
+    """A transfer is pickup, drop-off and at most one extra stop; more is an Hourly trip.
+
+    A saved transfer that already has more stops is grandfathered while the edit adds none,
+    so an unrelated change (a new rate) never blocks it. Runs before anything is written."""
+    trip_type = payload.get("tripType") or payload.get("trip_type")
+    if trip_type != Reservation.TripType.TRANSFER:
+        return
+    count = len([s for s in (payload.get("stops") or []) if isinstance(s, dict)])
+    if count - 2 <= 1:
+        return
+    if instance is None:
+        raise DraftError(TRANSFER_STOP_LIMIT)
+    if instance.trip_type == Reservation.TripType.HOURLY:
+        raise DraftError(HOURLY_TO_TRANSFER_STOPS)
+    if count > instance.stops.count():
+        raise DraftError(TRANSFER_STOP_LIMIT)
+
+
 @transaction.atomic
 def save_reservation_from_draft(
     lead, payload: dict, instance: Reservation | None = None, *, user=None
@@ -387,6 +418,7 @@ def save_reservation_from_draft(
         # Hold the trip row for the whole save: a GNet requester update rewrites the same
         # trip (farm_in_order.apply_update) and the two must not interleave.
         Reservation.objects.select_for_update(of=("self",)).filter(pk=instance.pk).exists()
+    _check_transfer_stops(payload, instance)
     kept = (
         frozenset(instance.stops.exclude(airline_id=None).values_list("airline_id", flat=True))
         if instance is not None
@@ -396,6 +428,9 @@ def save_reservation_from_draft(
     stops = data.pop("stops")
     extras = data.pop("extras")
     passenger_list = data.pop("passenger_list")
+    international = data.pop("international")
+    if international is not None:
+        data["international"] = international
     link_flights(stops, data.get("pickup_date"))
     is_new = instance is None
     prev_pickup = None if is_new else (instance.pickup_date, instance.pickup_time)

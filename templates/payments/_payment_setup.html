@@ -1,0 +1,125 @@
+{% load json_filters %}
+{% comment %}
+  payments/_payment_setup.html — how this order is paid: the card on the order and the pay
+  link, billing to an account (with its invoice email, terms and PO), and the "Waiting on
+  billing account" switch. Rendered once per page, inside payments/_payment_modal.html,
+  whose `paymentModal` scope provides `refresh`, `useCard`, `setAwaiting`, `busy`,
+  `usingCard` and `awaiting`. The money card keeps the totals, charges, journal and money
+  actions.
+  Requires from the view: lead, payment, reservations, profile_cards
+  (payments.reports.profile_cards) and the "Paid by" keys (billing.selectors.paid_by_context).
+  Every control that changes anything gates itself on `user.has_payments_access`; without
+  it the panel only reads.
+{% endcomment %}
+<div data-payment-setup class="divide-y divide-line">
+
+  {% if not lead.on_account %}
+  <section class="px-6 py-5">
+    <h3 class="font-display text-[13.5px] font-semibold text-ink mb-3">Card</h3>
+    {% if payment.card_last4 %}
+    {% include "payments/_card_on_file.html" %}
+    {% else %}
+    <p class="text-[12.5px] text-muted">No card on this order yet.</p>
+    {% endif %}
+
+    {% if profile_cards %}
+    {% comment %} A card saved on the profile is only this order's once it is chosen here
+       (spec 2026-12-04 §5.5); choosing it goes through order_save_card. {% endcomment %}
+    <p class="text-[11px] font-semibold uppercase tracking-wide text-muted mt-4 mb-1">Saved on the customer's profile</p>
+    <ul class="divide-y divide-line/70">
+      {% for card in profile_cards %}
+      <li class="flex items-center gap-3 py-2">
+        <span class="w-10 h-7 rounded-md ring-1 ring-line grid place-items-center text-[10px] font-bold tracking-wide text-ink bg-surface2 shrink-0">{{ card.brand|upper|default:"CARD" }}</span>
+        <div class="min-w-0 flex-1">
+          <div class="text-[13px] font-medium text-ink num">&bull;&bull;&bull;&bull; {{ card.last4 }}</div>
+          <div class="text-[11.5px] text-muted num">Expires {{ card.exp_label }}</div>
+        </div>
+        {% if payment and card.stripe_payment_method_id == payment.stripe_payment_method_id %}
+        <span class="text-[12px] text-muted">On this order</span>
+        {% elif user.has_payments_access %}
+        <button type="button"
+                class="text-[12px] font-medium text-goldd hover:underline focus-visible:underline focus-gold rounded disabled:opacity-50"
+                :disabled="busy"
+                @click="useCard('{{ card.stripe_payment_method_id|escapejs }}')"
+                x-text="usingCard === '{{ card.stripe_payment_method_id|escapejs }}' ? 'Saving…' : 'Use for this order'">Use for this order</button>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+
+    <!-- The pay page link (the customer settles it themselves) -->
+    {% if user.has_payments_access and lead.status != 'lost' %}
+    <div class="mt-4" x-data="sendPayLink('{% url 'order_send_pay_link' lead.pk %}')">
+      <button
+        type="button"
+        class="btn-ghost inline-flex items-center gap-1.5 text-[12px] font-medium text-ink rounded-lg px-3 py-1.5 ring-1 ring-line bg-surface hover:bg-black/5 disabled:opacity-50"
+        :disabled="busy"
+        @click="send().then((r) => refresh(r))"
+      >
+        <i class="ti ti-send text-[14px]"></i>
+        <span x-text="busy ? 'Sending…' : 'Send payment link'"></span>
+      </button>
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% comment %} APC-105: how the whole order is paid. The only place it changes; the money card
+     and the Payment button repeat the result. Staff-only: the customer is never offered an
+     account. {% endcomment %}
+  <section class="px-6 py-5">
+    <h3 class="font-display text-[13.5px] font-semibold text-ink mb-3">Bill to account</h3>
+    <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px]">
+      {% if lead.on_account %}
+        <span class="text-muted">Billed to</span>
+        <span class="font-semibold text-ink">{{ lead.billed_to_label }}</span>
+      {% elif not billing_groups and lead.contact_id %}
+        <span class="text-muted">No billing account &middot; <a href="{% url 'contact_detail' lead.contact_id %}" class="text-goldd hover:underline focus-visible:underline">set one up on the customer profile</a></span>
+      {% else %}
+        <span class="text-muted">Not billed to an account.</span>
+      {% endif %}
+      {% if user.has_payments_access and billing_groups and lead.status != 'lost' %}
+        {{ billing_picker|json_script:"billing-picker" }}
+        <button type="button"
+                class="ml-auto text-[12px] font-medium text-goldd hover:underline focus-visible:underline focus-gold rounded"
+                x-data="billToAccount({
+                  onAccount: {{ lead.on_account|yesno:'true,false' }},
+                  current: {{ lead.billing_group_id|default:'null' }},
+                  po: {{ lead.po_number|json_string }},
+                  quote: {{ lead.quote_no|json_string }},
+                  toAccount: '{% url 'order_bill_to_account' lead.pk %}',
+                  toCard: '{% url 'order_bill_to_card' lead.pk %}'
+                })"
+                @click="open()">{% if lead.on_account %}Change{% else %}Bill to account instead{% endif %}</button>
+      {% endif %}
+    </div>
+
+    {% if lead.on_account %}
+    <div class="grid grid-cols-2 gap-x-6 gap-y-3 mt-4">
+      {% include "payments/_account_billing.html" with editable=user.has_payments_access %}
+    </div>
+    {% endif %}
+  </section>
+
+  {% if not lead.on_account %}
+  {% comment %} The customer's account is being set up. Moves no money; clears itself once the
+     order is billed to an account or a card payment lands. {% endcomment %}
+  <section class="px-6 py-5">
+    <label for="payment-awaiting" class="flex items-start gap-3 cursor-pointer">
+      {% if user.has_payments_access %}
+      <input id="payment-awaiting" type="checkbox" class="mt-0.5 accent-gold disabled:opacity-50"
+             :checked="awaiting" :disabled="busy" @change="setAwaiting($event.target.checked)"
+             {% if lead.awaiting_billing_account %}checked{% endif %}>
+      {% else %}
+      <input id="payment-awaiting" type="checkbox" class="mt-0.5 accent-gold disabled:opacity-50" disabled
+             {% if lead.awaiting_billing_account %}checked{% endif %}>
+      {% endif %}
+      <span>
+        <span class="block text-[13px] font-semibold text-ink">Waiting on billing account</span>
+        <span class="block text-[11.5px] text-muted">The customer's account is being set up. Nothing is charged; this clears once the order is billed to an account or a card payment lands.</span>
+      </span>
+    </label>
+  </section>
+  {% endif %}
+</div>

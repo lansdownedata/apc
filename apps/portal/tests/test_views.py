@@ -79,6 +79,7 @@ def test_sidebar_groups_the_menu_in_the_order_work_happens(client, django_user_m
         "Post-trip",
         "Processing",
         "Billing",
+        "Reports",
         "Reviews",
         "Network",
         "Vendors",

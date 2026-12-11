@@ -190,7 +190,7 @@
       </script>
     {% endif %}
 
-    <a class="back" href="{% url 'quote_page' token %}">Back to your quote</a>
+    {% if has_quote_page %}<a class="back" href="{% url 'quote_page' token %}">Back to your quote</a>{% endif %}
   </div>
 </body>
 </html>

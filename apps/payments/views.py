@@ -116,6 +116,9 @@ def order_detail(request, lead_id):
             ),
             "charges": list(plan.charges.all()) if plan else [],
             **billing_selectors.paid_by_context(lead),
+            # The header's Payment button and the modal behind it (spec 2026-12-04 §5.5).
+            **reports.payment_summary(lead),
+            "profile_cards": reports.profile_cards(lead),
             "message_history": message_history.for_lead(lead),
         },
     )
@@ -281,6 +284,14 @@ def _json_error(message: str, status: int = 400):
     return JsonResponse({"ok": False, "error": message}, status=status)
 
 
+def _draft_refused(lead: Lead) -> JsonResponse | None:
+    """A draft has no payment setup: the Payment modal's endpoints refuse it. (The pay link
+    refuses a draft in `services._claim_pay_link`, under the order's lock.)"""
+    if lead.status == Lead.Status.DRAFT:
+        return _json_error("Add a trip before setting up payment.")
+    return None
+
+
 @login_required
 @payment_access_required
 @require_POST
@@ -345,6 +356,8 @@ def order_cancel(request, lead_id):
 @require_POST
 def order_admin_intent(request, lead_id):
     lead, plan = _plan(lead_id)
+    if refused := _draft_refused(lead):
+        return refused
     plan = plan or services.ensure_plan(lead)
     try:
         charge, client_secret = services.create_admin_payment_intent(
@@ -377,6 +390,8 @@ def order_admin_complete(request, lead_id):
 @require_POST
 def order_save_card(request, lead_id):
     lead, plan = _plan(lead_id)
+    if refused := _draft_refused(lead):
+        return refused
     plan = plan or services.ensure_plan(lead)
     pm_id = (request.POST.get("payment_method_id") or "").strip()
     if not pm_id:
@@ -432,7 +447,7 @@ def order_send_pay_link(request, lead_id):
         # A timeout or refused connection never reaches PodiumAPIError (that wraps HTTP
         # errors only); report it as the gateway failure it is, not a 500.
         return _json_error("Could not reach Podium. Please try again.", status=502)
-    return JsonResponse({"ok": True, "channel": channel})
+    return JsonResponse({"ok": True, "channel": channel, **_payment_button(lead.pk)})
 
 
 @login_required
@@ -471,6 +486,8 @@ def order_bill_to_account(request, lead_id):
     from apps.billing.models import AccountGroup
 
     lead = get_object_or_404(Lead, pk=lead_id)
+    if refused := _draft_refused(lead):
+        return refused
     raw = request.POST.get("group", "")
     group = (
         AccountGroup.objects.select_related("account").filter(pk=raw).first()
@@ -485,7 +502,46 @@ def order_bill_to_account(request, lead_id):
         )
     except billing.BillingError as exc:
         return _json_error(str(exc))
-    return JsonResponse({"ok": True})
+    return JsonResponse({"ok": True, **_payment_button(lead.pk)})
+
+
+def _payment_button(lead_id: int) -> dict:
+    """The Payment button's label and state after a change, read fresh: the service saved
+    its own locked copy of the order, not the one the view holds."""
+    lead = Lead.objects.select_related("payment", "billing_group__account").get(pk=lead_id)
+    summary = reports.payment_summary(lead)
+    return {"label": summary["payment_label"], "state": summary["payment_state"]}
+
+
+@login_required
+@payment_access_required
+@require_POST
+def order_awaiting_account(request, lead_id):
+    """Turn "Waiting on billing account" on (`on=1`) or off; answers the Payment button's
+    new label and state."""
+    lead = get_object_or_404(Lead, pk=lead_id)
+    if refused := _draft_refused(lead):
+        return refused
+    try:
+        services.set_awaiting_account(lead, request.POST.get("on") == "1")
+    except services.PaymentError as exc:
+        return _json_error(str(exc))
+    return JsonResponse({"ok": True, **_payment_button(lead.pk)})
+
+
+@login_required
+@payment_access_required
+@require_POST
+def order_set_po(request, lead_id):
+    """Enter or change the PO on an order billed to an account."""
+    from apps.billing import services as billing
+
+    lead = get_object_or_404(Lead, pk=lead_id)
+    try:
+        lead = billing.set_po_number(lead, request.POST.get("po_number", ""), user=request.user)
+    except billing.BillingError as exc:
+        return _json_error(str(exc))
+    return JsonResponse({"ok": True, "po_number": lead.po_number})
 
 
 @login_required
@@ -500,7 +556,7 @@ def order_bill_to_card(request, lead_id):
         billing.bill_to_card(lead, user=request.user)
     except billing.BillingError as exc:
         return _json_error(str(exc))
-    return JsonResponse({"ok": True})
+    return JsonResponse({"ok": True, **_payment_button(lead.pk)})
 
 
 def _payable(pk: int) -> AffiliatePayable:

@@ -699,3 +699,12 @@ def test_unticking_waive_goes_back_to_the_suggestion():
     (saved,) = _node(_WAIVE_HARNESS, _js("tripReviewForm"))
     assert saved["billable_minutes"] == 60
     assert saved["waived"] == "0"
+
+
+def test_edit_price_opens_the_trip_editor_on_its_price_step(staff):
+    trip = _trip()
+    _paid(trip)
+
+    body = _page(staff, trip=trip.pk).content.decode()
+
+    assert f"$dispatch('reservation-edit', {{ id: {trip.pk}, step: 4 }})" in body

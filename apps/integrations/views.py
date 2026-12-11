@@ -379,12 +379,14 @@ def geocode_autocomplete(request):
     """Server proxy for LocationIQ autocomplete, with airport matches prepended.
 
     Airports come from the local table, so results are returned even with no API key —
-    `degraded` tells the client LocationIQ itself is unavailable.
+    `degraded` tells the client LocationIQ itself is unavailable. US-only unless the
+    staff screen's International box sends `intl=1`.
     """
     results = merged_autocomplete(
         request.GET.get("q", ""),
         lat=request.GET.get("lat"),
         lon=request.GET.get("lon"),
+        international=request.GET.get("intl") == "1",
     )
     return JsonResponse({"results": results, "degraded": not settings.LOCATIONIQ_API_KEY})
 

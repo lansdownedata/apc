@@ -8,6 +8,7 @@ and those paths are tested where they live.
 from decimal import Decimal
 
 import pytest
+from django.conf import settings
 from django.utils import timezone
 
 from apps.billing import selectors, services
@@ -82,12 +83,27 @@ def test_another_customers_group_is_refused():
     assert Lead.objects.get(pk=lead.pk).billing_group is None
 
 
-def test_a_group_that_needs_a_po_refuses_a_blank_one_and_names_itself():
+def test_po_required_group_accepts_an_order_without_a_po():
     lead = LeadFactory(status=Lead.Status.BOOKED)
     group = _account(lead.contact, po_required=True, group_name="Events").groups.get()
 
-    with pytest.raises(BillingError, match="Events needs a PO number"):
-        services.bill_to_account(lead, group, po_number="  ", user=None)
+    services.bill_to_account(lead, group, po_number="  ", user=None)
+
+    lead.refresh_from_db()
+    assert lead.billing_group == group and lead.po_number == ""
+
+
+def test_the_po_hint_does_not_read_as_blocking():
+    """A PO-required group takes the order without a PO (above), so neither the picker's
+    group line nor the PO field may read as if the PO is needed now."""
+    lead = LeadFactory(status=Lead.Status.BOOKED)
+    _account(lead.contact, po_required=True, group_name="Events")
+    (row,) = selectors.paid_by_context(lead)["billing_picker"]
+    assert "PO needed before invoicing" in row["detail"]
+    assert "required" not in row["detail"]
+    js = (settings.BASE_DIR / "static" / "js" / "app.js").read_text()
+    assert "PO number (can be added later)" in js
+    assert "PO number (when the group needs one)" not in js
 
 
 def test_a_lost_order_is_refused():

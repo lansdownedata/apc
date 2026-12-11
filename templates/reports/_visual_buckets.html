@@ -1,0 +1,12 @@
+{% comment %}
+The buckets visual (Unpaid deposits, Missing driver details): three tiles, each a count or an
+amount, in its tone; an empty tile is quiet (dashboard._buckets()).
+{% endcomment %}
+<div class="grid grid-cols-3 gap-2">
+  {% for b in v.buckets %}
+  <div class="flex flex-col gap-0.5 min-w-0 px-3 py-2.5 rounded-xl {% if b.tone == 'danger' %}chip-danger{% elif b.tone == 'warn' %}chip-warn{% else %}bg-surface2 text-ink{% endif %}">
+    <span class="text-xl font-semibold num truncate">{{ b.value }}</span>
+    <span class="text-[12px] leading-snug">{{ b.label }}</span>
+  </div>
+  {% endfor %}
+</div>

@@ -1,4 +1,5 @@
 {% extends "settings/base.html" %}
+{% load time_filters %}
 
 {% block content %}
 <div class="max-w-[760px] mx-auto px-4 sm:px-6 py-6">
@@ -56,7 +57,7 @@
           Invited {{ target.invited_at|date:"M j, Y" }}{% if target.invited_by %} by {{ target.invited_by.get_full_name|default:target.invited_by.username }}{% endif %} · {% if target.invite_expired %}link expired {{ target.invite_expires_at|date:"M j, Y" }}{% else %}link expires in {{ target.invite_expires_at|timeuntil }}{% endif %}
         </div>
         {% elif target.last_login %}
-        <div class="text-[11.5px] text-muted mt-2">Last signed in {{ target.last_login|date:"M j, Y g:i A" }}</div>
+        <div class="text-[11.5px] text-muted mt-2">Last signed in {{ target.last_login|staff_datetime:"M j, Y" }}</div>
         {% endif %}
       </div>
     </div>
@@ -168,7 +169,7 @@
       {% csrf_token %}
       <input type="hidden" name="phone_form" value="1">
       <div class="flex-1 min-w-0">
-        <input type="tel" name="phone" value="{{ target.phone }}" autocomplete="tel" class="field" aria-label="Mobile number">
+        <phone-input name="phone" value="{{ target.phone }}" aria-label="Mobile number" input-class="field"></phone-input>
         <p class="text-[11.5px] text-muted mt-1">Sign-in codes are texted here.</p>
       </div>
       <button type="submit" class="btn-gold self-start flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-semibold">

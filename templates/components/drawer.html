@@ -7,11 +7,13 @@
   An optional `title` in the detail heads that one open (History); without one the heading
   is `drawer_title`, so every other caller keeps its own.
   The header is a fixed h-16, so a fragment's sticky element can sit flush under it at top-16.
+  Escape closes it only when no layer above it (the shared modal, the trip editor) was open:
+  see `markEscapeLayer` in app.js.
 {% endcomment %}
 <div x-data="drawer()" data-title="{{ drawer_title|default:"Details" }}" x-show="open" x-cloak data-drawer class="fixed inset-0 z-[55]"
      @drawer-open.window="load($event.detail.url, $event.detail.stale, $event.detail.scrollTo, $event.detail.title)"
      @drawer-stale.window="stale = true"
-     @keydown.escape.window="open && close()">
+     @keydown.escape.window="open && isTopEscapeLayer($event, 55) && close()">
   <div class="absolute inset-0 bg-ink/40" x-transition.opacity @click="close()"></div>
   <aside class="absolute right-0 top-0 h-full w-full max-w-[520px] bg-surface shadow-2xl overflow-y-auto"
          x-transition:enter="transition ease-out duration-200"

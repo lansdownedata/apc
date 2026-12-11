@@ -1,7 +1,7 @@
 """aviationstack client — the HTTP boundary for flight verification (spec 2026-08-29 §5).
 
 Two endpoints, one normalized `FlightResult`; nothing above this module ever sees the JSON
-shapes aviationstack uses. `/v1/flightsFuture` (more than 7 days out) sends lowercase
+shapes aviationstack uses. `/v1/flightsFuture` (tomorrow onward) sends lowercase
 camelCase blocks with a space-separated local `"YYYY-MM-DD HH:MM:SS"` scheduledTime — not
 the bare `HH:MM` the published docs describe (task-3R-brief.md §1, ground truth captured
 2026-08-29). `/v1/flights` (real-time) is not reachable on this subscription — 403
@@ -290,7 +290,7 @@ def future_schedule(
     airport_tz: str,
     preferred_time: time | None = None,
 ) -> FlightResult:
-    """`/v1/flightsFuture` — scheduled flights more than 7 days out. Times arrive as a
+    """`/v1/flightsFuture` — scheduled flights from tomorrow on. Times arrive as a
     space-separated local `"YYYY-MM-DD HH:MM:SS"` (not the bare `HH:MM` the published docs
     describe — see `_hhmm` and the module docstring); `airport_tz` turns them into UTC."""
     body = _request(
@@ -345,12 +345,11 @@ def live_flight(
     (`/v1/flights` 403s — see the module docstring). Filtered server-side by `iataCode` +
     `type` + `flight_iata` only — the API takes no `date` param here, so `date` is enforced
     client-side against each entry's own local scheduled date. That matters because
-    `LIVE_LOOKAHEAD_DAYS = 0` is the only thing keeping this endpoint same-day today; if that
-    constant is ever raised (a plan upgrade), a stale entry from an adjacent day must not be
-    silently accepted. Times arrive as naive ISO-T airport-local timestamps —
-    `_local_iso_to_utc` converts them with `airport_tz`, the same fold=0 rule
-    `future_schedule` uses for flightsFuture, so a DST-ambiguous moment resolves the same
-    way on both paths."""
+    `models.LIVE_PHASE_DAYS = 0` keeps this endpoint same-day; if that constant is ever
+    raised, a stale entry from an adjacent day must not be silently accepted. Times arrive
+    as naive ISO-T airport-local timestamps — `_local_iso_to_utc` converts them with
+    `airport_tz`, the same fold=0 rule `future_schedule` uses for flightsFuture, so a
+    DST-ambiguous moment resolves the same way on both paths."""
     body = _request(
         "timetable",
         {

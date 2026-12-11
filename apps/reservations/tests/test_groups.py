@@ -263,6 +263,8 @@ def test_propagated_fields_are_pinned():
         # set are bought from the affiliate at the same cost and sold at the same ratio.
         "affiliate_cost",
         "cost_ratio_pct",
+        # A set of coaches to the same foreign venue all search abroad.
+        "international",
     }
 
 
@@ -701,3 +703,16 @@ def test_a_copy_on_a_booked_order_starts_with_no_overtime_no_extras_and_a_zero_b
     assert copy.booked_total == Decimal("0.00")
     source.refresh_from_db()
     assert source.booked_total == Decimal("500.00") and source.extras_total == Decimal("40.00")
+
+
+def test_apply_to_group_carries_the_international_flag():
+    res = TransferReservationFactory()
+    groups.set_group_size(res, 2)
+    res.refresh_from_db()
+    res.international = True
+    res.save()
+
+    groups.apply_to_group(res)
+
+    sibling = Reservation.objects.filter(group_key=res.group_key).exclude(pk=res.pk).get()
+    assert sibling.international is True

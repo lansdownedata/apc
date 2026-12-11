@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Reports · All Pro Charter{% endblock %}
+
+{% block content %}
+{% comment %}
+The Reports home (spec 2026-12-02 §6, mockup "Reports dashboard"): one shared grid of cards,
+one per report, each with its own saved size, place and dates. Cards render on the server;
+reportsDashboard() in static/js/app.js only handles edit mode (move, resize, remove, add)
+and saves the whole layout on Done.
+{% endcomment %}
+{{ dashboard_config|json_script:"reports-dashboard" }}
+<div class="max-w-[1120px] mx-auto px-4 sm:px-6 py-6 flex flex-col gap-5" x-data="reportsDashboard('reports-dashboard')">
+
+  <header class="flex flex-wrap items-end gap-x-4 gap-y-3">
+    <div class="grow basis-72 flex flex-col gap-1">
+      <h1 class="font-display text-[26px] font-semibold text-ink tracking-tight">Reports</h1>
+      <p class="text-[13px] text-muted">As of <span class="num">{{ as_of }}</span>. Each card answers one question; open it for the full report.</p>
+    </div>
+    <button type="button" x-show="!editing" @click="startEdit()"
+            class="inline-flex items-center gap-2 min-h-10 px-3.5 rounded-lg ring-1 ring-line bg-surface text-[13px] font-medium text-ink hover:bg-surface2 focus-gold">
+      <i class="ti ti-pencil text-[15px]" aria-hidden="true"></i> Edit dashboard
+    </button>
+    <div x-show="editing" x-cloak class="flex flex-wrap items-center gap-2.5">
+      <span class="text-[12.5px] text-muted">Move, resize or remove cards. Changes apply for every admin.</span>
+      <button type="button" @click="cancel()" :disabled="busy"
+              class="min-h-10 px-3.5 rounded-lg ring-1 ring-line bg-surface text-[13px] font-medium text-ink hover:bg-surface2 focus-gold disabled:opacity-50">Cancel</button>
+      <button type="button" @click="save()" :disabled="busy"
+              class="btn-gold inline-flex items-center gap-2 min-h-10 px-4 rounded-lg text-[13px] font-semibold focus-gold disabled:opacity-70">
+        <i x-show="busy" x-cloak class="ti ti-loader-2 spin text-[15px]" aria-hidden="true"></i> Done
+      </button>
+    </div>
+  </header>
+
+  <div x-show="!editing && !layout.length"{% if cards %} style="display: none"{% endif %}
+       class="card flex flex-col items-center gap-3 px-6 py-14 text-center">
+    <p class="font-display text-[20px] font-semibold text-ink">No cards on the dashboard yet.</p>
+    <p class="max-w-sm text-[13px] text-muted">Add a card to keep a report's numbers here for every admin.</p>
+    <button type="button" @click="startEdit(); openCatalog()"
+            class="btn-gold inline-flex items-center gap-2 min-h-10 px-4 rounded-lg text-[13px] font-semibold focus-gold">
+      <i class="ti ti-plus text-[15px]" aria-hidden="true"></i> Add a card
+    </button>
+  </div>
+
+  <div class="grid grid-cols-12 gap-4" x-show="editing || layout.length"{% if not cards %} style="display: none"{% endif %}>
+    {% for c in cards %}
+    {% include "reports/_card.html" %}
+    {% endfor %}
+
+    <template x-for="item in pending()" :key="item.key">
+      <section class="dash-card card flex flex-col gap-3.5 px-5 pt-4 pb-4" x-data="{ key: item.key }"
+               :style="place(key)" :aria-label="titleOf(key)">
+        {% include "reports/_card_tools.html" %}
+        <div>
+          <div class="text-[14.5px] font-semibold text-ink" x-text="titleOf(key)"></div>
+          <div class="mt-0.5 text-[12px] text-muted" x-text="questionOf(key)"></div>
+        </div>
+        <p class="text-[13px] text-muted">Added. Its numbers show once you press Done.</p>
+      </section>
+    </template>
+
+    <button type="button" x-show="editing" x-cloak @click="openCatalog()" style="--span: 3"
+            class="dash-card order-last flex flex-col items-center justify-center gap-2 min-h-48 rounded-2xl border-2 border-dashed border-line text-[13.5px] font-medium text-muted hover:border-gold hover:text-goldd focus-gold">
+      <i class="ti ti-plus text-[22px]" aria-hidden="true"></i> Add a card
+    </button>
+  </div>
+</div>
+{% endblock %}

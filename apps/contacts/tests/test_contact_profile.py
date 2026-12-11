@@ -1,5 +1,7 @@
 """The contact profile: phone numbers managed in place, and a richer read of the customer."""
 
+import re
+
 import pytest
 from django.urls import reverse
 
@@ -146,7 +148,8 @@ def test_orders_and_quotes_can_be_filtered(logged_in_client, jane):
 
 
 def test_the_number_box_is_the_shared_us_phone_input(logged_in_client, jane):
-    """data-phone is what gives it intl-tel-input: US default, formatted as you type."""
+    """<phone-input> is what gives it intl-tel-input: US default, formatted as you type,
+    bound to the form so an edit loads the row's number into the widget."""
     html = logged_in_client.get(reverse("contact_detail", args=[jane.pk])).content.decode()
-    box = html[html.index('id="cp-number"') - 200 : html.index('id="cp-number"') + 300]
-    assert "data-phone" in box
+    box = re.search(r'<phone-input\b[^>]*field-id="cp-number"[^>]*>', html).group(0)
+    assert 'x-model="form.number"' in box

@@ -122,9 +122,9 @@ def test_percent_hours_and_bool():
 
 
 def test_trip_time_in_the_trip_zone_with_its_abbreviation():
-    assert _value(Reservation, "pickup_time", "19:30:00", at=JAN) == "7:30 PM EST"
+    assert _value(Reservation, "pickup_time", "19:30:00", at=JAN) == "19:30 EST"
     line = _one({"pickup_time": ["19:30:00", "20:00:00"]})
-    assert (line.label, line.old, line.new) == ("Pickup time", "7:30 PM EST", "8:00 PM EST")
+    assert (line.label, line.old, line.new) == ("Pickup time", "19:30 EST", "20:00 EST")
 
 
 def test_a_zone_change_in_the_same_entry_reads_old_times_in_the_old_zone():
@@ -132,8 +132,8 @@ def test_a_zone_change_in_the_same_entry_reads_old_times_in_the_old_zone():
     by_label = {line.label: line for line in lines}
     assert (by_label["Time zone"].old, by_label["Time zone"].new) == ("PST", "EST")
     assert (by_label["Pickup time"].old, by_label["Pickup time"].new) == (
-        "4:30 PM PST",
-        "7:30 PM EST",
+        "16:30 PST",
+        "19:30 EST",
     )
 
 
@@ -145,7 +145,7 @@ def test_datetime_on_a_profile_panel_shows_time_zone_with_its_abbreviation():
     zone = settings.TIME_ZONE
     assert zone == NY
     for raw in ("2026-01-15 03:30:00", "2026-01-15 03:30:00.123456", "2026-01-15 03:30:00+00:00"):
-        assert _value(Lead, "quote_sent_at", raw, zone=zone) == "Jan 14, 10:30 PM EST"
+        assert _value(Lead, "quote_sent_at", raw, zone=zone) == "Jan 14, 22:30 EST"
 
 
 def test_datetime_day_heading_follows_the_panel_zone_not_utc():
@@ -159,7 +159,7 @@ def test_datetime_day_heading_follows_the_panel_zone_not_utc():
     )
     (group,) = group_entries([row], zone_for=lambda e: settings.TIME_ZONE, fk_names={})
     assert group.day == date(2026, 1, 14)
-    assert group.clock == "10:30 PM EST"
+    assert group.clock == "22:30 EST"
 
 
 # --- lines (§6.2) ---
@@ -244,13 +244,13 @@ def test_route_time_direction_and_airline():
         {
             "route.1.scheduled_time": ["None", "19:30:00"],
             "route.1.flight_direction": ["arrival", "departure"],
-            "route.1.airline": ["None", "UA — United Airlines"],
+            "route.1.airline": ["None", "UA - United Airlines"],
         }
     )
     by_label = {line.label: (line.old, line.new) for line in lines}
-    assert by_label["Stop 1 time"] == ("—", "7:30 PM EST")
+    assert by_label["Stop 1 time"] == ("—", "19:30 EST")
     assert by_label["Stop 1 flight direction"] == ("Arriving", "Departing")
-    assert by_label["Stop 1 airline"] == ("—", "UA — United Airlines")
+    assert by_label["Stop 1 airline"] == ("—", "UA - United Airlines")
 
 
 def test_a_brand_new_route_reads_route_set():
@@ -414,7 +414,7 @@ def test_customer_request_create_reads_what_was_asked(kind, sentence):
 def test_a_stamp_moving_between_two_times_is_an_ordinary_line():
     line = _one({"customer_confirmed_at": ["2026-01-14 03:30:00", "2026-01-15 03:30:00"]})
     assert not line.sentence
-    assert (line.label, line.new) == ("Customer confirmed", "Jan 14, 10:30 PM EST")
+    assert (line.label, line.new) == ("Customer confirmed", "Jan 14, 22:30 EST")
 
 
 # --- who and automatic ---
@@ -497,7 +497,7 @@ def test_consecutive_entries_sharing_a_cid_merge_newest_first():
     assert [len(g.lines) for g in groups] == [2, 1, 1, 1, 1]
     first = groups[0]
     assert first.when == newest.timestamp
-    assert first.zone == NY and first.clock == "3:05 PM EST"
+    assert first.zone == NY and first.clock == "15:05 EST"
     assert [line.label for line in first.lines] == ["Override hours", "Rate"]
 
 
@@ -583,7 +583,7 @@ def test_entries_auditlog_actually_wrote_read_cleanly():
     assert by_label["Rate"].new == "$1,250.00"
     assert by_label["Vehicle"].new == "Coach"
     assert by_label["Pickup date"].new == "Sat Nov 14"
-    assert by_label["Pickup time"].new.endswith(("PM EST", "PM EDT"))
+    assert by_label["Pickup time"].new.startswith("19:30 E")
     assert "Confirmed the trip" in [line.sentence for line in lines]
 
 
@@ -599,22 +599,22 @@ def test_a_july_pickup_edited_in_january_reads_edt_with_time_at():
     )
     lines = entry_lines(row, zone=NY, fk_names={}, time_at=lambda e: JULY)
     by_label = {line.label: (line.old, line.new) for line in lines}
-    assert by_label["Pickup time"] == ("7:30 PM PDT", "8:00 PM EDT")
+    assert by_label["Pickup time"] == ("19:30 PDT", "20:00 EDT")
     assert by_label["Time zone"] == ("PDT", "EDT")
     (group,) = group_entries([row], zone_for=lambda e: NY, fk_names={}, time_at=lambda e: JULY)
-    assert group.lines[0].new == "8:00 PM EDT"
+    assert group.lines[0].new == "20:00 EDT"
 
 
 def test_time_at_returning_none_falls_back_to_the_entry_time():
     row = AuditEntryFactory(changes={"pickup_time": ["19:30:00", "20:00:00"]}, timestamp=JAN)
     (line,) = entry_lines(row, zone=NY, fk_names={}, time_at=lambda e: None)
-    assert line.new == "8:00 PM EST"
+    assert line.new == "20:00 EST"
 
 
 def test_a_date_at_does_not_raise():
-    assert _value(Reservation, "pickup_time", "19:30:00", at=JULY) == "7:30 PM EDT"
+    assert _value(Reservation, "pickup_time", "19:30:00", at=JULY) == "19:30 EDT"
     assert _value(Reservation, "pickup_timezone", NY, at=JULY) == "EDT"
-    assert _value(Reservation, "pickup_time", "19:30:00", at=date(2026, 1, 4)) == "7:30 PM EST"
+    assert _value(Reservation, "pickup_time", "19:30:00", at=date(2026, 1, 4)) == "19:30 EST"
 
 
 def test_day_headings_follow_the_panel_zone_while_clocks_keep_their_own():
@@ -624,7 +624,7 @@ def test_day_headings_follow_the_panel_zone_while_clocks_keep_their_own():
     assert own.day == date(2026, 1, 14)
     (paneled,) = group_entries([row], zone_for=lambda e: LA, fk_names={}, panel_zone=NY)
     assert paneled.day == date(2026, 1, 15)
-    assert paneled.clock == "10:30 PM PST" and paneled.zone == LA
+    assert paneled.clock == "22:30 PST" and paneled.zone == LA
 
 
 @pytest.mark.parametrize(

@@ -7,13 +7,13 @@ from apps.core.phone import to_e164
 from apps.public.forms import WeddingRequestForm
 
 
-class NewLeadForm(forms.Form):
-    """Capture a new lead + its contact from the Leads list modal."""
+class CustomerFieldsForm(forms.Form):
+    """The customer fields of the contact modal and the change-customer modal."""
 
     name = forms.CharField(max_length=200)
     # Set when the agent picked someone from the modal's customer search. That contact is
-    # then used as-is — no phone/email dedupe guessing — and the fields above are written
-    # back to their profile. Blank means "create/match a contact from what was typed".
+    # then used as-is — no phone/email dedupe guessing. Blank means "create/match a
+    # contact from what was typed".
     contact_id = forms.ModelChoiceField(
         queryset=Contact.objects.all(),
         required=False,
@@ -22,15 +22,6 @@ class NewLeadForm(forms.Form):
     company = forms.CharField(max_length=200, required=False)
     phone = forms.CharField(max_length=32, required=False)
     email = forms.EmailField(required=False)
-    channel = forms.ChoiceField(choices=Channel.choices, initial=Channel.WEBSITE)
-    agent = forms.ModelChoiceField(queryset=User.objects.all(), required=False)
-    # "booking" = the New booking button, "wedding" = New wedding. Both skip the
-    # website-worded welcome touch-points and land on the workspace ready to build
-    # (specs 2026-08-29 §5 and 2026-08-30 §5.1).
-    intent = forms.ChoiceField(
-        choices=[("lead", "lead"), ("booking", "booking"), ("wedding", "wedding")],
-        required=False,
-    )
 
     def clean_phone(self) -> str:
         """Store E.164 so the contact matches Podium's inbound identifier."""
@@ -41,6 +32,25 @@ class NewLeadForm(forms.Form):
         if normalized is None:
             raise forms.ValidationError("Enter a valid phone number.")
         return normalized
+
+
+class NewLeadForm(CustomerFieldsForm):
+    """Capture a new lead + its contact from the Leads list modal. A picked contact also has
+    the edited fields written back to their profile."""
+
+    channel = forms.ChoiceField(choices=Channel.choices, initial=Channel.WEBSITE)
+    agent = forms.ModelChoiceField(queryset=User.objects.all(), required=False)
+    # "booking" = the New booking button, "wedding" = New wedding. Both skip the
+    # website-worded welcome touch-points and land on the workspace ready to build
+    # (specs 2026-08-29 §5 and 2026-08-30 §5.1).
+    intent = forms.ChoiceField(
+        choices=[("lead", "lead"), ("booking", "booking"), ("wedding", "wedding")],
+        required=False,
+    )
+
+
+class ChangeCustomerForm(CustomerFieldsForm):
+    """Pick or enter the customer an untouched order should belong to."""
 
 
 class PortalWeddingForm(WeddingRequestForm):

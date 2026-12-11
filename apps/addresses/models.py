@@ -88,8 +88,8 @@ class Airport(TimeStampedModel):
 
     @property
     def label(self) -> str:
-        """Dropdown main line: 'DCA — Ronald Reagan Washington National Airport'."""
-        return f"{self.iata} — {self.name}" if self.iata else self.name
+        """Dropdown main line: 'DCA - Ronald Reagan Washington National Airport'."""
+        return f"{self.iata} - {self.name}" if self.iata else self.name
 
     def __str__(self) -> str:
         return self.label
@@ -122,8 +122,8 @@ class Airline(TimeStampedModel):
 
     @property
     def label(self) -> str:
-        """Picker line: 'UA — United Airlines'."""
-        return f"{self.iata} — {self.name}"
+        """Picker line: 'UA - United Airlines' (a plain hyphen, owner feedback 2026-12-04)."""
+        return f"{self.iata} - {self.name}"
 
     @property
     def is_private(self) -> bool:

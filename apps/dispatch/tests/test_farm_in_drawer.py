@@ -347,11 +347,11 @@ def test_zone_clock(settings):
     settings.TIME_ZONE = "America/New_York"
     dt = datetime(2026, 11, 8, 18, 27, tzinfo=UTC)
 
-    assert _clock(dt, "America/Los_Angeles") == "Sun Nov 8 · 10:27 AM PST"
-    assert _clock(dt, "America/New_York") == "Sun Nov 8 · 1:27 PM"
-    assert _clock(dt, "") == "Sun Nov 8 · 1:27 PM"
+    assert _clock(dt, "America/Los_Angeles") == "Sun Nov 8 · 10:27 PST"
+    assert _clock(dt, "America/New_York") == "Sun Nov 8 · 13:27"
+    assert _clock(dt, "") == "Sun Nov 8 · 13:27"
     assert _clock(datetime(2026, 7, 4, 1, 0, tzinfo=UTC), "America/Los_Angeles") == (
-        "Fri Jul 3 · 6:00 PM PDT"
+        "Fri Jul 3 · 18:00 PDT"
     )
     assert _clock(None, "America/Los_Angeles") == ""
 

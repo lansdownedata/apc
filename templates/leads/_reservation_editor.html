@@ -10,8 +10,19 @@ trips (the quote, an order) hands them over up front; a page spanning several cu
 (the dispatch board) passes none and the editor fetches the trip being opened instead.
 Uses x-show (not x-if / <template>) so Tom Select is initialised once on DOMContentLoaded.
 
-Escape closes the editor, except the Escape that just dismissed a picker — see
-`fpJustClosed()` in app.js for why the calendar can't simply be looked for.
+Escape, a backdrop click and the header X close the editor through `dismissEditor()`, which
+asks before throwing away a new trip with anything typed into it; the footer's Cancel and
+the Save buttons close directly. Escape does nothing when it just
+dismissed a picker (see `fpJustClosed()` in app.js for why the calendar can't simply be
+looked for) or when it is meant for the shared modal on top (the Switch to Hourly prompt,
+the discard question), which takes its own Escape. While open, the editor marks every
+Escape as its own in the capture phase, so a drawer it was opened from stays open
+(`markEscapeLayer` in app.js).
+
+Four steps (spec 2026-12-04 §5.4): Type, When & who, Route, Price. Each is a section with
+its own x-show on `step`; every field stays in the DOM, so the Tom Selects and pickers in a
+hidden step keep their instances. A new trip walks forward with Next (each step checks its
+own fields); a saved trip opens on step 2 with every step clickable and Save on all of them.
 
 One x-show, on the OUTER container, and no x-transition anywhere. A transition on the
 backdrop made Alpine defer the container's hide to that child, and a transition on the
@@ -39,17 +50,22 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
        reservations: JSON.parse(document.getElementById('res-editor-trips').textContent),
        vehicles: JSON.parse(document.getElementById('res-editor-vehicles').textContent)
      })"
-     @reservation-edit.window="editReservation($event.detail.id, $event.detail.drawerUrl)"
+     @reservation-edit.window="editReservation($event.detail.id, $event.detail.drawerUrl, $event.detail.step)"
      @reservation-new.window="newReservation()"
      {% comment %} z-[58]: above the dispatch drawer (55) so editing from it opens in front
      rather than behind its backdrop, and below the confirm modal (60) and toasts (70),
      which the quantity warning and the save feedback still have to reach. {% endcomment %}
-     x-cloak x-show="editorOpen" class="fixed inset-0 z-[58] flex items-end sm:items-center justify-center p-0 sm:p-4" @keydown.escape.window="if (!fpJustClosed()) closeEditor()">
-  <div class="absolute inset-0 bg-charcoal/55 backdrop-blur-sm" @click="closeEditor()"></div>
-  <div class="pop relative w-full sm:max-w-[620px] max-h-[94vh] bg-surface rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
-    <div class="flex flex-col min-h-0">
+     x-cloak x-show="editorOpen" class="fixed inset-0 z-[58] flex items-end sm:items-center justify-center p-0 sm:p-4"
+     @keydown.escape.window.capture="editorOpen && markEscapeLayer($event, 58)"
+     @keydown.escape.window="if (!fpJustClosed() && !$store.modal.open && isTopEscapeLayer($event, 58)) dismissEditor()">
+  <div class="absolute inset-0 bg-charcoal/55 backdrop-blur-sm" @click="dismissEditor()"></div>
+  {% comment %} The panel fits its step (feedback A1: a fixed height left the Type step
+     mostly empty), with a modest floor on sm+ and a 94vh cap; past the cap the step body
+     scrolls. The footer sits outside that body, so it stays on the panel's bottom edge. {% endcomment %}
+  <div data-editor-part="panel" class="pop relative w-full sm:max-w-[620px] max-h-[94vh] sm:min-h-96 bg-surface rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+    <div class="flex flex-1 flex-col min-h-0">
       <!-- header -->
-      <div class="flex items-center gap-3 px-6 py-4 border-b border-line">
+      <div class="shrink-0 flex items-center gap-3 px-6 pt-4 pb-3">
         <span class="w-9 h-9 rounded-lg grid place-items-center"
               :class="draft.tripType === 'hourly' ? 'bg-violet-50 text-violet-600' : 'bg-sky-50 text-sky-600'">
           <i class="ti text-[18px]" :class="draft.tripType === 'hourly' ? 'ti-clock-hour-4' : 'ti-arrow-narrow-right'"></i>
@@ -57,554 +73,684 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
         <div>
           <div class="font-display text-[16px] font-semibold text-ink" x-text="draftIsNew ? 'Add reservation' : 'Edit reservation'"></div>
         </div>
-        <button @click="closeEditor()" class="ml-auto text-muted hover:text-ink"><i class="ti ti-x text-xl"></i></button>
+        <button @click="dismissEditor()" class="ml-auto text-muted hover:text-ink"><i class="ti ti-x text-xl"></i></button>
       </div>
+      {% comment %} The stepper: weight and colour only. The current step is ink with a gold
+         dot, a finished one is muted with a check; a new trip can't skip ahead of where it
+         has been. Labels mirror `steps` in reservationEditor. {% endcomment %}
+      <nav aria-label="Trip steps" data-editor-part="stepper" class="shrink-0 flex items-center gap-4 overflow-x-auto overflow-y-hidden px-6 pb-3 border-b border-line">
+        <button type="button" @click="goTo(1)" :disabled="!stepReachable(1)" :aria-current="step === 1 ? 'step' : null"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded py-1 text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold disabled:opacity-40 disabled:cursor-not-allowed"
+                :class="step === 1 ? 'font-semibold text-ink' : 'font-medium text-muted enabled:hover:text-ink'">
+          <span x-show="step === 1" class="h-1.5 w-1.5 rounded-full bg-gold"></span>
+          <i x-show="stepDone(1)" class="ti ti-check text-[13px]"></i>
+          <span>Type</span>
+        </button>
+        <button type="button" @click="goTo(2)" :disabled="!stepReachable(2)" :aria-current="step === 2 ? 'step' : null"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded py-1 text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold disabled:opacity-40 disabled:cursor-not-allowed"
+                :class="step === 2 ? 'font-semibold text-ink' : 'font-medium text-muted enabled:hover:text-ink'">
+          <span x-show="step === 2" class="h-1.5 w-1.5 rounded-full bg-gold"></span>
+          <i x-show="stepDone(2)" class="ti ti-check text-[13px]"></i>
+          <span>When &amp; who</span>
+        </button>
+        <button type="button" @click="goTo(3)" :disabled="!stepReachable(3)" :aria-current="step === 3 ? 'step' : null"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded py-1 text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold disabled:opacity-40 disabled:cursor-not-allowed"
+                :class="step === 3 ? 'font-semibold text-ink' : 'font-medium text-muted enabled:hover:text-ink'">
+          <span x-show="step === 3" class="h-1.5 w-1.5 rounded-full bg-gold"></span>
+          <i x-show="stepDone(3)" class="ti ti-check text-[13px]"></i>
+          <span>Route</span>
+        </button>
+        <button type="button" @click="goTo(4)" :disabled="!stepReachable(4)" :aria-current="step === 4 ? 'step' : null"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded py-1 text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold disabled:opacity-40 disabled:cursor-not-allowed"
+                :class="step === 4 ? 'font-semibold text-ink' : 'font-medium text-muted enabled:hover:text-ink'">
+          <span x-show="step === 4" class="h-1.5 w-1.5 rounded-full bg-gold"></span>
+          <i x-show="stepDone(4)" class="ti ti-check text-[13px]"></i>
+          <span>Price</span>
+        </button>
+      </nav>
 
-      <div class="overflow-y-auto px-6 py-5 space-y-5">
-        <!-- trip type -->
-        <div>
-          <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Trip type</label>
-          <div class="grid grid-cols-2 gap-2 mt-2">
-            <button @click="setDraftType('transfer')" type="button"
-              class="flex items-center gap-2.5 px-3.5 py-3 rounded-xl ring-1 text-left transition"
-              :class="draft.tripType === 'transfer' ? 'ring-2 ring-gold bg-goldl' : 'ring-line hover:ring-slate-300'">
-              <i class="ti ti-arrow-narrow-right text-[20px]" :class="draft.tripType === 'transfer' ? 'text-goldd' : 'text-muted'"></i>
-              <div><div class="text-[13px] font-semibold text-ink">Transfer</div><div class="text-[11px] text-muted">Point-to-point, flat rate</div></div>
-            </button>
-            <button @click="setDraftType('hourly')" type="button"
-              class="flex items-center gap-2.5 px-3.5 py-3 rounded-xl ring-1 text-left transition"
-              :class="draft.tripType === 'hourly' ? 'ring-2 ring-gold bg-goldl' : 'ring-line hover:ring-slate-300'">
-              <i class="ti ti-clock-hour-4 text-[20px]" :class="draft.tripType === 'hourly' ? 'text-goldd' : 'text-muted'"></i>
-              <div><div class="text-[13px] font-semibold text-ink">Hourly</div><div class="text-[11px] text-muted">As-directed, by the hour</div></div>
-            </button>
+      <div x-ref="stepBody" data-editor-part="body" class="flex-1 min-h-0 overflow-y-auto px-6 py-5">
+        <section data-step="1" x-show="step === 1" class="space-y-5">
+          <!-- trip type -->
+          <div>
+            <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Trip type</label>
+            <div class="grid grid-cols-2 gap-2 mt-2">
+              <button @click="setDraftType('transfer')" type="button"
+                class="flex items-center gap-2.5 px-3.5 py-3 rounded-xl ring-1 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold"
+                :class="draft.tripType === 'transfer' ? 'ring-2 ring-gold bg-goldl' : 'ring-line hover:ring-slate-300'">
+                <i class="ti ti-arrow-narrow-right text-[20px]" :class="draft.tripType === 'transfer' ? 'text-goldd' : 'text-muted'"></i>
+                <div><div class="text-[13px] font-semibold text-ink">Transfer</div><div class="text-[11px] text-muted">Point-to-point, flat rate</div></div>
+              </button>
+              <button @click="setDraftType('hourly')" type="button"
+                class="flex items-center gap-2.5 px-3.5 py-3 rounded-xl ring-1 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold"
+                :class="draft.tripType === 'hourly' ? 'ring-2 ring-gold bg-goldl' : 'ring-line hover:ring-slate-300'">
+                <i class="ti ti-clock-hour-4 text-[20px]" :class="draft.tripType === 'hourly' ? 'text-goldd' : 'text-muted'"></i>
+                <div><div class="text-[13px] font-semibold text-ink">Hourly</div><div class="text-[11px] text-muted">As-directed, by the hour</div></div>
+              </button>
+            </div>
           </div>
-        </div>
-
-        <!-- what's being booked -->
-        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
-          <div class="sm:col-span-4">
+          <div>
             <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Service</label>
-            {# delegation — Tom Select fires change on the <select>, which bubbles to this wrapper #}
+            {% comment %} Delegation: Tom Select fires change on the <select>, which bubbles to
+               this wrapper. Its list opens on <body> so the short step body can't clip it. {% endcomment %}
             <div class="mt-1.5" @change="draft.serviceType = $event.target.value">
-              {% include "components/searchable_select.html" with name="service_type" field_id="f-res-service" options=service_type_options empty_label="Select a service" search="off" %}
+              {% include "components/searchable_select.html" with name="service_type" field_id="f-res-service" options=service_type_options empty_label="Select a service" search="off" dropdown_body=1 %}
             </div>
           </div>
-          <div class="sm:col-span-2">
-            <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Vehicle</label>
-            {# delegation — Tom Select fires change on the <select> which bubbles to this wrapper #}
-            <div class="mt-1.5" @change="draft.vehicle = $event.target.value; applyVehicleRateCard()">
-              {% include "components/searchable_select.html" with name="vehicle" field_id="f-res-vehicle" options=vehicle_options empty_label="Select vehicle" search="off" %}
-            </div>
-          </div>
+        </section>
+
+        <section data-step="2" x-show="step === 2" class="space-y-5">
+          {% comment %}
+          Schedule — start and end sit together because they're one fact. Pickers are
+          flatpickr, same build and options as the public booking widget; `data-fp-past`
+          lets an agent enter or correct a trip after it ran. x-show (never x-if) keeps
+          each instance alive, and x-effect repaints it when the draft changes underneath.
+          {% endcomment %}
           <div>
-            <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Passengers</label>
-            <input x-model.number="draft.pax" type="number" min="1" class="field mt-1.5 text-[13px] num">
-          </div>
-          {% comment %} Quantity (APC-14) — "56-Passenger Coach ×4" builds four linked trips
-             in one go instead of four passes through this editor. Each one stays
-             independently editable, priced and dispatchable afterwards. {% endcomment %}
-          {% if not farm_in %}{# a GNet request is one trip: a quantity would add trips GNet never hears about #}
-          <div>
-            <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Quantity</label>
-            <input x-model.number="draft.quantity" type="number" min="1" max="{{ duplicate_max }}"
-                   class="field mt-1.5 text-[13px] num" title="How many identical vehicles">
-          </div>
-          {% endif %}
-          <p x-cloak x-show="draft.quantity > 1" class="sm:col-span-4 -mt-1 text-[11.5px] text-muted">
-            <i class="ti ti-copy text-[13px]"></i>
-            <span x-text="draft.quantity"></span> identical trips, linked as one line on the quote —
-            each still editable, priced and dispatched on its own.
-          </p>
-          {% comment %} Only for a trip that is ALREADY in a set: fanning an edit out is
-             meaningless for a set this save is about to create, since those copies are
-             cloned from this very draft. {% endcomment %}
-          <label x-cloak x-show="groupSizeAtOpen > 1"
-                 class="sm:col-span-4 flex items-start gap-2.5 rounded-xl ring-1 ring-line bg-surface2 px-3.5 py-3 cursor-pointer">
-            <input type="checkbox" x-model="applyToGroup" class="mt-0.5">
-            <span class="text-[12.5px] text-ink">
-              Apply these changes to all <span class="num" x-text="groupSizeAtOpen"></span> vehicles in this group
-              <span class="block text-[11.5px] text-muted mt-0.5">
-                Copies the route, schedule, vehicle and pricing onto every trip in the set. Leave
-                it off to change only this one.
-              </span>
-            </span>
-          </label>
-        </div>
-
-        {% comment %} Passenger list (spec C §1): who is on this trip, optionally with a mobile
-           for passenger texts. Separate from the headcount above. {% endcomment %}
-        <div>
-          <div class="flex items-baseline justify-between">
-            <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Passenger list</label>
-            <span class="text-[11.5px] text-muted num"><span x-text="namedPassengerCount()"></span> of <span x-text="draft.pax"></span> named</span>
-          </div>
-          <div class="mt-2 space-y-2">
-            <template x-for="(p, i) in draft.passengerList" :key="i">
-              <div class="flex flex-col sm:flex-row sm:items-center gap-2">
-                {% comment %} .field is width:100% and beats w-* on the input, so the sizing lives on these wrappers. {% endcomment %}
-                <div class="min-w-0 sm:flex-1">
-                  <input x-model="p.name" type="text" maxlength="120" placeholder="Name" aria-label="Passenger name"
-                         class="field text-[13px]">
-                </div>
-                <div class="flex items-center gap-2 min-w-0">
-                  <div class="min-w-0 flex-1 sm:w-36 sm:flex-none" data-passenger-mobile>
-                    <input x-model="p.mobile" @input="onPassengerMobile(p)" type="tel" placeholder="Mobile (optional)" aria-label="Passenger mobile"
-                           class="field text-[13px] num">
-                  </div>
-                  <button x-show="p.lead" type="button" @click="p.lead = false" title="Lead passenger: tap to unmark"
-                          class="shrink-0 px-2.5 py-1.5 rounded-full bg-goldl text-goldd text-[11.5px] font-semibold ring-1 ring-gold hover:bg-gold/20 focus-visible:outline-none focus-visible:ring-2">Lead</button>
-                  <button x-show="!p.lead && p.mobile.trim()" type="button" @click="makeLead(p)"
-                          class="shrink-0 px-2.5 py-1.5 rounded-full text-[11.5px] font-medium text-muted ring-1 ring-line hover:text-ink hover:ring-slate-300 focus-visible:outline-none focus-visible:ring-2">Make lead</button>
-                  <span x-show="!p.lead && !p.mobile.trim()" class="shrink-0 px-2.5 py-1.5 rounded-full text-[11.5px] text-muted border border-dashed border-line opacity-60 cursor-not-allowed">Needs mobile</span>
-                  <button type="button" @click="removePassenger(i)" aria-label="Remove passenger"
-                          class="shrink-0 text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 rounded"><i class="ti ti-x text-[16px]"></i></button>
-                </div>
-              </div>
-            </template>
-          </div>
-          <button type="button" @click="addPassenger()"
-                  class="mt-2 inline-flex items-center gap-1 text-[12.5px] font-medium text-goldd hover:text-ink focus-visible:outline-none focus-visible:ring-2 rounded">
-            <i class="ti ti-plus text-[14px]"></i> Add passenger
-          </button>
-          <div class="mt-3 rounded-xl bg-goldl px-3.5 py-2.5">
-            <template x-if="passengerMode() === 'lead'">
-              <div>
-                <div class="text-[12.5px] font-semibold text-ink">Passenger texts go to <span x-text="leadPassengerLabel()"></span> only</div>
-                <div class="text-[11.5px] text-muted mt-0.5">The lead passenger gets every passenger message for this trip.</div>
-              </div>
-            </template>
-            <template x-if="passengerMode() === 'mobiles'">
-              <div>
-                <div class="text-[12.5px] font-semibold text-ink">Passenger texts go to <span x-text="mobilePassengers().length"></span> <span x-text="mobilePassengers().length === 1 ? 'passenger' : 'passengers'"></span> with a mobile</div>
-                <div class="text-[11.5px] text-muted mt-0.5"><span x-text="mobilePassengers().map(passengerLabel).join(', ')"></span>. Mark a lead to send to one person only.</div>
-              </div>
-            </template>
-            <template x-if="passengerMode() === 'contact'">
-              <div>
-                <div class="text-[12.5px] font-semibold text-ink">Passenger texts go to the booking contact</div>
-                <div class="text-[11.5px] text-muted mt-0.5">Nobody on this trip has a mobile yet, so <span x-text="bookingContactName || 'the contact'"></span> (booking contact) gets them.</div>
-              </div>
-            </template>
-          </div>
-          <p x-cloak x-show="namedPassengerCount() > draft.pax"
-             class="mt-2 flex items-center gap-1.5 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
-            <i class="ti ti-alert-triangle text-[13px]"></i>
-            <span>More names than passengers (<span class="num" x-text="namedPassengerCount()"></span>). Update the passenger count if that's right.</span>
-          </p>
-        </div>
-
-        {% comment %}
-        Schedule — start and end sit together because they're one fact. Pickers are
-        flatpickr, same build and options as the public booking widget; `data-fp-past`
-        lets an agent enter or correct a trip after it ran. x-show (never x-if) keeps
-        each instance alive, and x-effect repaints it when the draft changes underneath.
-        {% endcomment %}
-        <div>
-          <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Schedule</label>
-          <div class="mt-1.5 grid grid-cols-2 gap-3">
-            <div>
-              <div class="text-[11.5px] text-muted mb-1">Pickup date</div>
-              <input type="text" data-flatpickr data-fp-past placeholder="Select a date"
-                x-model="draft.date" x-init="initFlatpickr($el)" x-effect="fpSync($el, draft.date)"
-                @input="onPickupDateChanged()" class="field text-[13px]">
-            </div>
-            <div>
-              <div class="text-[11.5px] text-muted mb-1">Pickup time</div>
-              <input type="text" data-flatpickr-time placeholder="Select a time"
-                x-model="draft.time" x-init="initFlatpickr($el)" x-effect="fpSync($el, draft.time)"
-                @input="onPickupTimeChanged()" class="field text-[13px]">
-            </div>
-
-            <div class="col-span-2 grid grid-cols-2 gap-3" x-show="draft.tripType === 'transfer'">
-              <div>
-                <div class="text-[11.5px] text-muted mb-1">Drop-off date</div>
+            <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Schedule</label>
+            <div class="mt-1.5 grid grid-cols-2 gap-3">
+              <div data-field="date">
+                <div class="text-[11.5px] text-muted mb-1">Pickup date</div>
                 <input type="text" data-flatpickr data-fp-past placeholder="Select a date"
-                  x-model="draft.dropoffDate" x-init="initFlatpickr($el)" x-effect="fpSync($el, draft.dropoffDate)"
-                  @input="onDropoffDateChanged()" class="field text-[13px]">
+                  x-model="draft.date" x-init="initFlatpickr($el); onPickerClose($el, () => draft.date)" x-effect="fpSync($el, draft.date)"
+                  @input="onPickupDateChanged()" class="field text-[13px]">
+                <p x-cloak x-show="invalidField === 'date' && !draft.date" role="alert" class="mt-1 text-[11.5px] text-rose-600">Choose a pickup date</p>
               </div>
-              <div>
-                <div class="text-[11.5px] text-muted mb-1">Drop-off time</div>
+              <div data-field="time">
+                <div class="text-[11.5px] text-muted mb-1">Pickup time</div>
                 <input type="text" data-flatpickr-time placeholder="Select a time"
-                  x-model="draft.dropoffTime" x-init="initFlatpickr($el)" x-effect="fpSync($el, draft.dropoffTime)"
-                  @input="onDropoffTimeChanged()" class="field text-[13px]">
+                  x-model="draft.time" x-init="initFlatpickr($el); onPickerClose($el, () => draft.time)" x-effect="fpSync($el, draft.time)"
+                  @input="onPickupTimeChanged()" class="field text-[13px]">
+                <p x-cloak x-show="invalidField === 'time' && !draft.time" role="alert" class="mt-1 text-[11.5px] text-rose-600">Choose a pickup time</p>
+              </div>
+
+              <div class="col-span-2 grid grid-cols-2 gap-3" x-show="draft.tripType === 'transfer'">
+                <div>
+                  <div class="text-[11.5px] text-muted mb-1">Drop-off date</div>
+                  <input type="text" data-flatpickr data-fp-past placeholder="Select a date"
+                    x-model="draft.dropoffDate" x-init="initFlatpickr($el)" x-effect="fpSync($el, draft.dropoffDate)"
+                    @input="onDropoffDateChanged()" class="field text-[13px]">
+                </div>
+                <div>
+                  <div class="text-[11.5px] text-muted mb-1">Drop-off time</div>
+                  <input type="text" data-flatpickr-time placeholder="Select a time"
+                    x-model="draft.dropoffTime" x-init="initFlatpickr($el)" x-effect="fpSync($el, draft.dropoffTime)"
+                    @input="onDropoffTimeChanged()" class="field text-[13px]">
+                </div>
+              </div>
+
+              {% comment %} Hourly books its hours here, beside the time they run from; blank bills
+                 the vehicle's minimum, which the placeholder names. Same field as a transfer's
+                 Override hours on the Price step. {% endcomment %}
+              <div class="col-span-2 sm:col-span-1" x-show="draft.tripType === 'hourly'">
+                <div class="text-[11.5px] text-muted mb-1">Hours</div>
+                <input x-model.number="draft.hours" type="number" min="0" step="0.25"
+                  :placeholder="Number(draft.minHours) > 0 ? draft.minHours + ' minimum' : '—'"
+                  @input="onHoursChanged()" class="field text-[13px] num">
+              </div>
+              {# hourly: the end is derived from the booked hours, so read it out rather than ask twice #}
+              <div class="col-span-2 flex items-center gap-2 text-[12px] text-muted" x-show="draft.tripType === 'hourly'">
+                <i class="ti ti-clock-hour-4 text-[15px] text-goldd"></i>
+                <span x-show="dropoffLabel()">
+                  Ends <span class="font-medium text-ink num" x-text="dropoffLabel()"></span>
+                  — <span class="num" x-text="billedHours(draft)"></span> hrs as directed
+                </span>
+                <span x-show="!dropoffLabel()">Set a pickup date, time and hours to see when the trip ends.</span>
               </div>
             </div>
+          </div>
 
-            {# hourly: the end is derived from the booked hours, so read it out rather than ask twice #}
-            <div class="col-span-2 flex items-center gap-2 text-[12px] text-muted" x-show="draft.tripType === 'hourly'">
-              <i class="ti ti-clock-hour-4 text-[15px] text-goldd"></i>
-              <span x-show="dropoffLabel()">
-                Ends <span class="font-medium text-ink num" x-text="dropoffLabel()"></span>
-                — <span class="num" x-text="billedHours(draft)"></span> hrs as directed
-              </span>
-              <span x-show="!dropoffLabel()">Set a pickup date, time and hours to see when the trip ends.</span>
+          <!-- what's being booked -->
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div class="sm:col-span-2" data-field="vehicle">
+              <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Vehicle</label>
+              {# delegation — Tom Select fires change on the <select> which bubbles to this wrapper #}
+              <div class="mt-1.5" @change="draft.vehicle = $event.target.value; applyVehicleRateCard()">
+                {% include "components/searchable_select.html" with name="vehicle" field_id="f-res-vehicle" options=vehicle_options empty_label="Select vehicle" search="off" %}
+              </div>
+              <p x-cloak x-show="invalidField === 'vehicle' && !draft.vehicle" role="alert" class="mt-1 text-[11.5px] text-rose-600">Choose a vehicle</p>
             </div>
+            <div>
+              <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Passengers</label>
+              <input x-model.number="draft.pax" type="number" min="1" class="field mt-1.5 text-[13px] num">
+            </div>
+            {% comment %} Quantity (APC-14) — "56-Passenger Coach ×4" builds four linked trips
+               in one go instead of four passes through this editor. Each one stays
+               independently editable, priced and dispatchable afterwards. {% endcomment %}
+            {% if not farm_in %}{# a GNet request is one trip: a quantity would add trips GNet never hears about #}
+            <div>
+              <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Quantity</label>
+              <input x-model.number="draft.quantity" type="number" min="1" max="{{ duplicate_max }}"
+                     class="field mt-1.5 text-[13px] num" title="How many identical vehicles">
+            </div>
+            {% endif %}
+            <p x-cloak x-show="draft.quantity > 1" class="sm:col-span-4 -mt-1 text-[11.5px] text-muted">
+              <i class="ti ti-copy text-[13px]"></i>
+              <span x-text="draft.quantity"></span> identical trips, linked as one line on the quote —
+              each still editable, priced and dispatched on its own.
+            </p>
           </div>
-        </div>
 
-        <!-- route / stops -->
-        <div>
-          <div class="flex items-center justify-between">
-            <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Route</label>
-            <span x-show="draft.stops.length > 2" class="text-[10.5px] font-medium text-goldd bg-goldl px-1.5 py-0.5 rounded">
-              <span x-text="draft.stops.length - 2"></span> extra <span x-text="draft.stops.length === 3 ? 'stop' : 'stops'"></span>
-            </span>
-          </div>
-          <div class="mt-2 space-y-2">
-            <template x-for="(s, i) in draft.stops" :key="i">
-              <div class="flex gap-2.5">
-                <div class="flex flex-col items-center pt-[7px] pb-1">
-                  <span class="w-2.5 h-2.5 rounded-full ring-2 ring-white shadow shrink-0"
-                        :class="i === 0 ? 'bg-gold' : (i === draft.stops.length - 1 ? 'bg-charcoal' : 'bg-slate-300')"></span>
-                  <span x-show="i < draft.stops.length - 1" class="route-line w-[2px] flex-1 min-h-[1rem] mt-1"></span>
-                </div>
-                <div class="flex-1 min-w-0">
-                  <div class="flex items-baseline gap-2 mb-0.5">
-                    <span class="text-[10px] font-medium uppercase tracking-wide"
-                          :class="i === 0 ? 'text-goldd' : (i === draft.stops.length - 1 ? 'text-ink' : 'text-muted')"
-                          x-text="stopLabel(i, draft.stops.length)"></span>
-                    {# the endpoints happen at the trip's own times — echoed, never asked for twice #}
-                    <span x-show="stopTime(i, draft.stops.length)" class="text-[10.5px] text-muted num"
-                          x-text="stopTime(i, draft.stops.length)"></span>
-                    <span x-show="s.airportCode" x-cloak class="text-[10.5px] text-goldd num flex items-center gap-0.5">
-                      <i class="ti ti-plane text-[12px]"></i><span x-text="s.airportCode"></span>
-                    </span>
+          {% comment %} Passenger list (spec C §1): who is on this trip, optionally with a mobile
+             for passenger texts. Separate from the headcount above. {% endcomment %}
+          <div>
+            <div class="flex items-baseline justify-between">
+              <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Passenger list</label>
+              <span class="text-[11.5px] text-muted num"><span x-text="namedPassengerCount()"></span> of <span x-text="draft.pax"></span> named</span>
+            </div>
+            {% comment %} One card per passenger, two across from sm up, one per row below. The inputs inside are
+               borderless so the card is the only box; the card's ring shows focus (focus-within) and
+               turns gold for the lead passenger. {% endcomment %}
+            <div class="mt-2 grid gap-2 sm:grid-cols-2" data-passenger-cards>
+              <template x-for="(p, i) in draft.passengerList" :key="i">
+                <div data-passenger-card
+                     class="min-w-0 rounded-xl ring-1 px-3 py-2 transition-colors focus-within:ring-2 focus-within:ring-gold"
+                     :class="p.lead ? 'ring-gold bg-goldl/50' : 'ring-line bg-surface hover:ring-slate-300'">
+                  <div class="flex items-center gap-2">
+                    <input x-model="p.name" type="text" maxlength="120" placeholder="Name" aria-label="Passenger name"
+                           class="min-w-0 flex-1 bg-transparent py-1 text-[13.5px] font-medium text-ink placeholder:font-normal placeholder:text-muted focus:outline-none">
+                    {% comment %} The lead toggle: gold filled when this is the lead, a grey outline
+                       when not, disabled without a mobile (texts need one). The box below names the lead. {% endcomment %}
+                    <button type="button" data-lead-toggle @click="toggleLead(p)" :disabled="!p.mobile.trim()"
+                            :aria-pressed="p.lead ? 'true' : 'false'"
+                            :aria-label="p.mobile.trim() ? 'Lead passenger' : 'Add a mobile to make this passenger the lead'"
+                            :title="!p.mobile.trim() ? 'Add a mobile to make this passenger the lead' : (p.lead ? 'Lead passenger: click to unmark' : 'Make lead passenger')"
+                            class="shrink-0 w-7 h-7 grid place-items-center rounded-full ring-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold disabled:opacity-40 disabled:cursor-not-allowed"
+                            :class="p.lead ? 'bg-gold text-ink ring-gold hover:bg-goldd' : 'text-muted ring-line enabled:hover:text-ink enabled:hover:ring-slate-300'">
+                      <i class="ti ti-check text-[15px]"></i>
+                    </button>
+                    <button type="button" @click="removePassenger(i)" aria-label="Remove passenger"
+                            class="shrink-0 text-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold rounded"><i class="ti ti-x text-[15px]"></i></button>
                   </div>
-                  <div class="flex items-center gap-1.5">
-                    <div class="sa-search flex-1" @keydown.escape="closeStopRow(i)"
-                         @keydown.down.prevent="stopRow(i).list.length && (stopRow(i).active = (stopRow(i).active + 1) % stopRow(i).list.length)"
-                         @keydown.enter.prevent="chooseStop(i, stopRow(i).active)">
-                      <input x-model="s.address"
-                        :placeholder="i === 0 ? 'Pickup address' : (i === draft.stops.length - 1 ? 'Drop-off address' : 'Stop address')"
-                        autocomplete="off" data-1p-ignore data-lpignore="true"
-                        @input="s.airport = ''; s.airportCode = ''"
-                        @input.debounce.300ms="searchStop(i)"
-                        @focus="stopRow(i).list.length && (stopRow(i).open = true)"
-                        class="field text-[12.5px]">
-                      <div class="sa-drop" role="listbox" x-show="stopRow(i).open" x-cloak @click.outside="closeStopRow(i)">
-                        <template x-for="(r, j) in stopRow(i).list" :key="j">
-                          {% include "components/_ac_result_row.html" with idx="j" active_expr="stopRow(i).active" choose_expr="chooseStop(i, j)" %}
+                  <div class="min-w-0" data-passenger-mobile>
+                    <phone-input x-model="p.mobile" @input="onPassengerMobile(p)" placeholder="Mobile" aria-label="Passenger mobile"
+                                 input-class="w-full bg-transparent py-1 text-[13px] num text-ink placeholder:text-muted focus:outline-none"></phone-input>
+                  </div>
+                </div>
+              </template>
+            </div>
+            <button type="button" @click="addPassenger()"
+                    class="mt-2 inline-flex items-center gap-1 text-[12.5px] font-medium text-goldd hover:text-ink focus-visible:outline-none focus-visible:ring-2 rounded">
+              <i class="ti ti-plus text-[14px]"></i> Add passenger
+            </button>
+            <div class="mt-3 rounded-xl bg-goldl px-3.5 py-2.5">
+              <template x-if="passengerMode() === 'lead'">
+                <div>
+                  <div class="text-[12.5px] font-semibold text-ink">Passenger texts go to <span x-text="leadPassengerLabel()"></span> only</div>
+                  <div class="text-[11.5px] text-muted mt-0.5">The lead passenger gets every passenger message for this trip.</div>
+                </div>
+              </template>
+              <template x-if="passengerMode() === 'mobiles'">
+                <div>
+                  <div class="text-[12.5px] font-semibold text-ink">Passenger texts go to <span x-text="mobilePassengers().length"></span> <span x-text="mobilePassengers().length === 1 ? 'passenger' : 'passengers'"></span> with a mobile</div>
+                  <div class="text-[11.5px] text-muted mt-0.5"><span x-text="mobilePassengers().map(passengerLabel).join(', ')"></span>. Mark a lead to send to one person only.</div>
+                </div>
+              </template>
+              <template x-if="passengerMode() === 'contact'">
+                <div>
+                  <div class="text-[12.5px] font-semibold text-ink">Passenger texts go to the booking contact</div>
+                  <div class="text-[11.5px] text-muted mt-0.5">Nobody on this trip has a mobile yet, so <span x-text="bookingContactName || 'the contact'"></span> (booking contact) gets them.</div>
+                </div>
+              </template>
+            </div>
+            <p x-cloak x-show="namedPassengerCount() > draft.pax"
+               class="mt-2 flex items-center gap-1.5 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
+              <i class="ti ti-alert-triangle text-[13px]"></i>
+              <span>More names than passengers (<span class="num" x-text="namedPassengerCount()"></span>). Update the passenger count if that's right.</span>
+            </p>
+          </div>
+          {% comment %} ---- Coverage ----------------------------------------------------
+            The very same fragment the dispatch drawer renders (dispatch_coverage_controls),
+            fetched when the editor opens a saved trip. It used to be a second, JSON-fed
+            implementation with radio lists, and the two drifted — "they should be identical
+            really" (Moe, 2026-09-19). Now identical is structural.
+
+            Hidden when the editor was opened FROM the drawer: that has the same controls
+            open behind this, and two live forms for one trip on one screen is how a
+            dispatcher assigns it twice. {% endcomment %}
+          <div x-cloak x-show="coverageHtml && !returnDrawerUrl"
+               class="pt-4 border-t border-line">
+            <div x-html="coverageHtml"></div>
+          </div>
+        </section>
+
+        <section data-step="3" x-show="step === 3" class="space-y-5">
+          <!-- route / stops -->
+          <div>
+            <div class="flex items-center justify-between">
+              <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Route</label>
+              <div class="flex items-center gap-3">
+                <span x-show="draft.stops.length > 2" class="text-[10.5px] font-medium text-goldd bg-goldl px-1.5 py-0.5 rounded">
+                  <span x-text="draft.stops.length - 2"></span> extra <span x-text="draft.stops.length === 3 ? 'stop' : 'stops'"></span>
+                </span>
+                {# Address search is US-only; this opens every stop on the trip to the world. #}
+                <label class="flex items-center gap-1.5 text-[11.5px] text-muted cursor-pointer">
+                  <input type="checkbox" x-model="draft.international" @change="onInternationalChanged()">
+                  International trip
+                </label>
+              </div>
+            </div>
+            <div class="mt-2">
+              <template x-for="(s, i) in draft.stops" :key="i">
+                <div class="flex gap-2.5">
+                  <div class="flex flex-col items-center pt-[7px]">
+                    <span class="w-2.5 h-2.5 rounded-full ring-2 ring-white shadow shrink-0"
+                          :class="i === 0 ? 'bg-gold' : (i === draft.stops.length - 1 ? 'bg-charcoal' : 'bg-slate-300')"></span>
+                    <span x-show="i < draft.stops.length - 1" class="route-line w-[2px] flex-1 min-h-[1rem] mt-1 -mb-1"></span>
+                  </div>
+                  {# the gap to the next stop sits inside the row, so the line above runs through it #}
+                  <div class="flex-1 min-w-0 pb-2">
+                    <div class="flex items-baseline gap-2 mb-0.5">
+                      <span class="text-[10px] font-medium uppercase tracking-wide"
+                            :class="i === 0 ? 'text-goldd' : (i === draft.stops.length - 1 ? 'text-ink' : 'text-muted')"
+                            x-text="stopLabel(i, draft.stops.length)"></span>
+                      {# the endpoints happen at the trip's own times — echoed, never asked for twice #}
+                      <span x-show="stopTime(i, draft.stops.length)" class="text-[10.5px] text-muted num"
+                            x-text="stopTime(i, draft.stops.length)"></span>
+                      <span x-show="s.airportCode" x-cloak class="text-[10.5px] text-goldd num flex items-center gap-0.5">
+                        <i class="ti ti-plane text-[12px]"></i><span x-text="s.airportCode"></span>
+                      </span>
+                    </div>
+                    <div class="flex items-center gap-1.5">
+                      {% comment %} An open list takes Escape for itself: the editor (and a drawer
+                         under it) stays. {% endcomment %}
+                      <div class="sa-search flex-1" @keydown.escape="if (stopRow(i).open) { $event.stopPropagation(); closeStopRow(i) }"
+                           @keydown.down.prevent="stopRow(i).list.length && (stopRow(i).active = (stopRow(i).active + 1) % stopRow(i).list.length)"
+                           @keydown.enter.prevent="chooseStop(i, stopRow(i).active)">
+                        <input x-model="s.address"
+                          :placeholder="i === 0 ? 'Pickup address' : (i === draft.stops.length - 1 ? 'Drop-off address' : 'Stop address')"
+                          autocomplete="off" data-1p-ignore data-lpignore="true"
+                          @input="onStopAddressInput(s)"
+                          @input.debounce.300ms="searchStop(i)"
+                          @focus="stopRow(i).list.length && (stopRow(i).open = true)"
+                          @blur="closeStopRow(i)"
+                          :data-stop-input="i"
+                          :data-field="i === 0 ? 'pickup' : (i === draft.stops.length - 1 ? 'dropoff' : null)"
+                          class="field text-[12.5px]">
+                        {% comment %}
+                        The suggestions open on <body>, like the Service dropdown: nested here, the
+                        step body's overflow cut the list off under the last stop once the panel
+                        fit its content (fix wave C, I-1). placeStopList() fixes it to the input
+                        and follows it on scroll and resize (`body > .sa-drop` in app.css). A
+                        mousedown anywhere on the list (a row, its scrollbar) keeps focus in the
+                        input, so the input's blur, which closes the list, never beats a pick
+                        or a scroll.
+                        {% endcomment %}
+                        <template x-teleport="body">
+                          <div class="sa-drop" data-stop-list role="listbox" x-show="editorOpen && step === 3 && stopRow(i).open" x-cloak
+                               x-effect="stopRow(i).open && placeStopList($el, i)"
+                               @scroll.window.capture="placeStopList($el, i)" @resize.window="placeStopList($el, i)"
+                               @mousedown.prevent
+                               @click.outside="closeStopRow(i)">
+                            <template x-for="(r, j) in stopRow(i).list" :key="j">
+                              {% include "components/_ac_result_row.html" with idx="j" active_expr="stopRow(i).active" choose_expr="chooseStop(i, j)" %}
+                            </template>
+                          </div>
                         </template>
                       </div>
+                      <button x-show="i !== 0 && i !== draft.stops.length - 1" @click="removeStop(i)" class="text-muted hover:text-rose-600 p-1">
+                        <i class="ti ti-trash text-[16px]"></i>
+                      </button>
                     </div>
-                    <button x-show="i !== 0 && i !== draft.stops.length - 1" @click="removeStop(i)" class="text-muted hover:text-rose-600 p-1">
-                      <i class="ti ti-trash text-[16px]"></i>
-                    </button>
-                  </div>
-                  <div class="mt-1 flex items-start gap-1.5">
-                    <input x-model="s.name" placeholder="Venue name (optional)"
-                      class="field flex-1 min-w-0 text-[12.5px]">
+                    <p x-cloak x-show="!(s.address || '').trim() && invalidField === (i === 0 ? 'pickup' : (i === draft.stops.length - 1 ? 'dropoff' : 'none'))"
+                       role="alert" class="mt-1 text-[11.5px] text-rose-600"
+                       x-text="i === 0 ? 'Enter the pickup address' : 'Enter the drop-off address'"></p>
+                    <div class="mt-1 flex items-start gap-1.5">
+                      <input x-model="s.name" placeholder="Place name or label (optional)"
+                        class="field flex-1 min-w-0 text-[12.5px]">
+                      {% comment %}
+                      Only the in-between stops carry a time of their own — and the wrapper,
+                      not the input, owns x-show: flatpickr hides the real input behind an
+                      altInput sibling, so hiding the input alone would leave the picker visible.
+                      {% endcomment %}
+                      <div class="shrink-0 w-[128px]" x-show="i !== 0 && i !== draft.stops.length - 1">
+                        <input type="text" data-flatpickr-time placeholder="Arrive"
+                          x-model="s.time" x-init="initFlatpickr($el)" x-effect="fpSync($el, s.time)"
+                          class="field text-[12.5px]">
+                      </div>
+                    </div>
                     {% comment %}
-                    Only the in-between stops carry a time of their own — and the wrapper,
-                    not the input, owns x-show: flatpickr hides the real input behind an
-                    altInput sibling, so hiding the input alone would leave the picker visible.
+                    Flight row — only for a stop picked from the airport results (s.airport is
+                    the Airport pk; typing in the address clears it). The airline select is a
+                    Tom Select inside this x-for, so each row enhances its own element; the
+                    generated id is dropped first so rows don't share one. x-effect keeps the
+                    picker in step with the draft when a saved stop is opened for editing.
                     {% endcomment %}
-                    <div class="shrink-0 w-[128px]" x-show="i !== 0 && i !== draft.stops.length - 1">
-                      <input type="text" data-flatpickr-time placeholder="Arrive"
-                        x-model="s.time" x-init="initFlatpickr($el)" x-effect="fpSync($el, s.time)"
-                        class="field text-[12.5px]">
-                    </div>
-                  </div>
-                  {% comment %}
-                  Flight row — only for a stop picked from the airport results (s.airport is
-                  the Airport pk; typing in the address clears it). The airline select is a
-                  Tom Select inside this x-for, so each row enhances its own element; the
-                  generated id is dropped first so rows don't share one. x-effect keeps the
-                  picker in step with the draft when a saved stop is opened for editing.
-                  {% endcomment %}
-                  <div x-show="s.airport" x-cloak class="mt-1.5 flex items-center gap-1.5">
-                    <div class="flex-1 min-w-0"
-                         x-init="$el.querySelector('select').removeAttribute('id'); initTomSelects($el)"
-                         x-effect="const el = $el.querySelector('select'); if (el && el.tomselect && el.tomselect.getValue() !== String(s.airline || '')) el.tomselect.setValue(String(s.airline || ''), true)"
-                         @change="s.airline = $event.target.value">
-                      {% include "components/searchable_select.html" with name="airline" field_id="f-res-airline" options=airline_options empty_label="Airline" %}
-                    </div>
-                    {# the wrapper owns the width: .field is width:100% and app.css loads after Tailwind #}
-                    {% comment %} pattern accepts both digits (real carrier) and a tail number like "N561FX"
-                       (seeded Private carrier) — see Stop.flight_number / drafts.TAIL_RE. {% endcomment %}
-                    <div class="shrink-0 w-[110px]">
-                      <input x-model="s.flight" :inputmode="isPrivateAirline(i) ? 'text' : 'numeric'"
-                        pattern="[0-9A-Za-z]*" maxlength="6"
-                        :placeholder="isPrivateAirline(i) ? 'Tail #' : 'Flight #'"
-                        class="field text-[12.5px] num">
-                    </div>
-                    {% comment %} A middle stop chooses which side of the flight it meets;
-                         the ends are fixed by position (mirrored server-side). {% endcomment %}
-                    <div x-show="i !== 0 && i !== draft.stops.length - 1"
-                         class="shrink-0 inline-flex rounded-lg ring-1 ring-line overflow-hidden">
-                      <button type="button" @click="s.direction = 'arrival'"
-                              :class="s.direction === 'arrival' ? 'bg-goldl text-goldd font-semibold' : 'text-muted hover:text-ink'"
-                              class="px-2 py-1.5 text-[11.5px] font-medium inline-flex items-center gap-1">
-                        <i class="ti ti-plane-arrival text-[13px]"></i> Arriving
+                    <div x-show="s.airport" x-cloak class="mt-1.5 flex items-center gap-1.5">
+                      <div class="flex-1 min-w-0"
+                           x-init="$el.querySelector('select').removeAttribute('id'); initTomSelects($el)"
+                           x-effect="const el = $el.querySelector('select'); if (el && el.tomselect && el.tomselect.getValue() !== String(s.airline || '')) el.tomselect.setValue(String(s.airline || ''), true)"
+                           @change="s.airline = $event.target.value">
+                        {% include "components/searchable_select.html" with name="airline" field_id="f-res-airline" options=airline_options empty_label="Airline" %}
+                      </div>
+                      {# the wrapper owns the width: .field is width:100% and app.css loads after Tailwind #}
+                      {% comment %} pattern accepts both digits (real carrier) and a tail number like "N561FX"
+                         (seeded Private carrier) — see Stop.flight_number / drafts.TAIL_RE. {% endcomment %}
+                      <div class="shrink-0 w-[110px]">
+                        <input x-model="s.flight" :inputmode="isPrivateAirline(i) ? 'text' : 'numeric'"
+                          pattern="[0-9A-Za-z]*" maxlength="6"
+                          :placeholder="isPrivateAirline(i) ? 'Tail #' : 'Flight #'"
+                          class="field text-[12.5px] num">
+                      </div>
+                      {% comment %} A middle stop chooses which side of the flight it meets;
+                           the ends are fixed by position (mirrored server-side). {% endcomment %}
+                      <div x-show="i !== 0 && i !== draft.stops.length - 1"
+                           class="shrink-0 inline-flex rounded-lg ring-1 ring-line overflow-hidden">
+                        <button type="button" @click="s.direction = 'arrival'"
+                                :class="s.direction === 'arrival' ? 'bg-goldl text-goldd font-semibold' : 'text-muted hover:text-ink'"
+                                class="px-2 py-1.5 text-[11.5px] font-medium inline-flex items-center gap-1">
+                          <i class="ti ti-plane-arrival text-[13px]"></i> Arriving
+                        </button>
+                        <button type="button" @click="s.direction = 'departure'"
+                                :class="s.direction === 'departure' ? 'bg-goldl text-goldd font-semibold' : 'text-muted hover:text-ink'"
+                                class="px-2 py-1.5 text-[11.5px] font-medium inline-flex items-center gap-1">
+                          <i class="ti ti-plane-departure text-[13px]"></i> Departing
+                        </button>
+                      </div>
+                      {% if flight_verify_enabled %}
+                      {% comment %} Verify → becomes the pill once checked; any edit to the key reverts it (spec §7.3).
+                         Never offered for the Private carrier — a tail number has no scheduled flight
+                         number for aviationstack to look up (2026-08-29 §3). {% endcomment %}
+                      <button type="button" x-show="!verifyPill(i) && s.airportCode && s.airportCode.length === 3 && s.hasScheduledService && !isPrivateAirline(i)"
+                              @click="verifyStop(i)" :disabled="!canVerify(i)" :title="verifyReason(i)"
+                              class="btn-ghost shrink-0 text-[12px] font-medium text-muted hover:text-ink px-2.5 py-2 rounded-lg ring-1 ring-line inline-flex items-center gap-1 disabled:opacity-45 disabled:cursor-not-allowed">
+                        <i class="ti text-[14px]" :class="s.verifying ? 'ti-loader-2 animate-spin' : (stopDirection(i) === 'departure' ? 'ti-plane-departure' : 'ti-plane-arrival')"></i> Verify
                       </button>
-                      <button type="button" @click="s.direction = 'departure'"
-                              :class="s.direction === 'departure' ? 'bg-goldl text-goldd font-semibold' : 'text-muted hover:text-ink'"
-                              class="px-2 py-1.5 text-[11.5px] font-medium inline-flex items-center gap-1">
-                        <i class="ti ti-plane-departure text-[13px]"></i> Departing
+                      <button type="button" x-show="verifyPill(i)" x-cloak @click="verifyStop(i)"
+                              :class="FLIGHT_CHIP_BASE + ' ' + (verifyPill(i) ? verifyPill(i).chip : '')"
+                              :title="verifyPill(i) ? verifyPill(i).detail : ''" class="shrink-0 px-2 py-1">
+                        <i class="ti text-[13px]" :class="verifyPill(i) ? verifyPill(i).icon : ''"></i>
+                        <span x-text="verifyPill(i) ? verifyPill(i).label : ''"></span>
+                        <i class="ti ti-refresh text-[12px] opacity-60"></i>
                       </button>
+                      {% endif %}
                     </div>
                     {% if flight_verify_enabled %}
-                    {% comment %} Verify → becomes the pill once checked; any edit to the key reverts it (spec §7.3).
-                       Never offered for the Private carrier — a tail number has no scheduled flight
-                       number for aviationstack to look up (2026-08-29 §3). {% endcomment %}
-                    <button type="button" x-show="!verifyPill(i) && s.airportCode && s.airportCode.length === 3 && s.hasScheduledService && !isPrivateAirline(i)"
-                            @click="verifyStop(i)" :disabled="!canVerify(i)" :title="verifyReason(i)"
-                            class="btn-ghost shrink-0 text-[12px] font-medium text-muted hover:text-ink px-2.5 py-2 rounded-lg ring-1 ring-line inline-flex items-center gap-1 disabled:opacity-45 disabled:cursor-not-allowed">
-                      <i class="ti text-[14px]" :class="s.verifying ? 'ti-loader-2 animate-spin' : (stopDirection(i) === 'departure' ? 'ti-plane-departure' : 'ti-plane-arrival')"></i> Verify
-                    </button>
-                    <button type="button" x-show="verifyPill(i)" x-cloak @click="verifyStop(i)"
-                            :class="FLIGHT_CHIP_BASE + ' ' + (verifyPill(i) ? verifyPill(i).chip : '')"
-                            :title="verifyPill(i) ? verifyPill(i).detail : ''" class="shrink-0 px-2 py-1">
-                      <i class="ti text-[13px]" :class="verifyPill(i) ? verifyPill(i).icon : ''"></i>
-                      <span x-text="verifyPill(i) ? verifyPill(i).label : ''"></span>
-                      <i class="ti ti-refresh text-[12px] opacity-60"></i>
-                    </button>
+                    {% comment %} The pill's warning (feedback A7): a flight that moves the other way
+                       here, or none found. Read-only; it never blocks Next or Save, and it goes
+                       with the pill when anything in the flight's key changes. {% endcomment %}
+                    <p x-show="verifyPill(i) && verifyPill(i).warning" x-cloak role="status"
+                       class="mt-1.5 flex items-start gap-1.5 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
+                      <i class="ti ti-alert-triangle text-[13px] mt-px"></i>
+                      <span x-text="verifyPill(i) ? verifyPill(i).warning : ''"></span>
+                    </p>
+                    {% comment %} A pickup set before its flight lands (2026-12-05): a warning, never a block. {% endcomment %}
+                    <template x-if="i === 0 && pickupBeforeLanding()">
+                      <div role="status" data-landing-warning
+                           class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
+                        <span class="flex items-start gap-1.5"><i class="ti ti-alert-triangle text-[13px] mt-px"></i>
+                          <span x-text="landingWarningText()"></span></span>
+                        <button type="button" @click="matchLanding()"
+                                class="ml-auto rounded-full ring-1 ring-amber-600/30 bg-white px-2.5 py-0.5 font-semibold text-amber-800 transition-colors hover:ring-amber-600/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold">Match landing time</button>
+                      </div>
+                    </template>
                     {% endif %}
+                    <input x-show="i !== 0 && i !== draft.stops.length - 1" x-model="s.note"
+                      placeholder="Note (e.g. 20-min photo stop)"
+                      class="field mt-1 text-[11.5px] py-1.5 text-muted">
                   </div>
-                  <input x-show="i !== 0 && i !== draft.stops.length - 1" x-model="s.note"
-                    placeholder="Note (e.g. 20-min photo stop)"
-                    class="field mt-1 text-[11.5px] py-1.5 text-muted">
                 </div>
-              </div>
-            </template>
+              </template>
+            </div>
+            <button type="button" @click="addStop()" class="btn-ghost ml-5 inline-flex items-center gap-1.5 text-[12px] font-semibold text-muted hover:text-ink hover:bg-surface2 px-2.5 py-1.5 rounded-lg ring-1 ring-line focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold">
+              <i class="ti ti-plus text-[14px]"></i> Add stop
+            </button>
           </div>
-          <button @click="addStop()" class="mt-2 flex items-center gap-1.5 text-[12px] font-medium text-goldd hover:underline">
-            <i class="ti ti-map-pin-plus text-[15px]"></i> Add stop
-          </button>
-        </div>
+        </section>
 
-        <!-- pricing -->
-        <div class="rounded-xl bg-surface2 ring-1 ring-line p-4">
-          <label class="text-[11px] font-semibold text-muted uppercase tracking-wide">Pricing</label>
-          <div class="mt-2 grid grid-cols-3 gap-3">
-            <div>
-              <div class="text-[12px] text-muted mb-1" x-text="draft.tripType === 'hourly' ? 'Rate / hr' : 'Rate (flat)'"></div>
-              <div class="flex items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
-                <span class="text-muted text-[13px]">$</span>
-                <input x-model.number="draft.rate" type="number" min="0" class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
-              </div>
-            </div>
-            <div>
-              <div class="text-[12px] text-muted mb-1">Override hours</div>
-              {% comment %}
-              x-model.number, with '' as "no override": a reactive :value binding re-renders the box
-              mid-keystroke and eats a leading 0 or ".".
-              {% endcomment %}
-              <input x-model.number="draft.hours" type="number" min="0" step="0.25" placeholder="—"
-                @input="onHoursChanged()" class="field text-[13px] num">
-            </div>
-            <div>
-              <div class="text-[12px] text-muted mb-1">Min hours</div>
-              <input x-model.number="draft.minHours" type="number" readonly
-                title="From the vehicle's rate card"
-                class="field text-[13px] num read-only:bg-surface2 read-only:text-muted">
-            </div>
-          </div>
-          <div x-show="minApplied(draft)"
-               class="mt-2 flex items-center gap-1.5 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
-            <i class="ti ti-info-circle text-[14px]"></i> Minimum applies — billing <span class="font-semibold" x-text="billedHours(draft)"></span> hrs
-          </div>
-          <div x-show="noMinimum(draft)"
-               class="mt-2 flex items-center gap-1.5 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
-            <i class="ti ti-alert-triangle text-[14px]"></i> No minimum for this trip — pick a vehicle or enter override hours
-          </div>
-          {% comment %}
-            Vendor pay (spec 2026-09-05; per-trip pay 2026-09-19). Every trip starts on the
-            Settings standard and may change the factor, or pay a flat rate instead. The same
-            toggle-over-two-fields the discount uses: a flat amount wins whenever one is set,
-            so the model needs no mode column.
-
-            The factor is the vendor's SHARE of the sell price — never labelled "margin",
-            which read the textbook way would price this trip at nearly double. The margin is
-            read-only output, under the line total, so a misread is caught by eye before the
-            quote goes out. Internal: none of this may reach a customer or an affiliate.
-          {% endcomment %}
-          <div class="mt-3 pt-3 border-t border-line">
-            <div class="flex items-center gap-2">
-              <span class="text-[12px] font-semibold text-muted uppercase tracking-wide">Vendor pay</span>
-              <div class="ml-auto flex items-center rounded-lg ring-1 ring-line overflow-hidden">
-                <button type="button" @click="setVendorPayMode('factor')"
-                  class="px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-gold"
-                  :class="draft.vendorPayMode === 'flat' ? 'text-muted hover:text-ink' : 'bg-gold text-ink'">Factor</button>
-                <button type="button" @click="setVendorPayMode('flat')"
-                  class="px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-gold"
-                  :class="draft.vendorPayMode === 'flat' ? 'bg-gold text-ink' : 'text-muted hover:text-ink'">Flat rate</button>
-              </div>
-            </div>
-            <div class="mt-2.5 grid grid-cols-2 gap-3">
-              <div x-show="draft.vendorPayMode === 'flat'" x-cloak>
-                <div class="text-[12px] text-muted mb-1">Flat rate</div>
+        <section data-step="4" x-show="step === 4" class="space-y-5">
+          <!-- pricing -->
+          <div>
+            <div class="grid gap-3" :class="draft.tripType === 'hourly' ? 'grid-cols-2' : 'grid-cols-3'">
+              <div>
+                <div class="text-[12px] text-muted mb-1" x-text="draft.tripType === 'hourly' ? 'Rate / hr' : 'Rate (flat)'"></div>
                 <div class="flex items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
                   <span class="text-muted text-[13px]">$</span>
-                  <input x-model.number="draft.affiliateCost" type="number" min="0" step="0.01" class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
+                  <input x-model.number="draft.rate" type="number" min="0" class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
                 </div>
               </div>
+              {# hourly books its hours on the When & who step #}
+              <div x-show="draft.tripType !== 'hourly'">
+                <div class="text-[12px] text-muted mb-1">Override hours</div>
+                {% comment %}
+                x-model.number, with '' as "no override": a reactive :value binding re-renders the box
+                mid-keystroke and eats a leading 0 or ".".
+                {% endcomment %}
+                <input x-model.number="draft.hours" type="number" min="0" step="0.25" placeholder="—"
+                  @input="onHoursChanged()" class="field text-[13px] num">
+              </div>
               <div>
-                <div class="text-[12px] text-muted mb-1">Vendor keeps</div>
+                <div class="text-[12px] text-muted mb-1">Min hours</div>
+                <input x-model.number="draft.minHours" type="number" readonly
+                  title="From the vehicle's rate card"
+                  class="field text-[13px] num read-only:bg-surface2 read-only:text-muted">
+              </div>
+            </div>
+            <div x-show="minApplied(draft)"
+                 class="mt-2 flex items-center gap-1.5 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
+              <i class="ti ti-info-circle text-[14px]"></i> Minimum applies — billing <span class="font-semibold" x-text="billedHours(draft)"></span> hrs
+            </div>
+            <div x-show="noMinimum(draft)"
+                 class="mt-2 flex items-center gap-1.5 text-[11.5px] text-amber-700 bg-amber-50 ring-1 ring-inset ring-amber-600/15 rounded-lg px-2.5 py-1.5">
+              <i class="ti ti-alert-triangle text-[14px]"></i> No minimum for this trip — pick a vehicle or enter override hours
+            </div>
+            {% comment %}
+              Vendor pay (spec 2026-09-05; per-trip pay 2026-09-19). Every trip starts on the
+              Settings standard and may change the factor, or pay a flat rate instead. The same
+              toggle-over-two-fields the discount uses: a flat amount wins whenever one is set,
+              so the model needs no mode column.
+
+              The factor is the vendor's SHARE of the sell price — never labelled "margin",
+              which read the textbook way would price this trip at nearly double. The margin is
+              read-only output, under the line total, so a misread is caught by eye before the
+              quote goes out. Internal: none of this may reach a customer or an affiliate.
+            {% endcomment %}
+            <div class="mt-3 pt-3 border-t border-line">
+              <div class="flex items-center gap-2">
+                <span class="text-[12px] font-semibold text-muted uppercase tracking-wide">Vendor pay</span>
+                <div class="ml-auto flex items-center rounded-lg ring-1 ring-line overflow-hidden">
+                  <button type="button" @click="setVendorPayMode('factor')"
+                    class="px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-gold"
+                    :class="draft.vendorPayMode === 'flat' ? 'text-muted hover:text-ink' : 'bg-gold text-ink'">Factor</button>
+                  <button type="button" @click="setVendorPayMode('flat')"
+                    class="px-2.5 py-0.5 text-[11px] font-semibold transition-colors focus-gold"
+                    :class="draft.vendorPayMode === 'flat' ? 'bg-gold text-ink' : 'text-muted hover:text-ink'">Flat rate</button>
+                </div>
+              </div>
+              <div class="mt-2.5 grid grid-cols-2 gap-3">
+                <div x-show="draft.vendorPayMode === 'flat'" x-cloak>
+                  <div class="text-[12px] text-muted mb-1">Flat rate</div>
+                  <div class="flex items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
+                    <span class="text-muted text-[13px]">$</span>
+                    <input x-model.number="draft.affiliateCost" type="number" min="0" step="0.01" class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
+                  </div>
+                </div>
+                <div>
+                  <div class="text-[12px] text-muted mb-1">Vendor keeps</div>
+                  <div class="flex items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
+                    <input x-model.number="draft.costRatioPct" type="number" min="1" max="100" step="0.01" class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
+                    <span class="text-muted text-[13px]">%</span>
+                  </div>
+                </div>
+              </div>
+              <p x-show="ratioIsCustom(draft)" x-cloak class="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-muted">
+                <span class="chip-gold rounded-full px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide">Custom</span>
+                <button type="button" @click="resetCostRatio()" class="rounded font-semibold text-goldd focus-gold transition-colors hover:text-gold">Reset to standard (<span x-text="defaultCostRatio"></span>%)</button>
+              </p>
+              {% comment %} A flat rate can also price the trip: what to charge so the vendor's flat rate is that share of it. {% endcomment %}
+              <div x-show="draft.vendorPayMode === 'flat' && costPreview(draft)" x-cloak class="mt-2.5 rounded-lg bg-surface ring-1 ring-line px-3 py-2.5">
+                <div class="flex items-center justify-between text-[12.5px]">
+                  <span class="text-muted">Sell price at <span x-text="draft.costRatioPct"></span>%</span>
+                  <span class="font-semibold text-ink num" x-text="money2(costPreview(draft))"></span>
+                </div>
+                <button type="button" @click="applyCostPrice()" :disabled="billedHours(draft) <= 0"
+                  class="mt-2.5 w-full btn-gold text-[12.5px] font-semibold rounded-lg px-3 py-2 disabled:opacity-40 disabled:cursor-not-allowed">
+                  Apply to rate
+                </button>
+                <p x-show="billedHours(draft) <= 0" class="mt-1.5 text-[11.5px] text-muted">Set override hours or pick a vehicle first — there are no hours to divide by.</p>
+              </div>
+            </div>
+
+            <div class="mt-3 grid grid-cols-2 gap-3">
+              <div>
+                <div class="text-[12px] text-muted mb-1">Gratuity %</div>
                 <div class="flex items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
-                  <input x-model.number="draft.costRatioPct" type="number" min="1" max="100" step="0.01" class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
+                  <input x-model.number="draft.gratuityPct" type="number" min="0" class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
                   <span class="text-muted text-[13px]">%</span>
                 </div>
               </div>
-            </div>
-            <p x-show="ratioIsCustom(draft)" x-cloak class="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-muted">
-              <span class="chip-gold rounded-full px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide">Custom</span>
-              <button type="button" @click="resetCostRatio()" class="rounded font-semibold text-goldd focus-gold transition-colors hover:text-gold">Reset to standard (<span x-text="defaultCostRatio"></span>%)</button>
-            </p>
-            {% comment %} A flat rate can also price the trip: what to charge so the vendor's flat rate is that share of it. {% endcomment %}
-            <div x-show="draft.vendorPayMode === 'flat' && costPreview(draft)" x-cloak class="mt-2.5 rounded-lg bg-surface ring-1 ring-line px-3 py-2.5">
-              <div class="flex items-center justify-between text-[12.5px]">
-                <span class="text-muted">Sell price at <span x-text="draft.costRatioPct"></span>%</span>
-                <span class="font-semibold text-ink num" x-text="money2(costPreview(draft))"></span>
-              </div>
-              <button type="button" @click="applyCostPrice()" :disabled="billedHours(draft) <= 0"
-                class="mt-2.5 w-full btn-gold text-[12.5px] font-semibold rounded-lg px-3 py-2 disabled:opacity-40 disabled:cursor-not-allowed">
-                Apply to rate
-              </button>
-              <p x-show="billedHours(draft) <= 0" class="mt-1.5 text-[11.5px] text-muted">Set override hours or pick a vehicle first — there are no hours to divide by.</p>
-            </div>
-          </div>
-
-          <div class="mt-3 grid grid-cols-2 gap-3">
-            <div>
-              <div class="text-[12px] text-muted mb-1">Gratuity %</div>
-              <div class="flex items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
-                <input x-model.number="draft.gratuityPct" type="number" min="0" class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
-                <span class="text-muted text-[13px]">%</span>
-              </div>
-            </div>
-            <div>
-              <div class="flex items-center gap-2 mb-1">
-                <span class="text-[12px] text-muted">Discount</span>
-                {% comment %} A toggle over the two existing fields — picking a mode zeroes the
-                other, so no third "mode" column is needed on the model. {% endcomment %}
-                <div class="ml-auto flex items-center rounded-lg ring-1 ring-line overflow-hidden">
-                  <button type="button" @click="setDiscountMode('flat')"
-                    class="px-2 py-0.5 text-[11px] font-semibold transition-colors"
-                    :class="draft.discountMode === 'pct' ? 'text-muted hover:text-ink' : 'bg-gold text-ink'">$</button>
-                  <button type="button" @click="setDiscountMode('pct')"
-                    class="px-2 py-0.5 text-[11px] font-semibold transition-colors"
-                    :class="draft.discountMode === 'pct' ? 'bg-gold text-ink' : 'text-muted hover:text-ink'">%</button>
+              <div>
+                <div class="flex items-center gap-2 mb-1">
+                  <span class="text-[12px] text-muted">Discount</span>
+                  {% comment %} A toggle over the two existing fields — picking a mode zeroes the
+                  other, so no third "mode" column is needed on the model. {% endcomment %}
+                  <div class="ml-auto flex items-center rounded-lg ring-1 ring-line overflow-hidden">
+                    <button type="button" @click="setDiscountMode('flat')"
+                      class="px-2 py-0.5 text-[11px] font-semibold transition-colors"
+                      :class="draft.discountMode === 'pct' ? 'text-muted hover:text-ink' : 'bg-gold text-ink'">$</button>
+                    <button type="button" @click="setDiscountMode('pct')"
+                      class="px-2 py-0.5 text-[11px] font-semibold transition-colors"
+                      :class="draft.discountMode === 'pct' ? 'bg-gold text-ink' : 'text-muted hover:text-ink'">%</button>
+                  </div>
+                </div>
+                <div class="flex items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
+                  <span x-show="draft.discountMode !== 'pct'" class="text-muted text-[13px]">$</span>
+                  <input x-show="draft.discountMode !== 'pct'" x-model.number="draft.discountFlat" type="number" min="0" step="0.01" class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
+                  <input x-show="draft.discountMode === 'pct'" x-model.number="draft.discountPct" type="number" min="0" max="100" class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
+                  <span x-show="draft.discountMode === 'pct'" class="text-muted text-[13px]">%</span>
                 </div>
               </div>
-              <div class="flex items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
-                <span x-show="draft.discountMode !== 'pct'" class="text-muted text-[13px]">$</span>
-                <input x-show="draft.discountMode !== 'pct'" x-model.number="draft.discountFlat" type="number" min="0" step="0.01" class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
-                <input x-show="draft.discountMode === 'pct'" x-model.number="draft.discountPct" type="number" min="0" max="100" class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
-                <span x-show="draft.discountMode === 'pct'" class="text-muted text-[13px]">%</span>
-              </div>
             </div>
-          </div>
 
-          {% comment %}
-            Overtime and extras live on the trip (spec 2026-10-25 §3), so this editor, the
-            processing grid, the receipt and the invoice line all read one total. Overtime is
-            whole hours at the discounted rate (APC-91); on a transfer it is the wait time.
-            Extras are flat lines, a credit subtracts, none of them earns gratuity.
-          {% endcomment %}
-          <div class="mt-3 pt-3 border-t border-line grid grid-cols-2 gap-3">
-            <div>
-              <div class="text-[12px] text-muted mb-1" x-text="draft.tripType === 'transfer' ? 'Wait time hours' : 'Overtime hours'"></div>
-              <input x-model.number="draft.overtimeHours" type="number" min="0" step="1" placeholder="0"
-                data-overtime-hours class="field text-[13px] num">
-            </div>
-            <div x-show="Number(draft.overtimeHours) > 0" x-cloak class="self-end pb-2.5 text-[12px] text-muted">
-              at <span class="font-medium text-ink num" x-text="money2(resDiscountedRate(draft))"></span>/hr
-            </div>
-          </div>
-          <div class="mt-3">
-            <div class="text-[12px] font-semibold text-muted uppercase tracking-wide">Extras</div>
-            <template x-for="(x, i) in draft.extras" :key="i">
-              <div class="mt-2 flex items-center gap-2">
-                <input x-model="x.label" type="text" maxlength="80" aria-label="Extra description"
-                  class="field text-[13px] min-w-0 flex-1">
-                <div class="flex w-28 items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
-                  <span class="text-muted text-[13px]" x-text="x.kind === 'credit' ? '-$' : '$'"></span>
-                  <input x-model.number="x.amount" type="number" min="0" step="0.01" aria-label="Extra amount"
-                    class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
-                </div>
-                <button type="button" @click="removeExtra(i)" aria-label="Remove extra"
-                  class="rounded-lg p-1.5 text-muted transition-colors hover:text-rose-600 focus-gold"><i class="ti ti-x text-[15px]"></i></button>
+            {% comment %}
+              Overtime and extras live on the trip (spec 2026-10-25 §3), so this editor, the
+              processing grid, the receipt and the invoice line all read one total. Overtime is
+              whole hours at the discounted rate (APC-91); on a transfer it is the wait time.
+              Extras are flat lines, a credit subtracts, none of them earns gratuity.
+            {% endcomment %}
+            <div class="mt-3 pt-3 border-t border-line grid grid-cols-2 gap-3">
+              <div>
+                <div class="text-[12px] text-muted mb-1" x-text="draft.tripType === 'transfer' ? 'Wait time hours' : 'Overtime hours'"></div>
+                <input x-model.number="draft.overtimeHours" type="number" min="0" step="1" placeholder="0"
+                  data-overtime-hours class="field text-[13px] num">
               </div>
-            </template>
-            <div class="mt-2 flex flex-wrap gap-1.5">
-              <template x-for="kind in extraKinds" :key="kind">
-                <button type="button" @click="addExtra(kind)"
-                  class="rounded-full ring-1 ring-line px-2.5 py-1 text-[11.5px] font-semibold text-muted transition-colors hover:text-ink hover:ring-gold focus-gold"
-                  x-text="'+ ' + extraLabels[kind]"></button>
+              <div x-show="Number(draft.overtimeHours) > 0" x-cloak class="self-end pb-2.5 text-[12px] text-muted">
+                at <span class="font-medium text-ink num" x-text="money2(resDiscountedRate(draft))"></span>/hr
+              </div>
+            </div>
+            <div class="mt-3">
+              <div class="text-[12px] font-semibold text-muted uppercase tracking-wide">Extras</div>
+              <template x-for="(x, i) in draft.extras" :key="i">
+                <div class="mt-2 flex items-center gap-2">
+                  {% comment %} A preset's name is fixed (a saved refund credit keeps its own); only Custom is typed. {% endcomment %}
+                  <template x-if="x.kind !== 'other'">
+                    <span class="min-w-0 flex-1 truncate text-[13px] font-medium text-ink" x-text="x.label"></span>
+                  </template>
+                  <template x-if="x.kind === 'other'">
+                    <div class="min-w-0 flex-1">
+                      <input x-model="x.label" type="text" maxlength="80" aria-label="Custom extra" placeholder="What is it for?"
+                        data-extra-label :data-field="x.label.trim() ? null : 'extra-label'"
+                        :aria-invalid="invalidField === 'extra-label' && !x.label.trim() ? 'true' : null"
+                        class="field text-[13px]">
+                      <p x-cloak x-show="invalidField === 'extra-label' && !x.label.trim()" role="alert" class="mt-1 text-[11.5px] text-rose-600">Say what this charge is for</p>
+                    </div>
+                  </template>
+                  <div class="flex w-28 items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
+                    <span class="text-muted text-[13px]" x-text="x.kind === 'credit' ? '-$' : '$'"></span>
+                    <input x-model.number="x.amount" type="number" min="0" step="0.01" aria-label="Extra amount"
+                      class="w-full text-[13px] px-2 py-2.5 outline-none num bg-transparent text-ink">
+                  </div>
+                  <button type="button" @click="removeExtra(i)" aria-label="Remove extra"
+                    class="rounded-lg p-1.5 text-muted transition-colors hover:text-rose-600 focus-gold"><i class="ti ti-x text-[15px]"></i></button>
+                </div>
               </template>
+              <div class="mt-2 flex flex-wrap gap-1.5">
+                <template x-for="kind in extraKinds" :key="kind">
+                  <button type="button" @click="addExtra(kind)"
+                    class="rounded-full ring-1 ring-line px-2.5 py-1 text-[11.5px] font-semibold text-muted transition-colors hover:text-ink hover:ring-gold focus-gold"
+                    x-text="'+ ' + extraLabels[kind]"></button>
+                </template>
+              </div>
             </div>
-          </div>
 
-          <div class="mt-3 pt-3 border-t border-line flex items-center justify-between">
-            <span class="text-[12px] text-muted">Subtotal</span>
-            <span class="text-[13px] font-medium text-ink num" x-text="money(resSubtotal(draft))"></span>
-          </div>
-          <div x-show="resDiscount(draft) > 0" class="mt-1 flex items-center justify-between">
-            <span class="text-[12px] text-muted">Discount</span>
-            <span class="text-[13px] font-medium text-ink num" x-text="'-' + money(resDiscount(draft))"></span>
-          </div>
-          <div x-show="resOvertime(draft) > 0" class="mt-1 flex items-center justify-between">
-            <span class="text-[12px] text-muted" x-text="draft.tripType === 'transfer' ? 'Wait time' : 'Overtime'"></span>
-            <span class="text-[13px] font-medium text-ink num" x-text="money2(resOvertime(draft))"></span>
-          </div>
-          <div x-show="resGratuity(draft) > 0" class="mt-1 flex items-center justify-between">
-            <span class="text-[12px] text-muted">Gratuity</span>
-            <span class="text-[13px] font-medium text-ink num" x-text="money2(resGratuity(draft))"></span>
-          </div>
-          <div x-show="resExtras(draft) !== 0" class="mt-1 flex items-center justify-between">
-            <span class="text-[12px] text-muted">Extras</span>
-            <span class="text-[13px] font-medium text-ink num" x-text="money2(resExtras(draft))"></span>
-          </div>
-          <div class="mt-1 flex items-center justify-between">
-            <span class="text-[12.5px] text-muted">Line total</span>
-            <span class="font-display text-[20px] font-semibold text-ink num" x-text="money(resTotal(draft))"></span>
-          </div>
-          {% comment %} The margin calculator's answer, always on screen while quoting. Internal only. {% endcomment %}
-          <div x-show="resSubtotal(draft) > 0" x-cloak class="mt-3 pt-3 border-t border-line">
-            <div class="flex items-center justify-between">
-              <span class="text-[12px] text-muted">Vendor pay</span>
-              <span class="text-[13px] font-medium text-ink num" x-text="money2(vendorPay(draft))"></span>
+            <div class="mt-3 pt-3 border-t border-line flex items-center justify-between">
+              <span class="text-[12px] text-muted">Subtotal</span>
+              <span class="text-[13px] font-medium text-ink num" x-text="money(resSubtotal(draft))"></span>
+            </div>
+            <div x-show="resDiscount(draft) > 0" class="mt-1 flex items-center justify-between">
+              <span class="text-[12px] text-muted">Discount</span>
+              <span class="text-[13px] font-medium text-ink num" x-text="'-' + money(resDiscount(draft))"></span>
+            </div>
+            <div x-show="resOvertime(draft) > 0" class="mt-1 flex items-center justify-between">
+              <span class="text-[12px] text-muted" x-text="draft.tripType === 'transfer' ? 'Wait time' : 'Overtime'"></span>
+              <span class="text-[13px] font-medium text-ink num" x-text="money2(resOvertime(draft))"></span>
+            </div>
+            <div x-show="resGratuity(draft) > 0" class="mt-1 flex items-center justify-between">
+              <span class="text-[12px] text-muted">Gratuity</span>
+              <span class="text-[13px] font-medium text-ink num" x-text="money2(resGratuity(draft))"></span>
+            </div>
+            <div x-show="resExtras(draft) !== 0" class="mt-1 flex items-center justify-between">
+              <span class="text-[12px] text-muted">Extras</span>
+              <span class="text-[13px] font-medium text-ink num" x-text="money2(resExtras(draft))"></span>
             </div>
             <div class="mt-1 flex items-center justify-between">
-              <span class="text-[12px] text-muted">You keep</span>
-              <span class="text-[13px] font-semibold num" :class="keepAmount(draft) < 0 ? 'text-rose-600' : 'text-emerald-700'">
-                <span x-text="money2(keepAmount(draft))"></span>
-                <span class="font-medium text-muted" x-text="'(' + keepMarginPct(draft) + '% margin)'"></span>
-              </span>
+              <span class="text-[12.5px] text-muted">Line total</span>
+              <span class="font-display text-[20px] font-semibold text-ink num" x-text="money(resTotal(draft))"></span>
+            </div>
+            {% comment %} The margin calculator's answer, always on screen while quoting. Internal only. {% endcomment %}
+            <div x-show="resSubtotal(draft) > 0" x-cloak class="mt-3 pt-3 border-t border-line">
+              <div class="flex items-center justify-between">
+                <span class="text-[12px] text-muted">Vendor pay</span>
+                <span class="text-[13px] font-medium text-ink num" x-text="money2(vendorPay(draft))"></span>
+              </div>
+              <div class="mt-1 flex items-center justify-between">
+                <span class="text-[12px] text-muted">You keep</span>
+                <span class="text-[13px] font-semibold num" :class="keepAmount(draft) < 0 ? 'text-rose-600' : 'text-emerald-700'">
+                  <span x-text="money2(keepAmount(draft))"></span>
+                  <span class="font-medium text-muted" x-text="'(' + keepMarginPct(draft) + '% margin)'"></span>
+                </span>
+              </div>
             </div>
           </div>
-        </div>
-        {% comment %} ---- Coverage ----------------------------------------------------
-          The very same fragment the dispatch drawer renders (dispatch_coverage_controls),
-          fetched when the editor opens a saved trip. It used to be a second, JSON-fed
-          implementation with radio lists, and the two drifted — "they should be identical
-          really" (Moe, 2026-09-19). Now identical is structural.
-
-          Hidden when the editor was opened FROM the drawer: that has the same controls
-          open behind this, and two live forms for one trip on one screen is how a
-          dispatcher assigns it twice. {% endcomment %}
-        <div x-cloak x-show="coverageHtml && !returnDrawerUrl"
-             class="mt-5 pt-4 border-t border-line">
-          <div x-html="coverageHtml"></div>
-        </div>
+        </section>
+        {% comment %} Only for a trip that is ALREADY in a set: fanning an edit out is
+           meaningless for a set this save is about to create, since those copies are
+           cloned from this very draft. Under every step, because Save is on every step. {% endcomment %}
+        <label x-cloak x-show="groupSizeAtOpen > 1"
+               class="mt-5 flex items-start gap-2.5 rounded-xl ring-1 ring-line bg-surface2 px-3.5 py-3 cursor-pointer">
+          <input type="checkbox" x-model="applyToGroup" class="mt-0.5">
+          <span class="text-[12.5px] text-ink">
+            Apply these changes to all <span class="num" x-text="groupSizeAtOpen"></span> vehicles in this group
+            <span class="block text-[11.5px] text-muted mt-0.5">
+              Copies the route, schedule, vehicle and pricing onto every trip in the set. Leave
+              it off to change only this one.
+            </span>
+          </span>
+        </label>
       </div>
 
       <!-- footer -->
-      <div class="px-6 py-4 border-t border-line bg-surface2 flex items-center gap-2">
+      <div data-editor-part="footer" class="shrink-0 px-6 py-4 border-t border-line bg-surface2 flex items-center gap-2">
         <button @click="closeEditor()" class="btn-ghost text-[13px] font-medium text-muted hover:text-ink px-4 py-2.5 rounded-lg ring-1 ring-line bg-surface">Cancel</button>
         <span class="ml-auto"></span>
+        <button x-show="isNew && step > 1" type="button" @click="goTo(step - 1)"
+                class="btn-ghost text-[13px] font-medium text-ink px-4 py-2.5 rounded-lg ring-1 ring-line bg-surface hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold">Back</button>
         {% comment %} Save keeps the trip open to carry on with; Save &amp; close hands you
            back to wherever you opened it from — the drawer, if that is where you came from.
-           A brand-new trip has only the one, since there is nothing yet to come back to. {% endcomment %}
-        <button x-show="!draftIsNew" @click="saveReservation(false)"
+           A brand-new trip has only the one, Save trip on the Price step, since there is
+           nothing yet to come back to. {% endcomment %}
+        <button x-show="!isNew" @click="saveReservation(false)"
                 class="btn-ghost flex items-center gap-1.5 text-[13px] font-semibold text-ink px-4 py-2.5 rounded-lg ring-1 ring-line bg-surface hover:bg-black/5">
           <i class="ti ti-device-floppy text-[16px]"></i> Save
         </button>
-        <button @click="saveReservation(true)" class="btn-gold flex items-center gap-1.5 text-[13px] font-semibold rounded-lg px-5 py-2.5">
-          <i class="ti ti-check text-[16px]"></i> <span x-text="draftIsNew ? 'Add to quote' : 'Save &amp; close'"></span>
+        <button x-show="isNew && step < 4" type="button" @click="next()" class="btn-gold flex items-center gap-1.5 text-[13px] font-semibold rounded-lg px-5 py-2.5">
+          Next <i class="ti ti-arrow-right text-[16px]"></i>
+        </button>
+        <button x-show="!isNew || step === 4" @click="saveReservation(true)" class="btn-gold flex items-center gap-1.5 text-[13px] font-semibold rounded-lg px-5 py-2.5">
+          <i class="ti ti-check text-[16px]"></i> <span x-text="isNew ? 'Save trip' : 'Save &amp; close'"></span>
         </button>
       </div>
     </div>
   </div>
 </div>
+<!-- /reservation editor -->

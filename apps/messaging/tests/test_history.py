@@ -54,7 +54,7 @@ def test_held_quiet_hours_delivery_shows_the_reason_and_waiting():
         touchpoint=tp,
         message=tp.message,
         status=Delivery.Status.QUEUED,
-        reason="Quiet hours until 8:00 AM PST",
+        reason="Quiet hours until 08:00 PST",
         recipient_label="Dana Whitfield (lead passenger)",
         channel="sms",
     )
@@ -62,7 +62,7 @@ def test_held_quiet_hours_delivery_shows_the_reason_and_waiting():
     (row,) = history.for_lead(lead)
 
     assert row.status == "Waiting"
-    assert row.reason == "Quiet hours until 8:00 AM PST"
+    assert row.reason == "Quiet hours until 08:00 PST"
     assert row.to == "Dana Whitfield (lead passenger) · SMS"
 
 
@@ -90,7 +90,7 @@ def test_trip_rows_use_the_trip_zone_with_abbreviation_order_rows_use_settings_z
 
     rows = {r.name: r for r in history.for_lead(lead)}
 
-    assert rows["Trip"].when_display == "Dec 1, 8:30 AM PST"
+    assert rows["Trip"].when_display == "Dec 1, 08:30 PST"
     assert rows["Order"].when_display.startswith("Dec 1, ")
     assert rows["Trip"].trip_label
 
@@ -113,12 +113,12 @@ def test_order_and_workspace_pages_show_the_history(logged_in_client):
         touchpoint=tp,
         message=tp.message,
         status=Delivery.Status.QUEUED,
-        reason="Quiet hours until 8:00 AM PST",
+        reason="Quiet hours until 08:00 PST",
     )
     for name in ("order_detail", "lead_detail"):
         body = logged_in_client.get(reverse(name, args=[lead.pk])).content.decode()
         assert "Message history" in body
-        assert "Quiet hours until 8:00 AM PST" in body
+        assert "Quiet hours until 08:00 PST" in body
 
 
 def test_pages_show_an_empty_state(logged_in_client):

@@ -258,6 +258,22 @@ function drawer() {
 }
 window.drawer = drawer;
 
+/* Escape closes the top-most layer only (fix wave C, M-2): the shared modal (z-60), then
+ * the trip editor (z-58), then a drawer (z-55). Each listens on window, and pages include
+ * them in different orders (the board puts the drawer first, the order page the editor), so
+ * whichever acted first changed what the next one saw. Each open layer therefore marks its
+ * z on the event in the capture phase, before any of them acts, and in the bubble phase a
+ * layer acts only when nothing above it was open. */
+function markEscapeLayer(event, z) {
+  event.escapeLayer = Math.max(event.escapeLayer || 0, z);
+}
+window.markEscapeLayer = markEscapeLayer;
+
+function isTopEscapeLayer(event, z) {
+  return (event.escapeLayer || 0) <= z;
+}
+window.isTopEscapeLayer = isTopEscapeLayer;
+
 /* History drawer (APC-140): "Show older" fetches the next page's groups (?part=1) and appends
  * them to the list; the response's X-History-Next header is the page after it ("" = none). */
 function auditOlder() {
@@ -903,6 +919,8 @@ async function postForm(url, data = {}) {
    customer's account groups. The rows come from the page (billing-picker, json_script)
    and are drawn here, through $store.modal like every other choice. */
 function billToAccount(opts) {
+  // Reloads on save, and so does not read the endpoints' {label, state}: the Payment modal's
+  // sections and the money card both change shape when the order switches.
   const groups = JSON.parse(document.getElementById("billing-picker")?.textContent || "[]");
   const radio = (name, value, checked, title, detail) =>
     `<label class="flex items-start gap-2.5 rounded-lg px-3 py-2.5 ring-1 ring-line hover:bg-surface2 cursor-pointer">
@@ -923,7 +941,7 @@ function billToAccount(opts) {
             ${radio("bill-how", "card", !opts.onAccount, "Card", "50% deposit, balance charged 30 days before pickup.")}
             ${radio("bill-how", "account", opts.onAccount, "Billing account", "No deposit. Each trip is invoiced to the group below on its terms.")}
             <fieldset class="grid gap-1.5 mt-1 pl-6"><legend class="text-[11px] font-medium text-muted mb-1">Bill to</legend>${rows}</fieldset>
-            <label class="block pl-6"><span class="block text-[11px] font-medium text-muted mb-1">PO number (when the group needs one)</span>
+            <label class="block pl-6"><span class="block text-[11px] font-medium text-muted mb-1">PO number (can be added later)</span>
               <input id="bill-po" type="text" maxlength="64" class="field w-full num" value="${escapeHtml(opts.po || "")}"></label>
             <p class="text-[11.5px] text-muted">Billing to an account is refused while card money is collected or held on the order. Back to card: the deposit is owed again, and the group and PO are cleared.</p>
           </div>`,
@@ -952,6 +970,25 @@ function billToAccount(opts) {
   };
 }
 window.billToAccount = billToAccount;
+
+/* The PO field on an account order's money card: saves on its own, no reload. */
+function orderPo(opts) {
+  return {
+    po: opts.po,
+    busy: false,
+    async save() {
+      this.busy = true;
+      try {
+        await postForm(opts.url, { po_number: this.po });
+        window.location.reload();
+      } catch (e) {
+        Alpine.store("toast").push({ type: "danger", title: e.message || "That didn't save." });
+        this.busy = false;
+      }
+    },
+  };
+}
+window.orderPo = orderPo;
 
 /* -------------------------------------------------- Excel import / export (APC-141) */
 /* The "Excel" menu on the Contacts and Vendors headers — templates/imports/_excel_menu.html.
@@ -1289,7 +1326,7 @@ function leadPeople(addUrl) {
             <label class="block"><span class="block text-[11px] font-medium text-muted mb-1">Person</span>
               <select id="people-contact" data-tom data-create data-placeholder="Search or type a name" class="field"><option value=""></option>${people}</select></label>
             <label class="block"><span class="block text-[11px] font-medium text-muted mb-1">Phone (new people only)</span>
-              <input id="people-phone" type="tel" class="field w-full" placeholder="(202) 555-0143"></label>
+              <phone-input id="people-phone" placeholder="(202) 555-0143"></phone-input></label>
           </div>`,
         confirmText: "Add",
         variant: "gold",
@@ -2080,6 +2117,7 @@ function adminCardPay(opts) {
         this.card = apcPay.cardFields({
           stripe: this.stripe,
           root: this.$refs.cardFields,
+          staff: true,
           appearanceMode: Alpine.store("theme").mode,
           onError: (message) => {
             this.error = message;
@@ -2165,23 +2203,26 @@ function adminCardPay(opts) {
 window.adminCardPay = adminCardPay;
 
 /* -------------------------------------------------- send the customer a pay-page link */
+/* send() resolves to the endpoint's answer, or undefined when nothing went out, so the
+   Payment modal can put the pay link's new label on its button. */
 function sendPayLink(url, title) {
   return {
     busy: false,
     send() {
-      if (this.busy) return;
+      if (this.busy) return Promise.resolve();
       this.busy = true;
-      postForm(url, {})
-        .then((r) =>
+      return postForm(url, {})
+        .then((r) => {
           Alpine.store("toast").push({
             type: "success",
             title: title || "Payment link sent",
             message: "Sent by " + (r.channel === "sms" ? "text message" : "email") + ".",
-          }),
-        )
+          });
+          return r;
+        })
         .catch((e) =>
           Alpine.store("toast").push({
-            type: "error",
+            type: "danger",
             title: "Could not send",
             message: e.message || "Please try again.",
           }),
@@ -2193,6 +2234,57 @@ function sendPayLink(url, title) {
   };
 }
 window.sendPayLink = sendPayLink;
+
+/* -------------------------------------------------- the order's Payment button + modal */
+/* templates/payments/_payment_modal.html (spec 2026-12-04 §5.5). The header button reads
+   the order's payment choice; the panel holds payments/_payment_setup.html. Endpoints that
+   change the choice answer {label, state}, and refresh() puts them on the button.
+   Choosing a saved card reloads: the money card's Take payment reads the order's card. */
+function paymentModal(opts) {
+  const urls = opts.urls || {};
+  const failed = (title) => (e) =>
+    Alpine.store("toast").push({ type: "danger", title, message: e.message || "Please try again." });
+  return {
+    open: false,
+    label: opts.label,
+    state: opts.state,
+    awaiting: !!opts.awaiting,
+    busy: false,
+    usingCard: "",
+    refresh(json) {
+      if (!json || !json.label) return;
+      this.label = json.label;
+      this.state = json.state;
+    },
+    setAwaiting(on) {
+      if (this.busy || !urls.awaiting) return;
+      this.busy = true;
+      this.awaiting = on;
+      postForm(urls.awaiting, { on: on ? "1" : "0" })
+        .then((r) => this.refresh(r))
+        .catch((e) => {
+          this.awaiting = !on;
+          failed("Could not change it")(e);
+        })
+        .finally(() => {
+          this.busy = false;
+        });
+    },
+    useCard(paymentMethodId) {
+      if (this.busy || !urls.saveCard) return;
+      this.busy = true;
+      this.usingCard = paymentMethodId;
+      postForm(urls.saveCard, { payment_method_id: paymentMethodId })
+        .then(() => window.location.reload())
+        .catch((e) => {
+          failed("Could not use that card")(e);
+          this.busy = false;
+          this.usingCard = "";
+        });
+    },
+  };
+}
+window.paymentModal = paymentModal;
 
 /* -------------------------------------------------- card vault (APC-47) */
 // Add card: a SetupIntent minted by the server, confirmed here with our own card fields
@@ -2214,6 +2306,7 @@ function cardVault(opts) {
           this.card = apcPay.cardFields({
             stripe: this.stripe,
             root: this.$refs.fields,
+            staff: true,
             appearanceMode: Alpine.store("theme").mode,
             onError: (message) => {
               this.error = message;
@@ -2708,11 +2801,15 @@ function quoteWorkspace(opts = {}) {
     // the save payload.
     _saved: null,
 
-    // The header phone is an intl-tel-input, not x-model: post its E.164 value, or flag it.
-    onPhoneBlur(e) {
+    // The header phone is a <phone-input> on x-model="header.phone": leaving it with a new
+    // number saves it, unless it can't be dialled. Then it is flagged and kept out of every
+    // save until fixed, so it never takes another field's edit down with it.
+    phoneInvalid: false,
+    onPhoneChange(e) {
       const el = e.target;
-      if (!phoneIsValid(el)) {
-        el.classList.add("field-error");
+      this.phoneInvalid = !el.isValid();
+      el.input.classList.toggle("field-error", this.phoneInvalid);
+      if (this.phoneInvalid) {
         Alpine.store("toast").push({
           type: "danger",
           title: "Invalid phone number",
@@ -2720,20 +2817,21 @@ function quoteWorkspace(opts = {}) {
         });
         return;
       }
-      el.classList.remove("field-error");
-      this.header.phone = phoneValue(el);
-      this.saveHeader();
+      this.saveHeader().then((ok) => ok || el.uncommit());
     },
 
     saveHeader() {
       const changed = {};
       for (const [key, value] of Object.entries(this.header)) {
+        if (key === "phone" && this.phoneInvalid) continue;
         if (!this._saved || this._saved[key] !== value) changed[key] = value;
       }
-      if (Object.keys(changed).length === 0) return;
+      // Resolves to whether the save was taken (true when there was nothing to save), so
+      // a <phone-input> whose change ran it can be uncommitted and retried on leaving.
+      if (Object.keys(changed).length === 0) return Promise.resolve(true);
 
       const body = new URLSearchParams(changed);
-      fetch(this.updateUrl, {
+      return fetch(this.updateUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -2742,9 +2840,10 @@ function quoteWorkspace(opts = {}) {
         body,
       }).then((r) => {
         if (r.ok) {
-          this._saved = { ...this.header };
+          // What was posted, not the whole header: a flagged phone was left out.
+          this._saved = { ...this._saved, ...changed };
           Alpine.store("toast").push({ type: "success", title: "Saved" });
-          return;
+          return true;
         }
         r.json()
           .then((d) =>
@@ -2757,9 +2856,11 @@ function quoteWorkspace(opts = {}) {
           .catch(() =>
             Alpine.store("toast").push({ type: "danger", title: "Could not save" }),
           );
-      }).catch(() =>
-        Alpine.store("toast").push({ type: "danger", title: "Network error — could not save" }),
-      );
+        return false;
+      }).catch(() => {
+        Alpine.store("toast").push({ type: "danger", title: "Network error — could not save" });
+        return false;
+      });
     },
 
     // Channel picker — never window.confirm. Options reflect whichever contact fields are
@@ -2984,6 +3085,9 @@ window.duplicateReservation = duplicateReservation;
  * Alpine scope its own rows happen to sit in.
  */
 function reservationEditor(opts = {}) {
+  // The server's transfer stop rule, word for word (apps/reservations/drafts.py).
+  const TRANSFER_STOP_LIMIT = "Transfers allow one extra stop. Switch the trip to Hourly to add more.";
+  const HOURLY_TO_TRANSFER_STOPS = "Remove extra stops first: a transfer allows one.";
   return {
     leadId: opts.leadId ?? null,
     saveUrl: opts.saveUrl,
@@ -3016,17 +3120,37 @@ function reservationEditor(opts = {}) {
     /* Mirrors TripExtra.Kind and its labels (apps/reservations/models.py). Five kinds, no
      * "Wait time": on a transfer the Overtime line already is the wait. */
     extraKinds: ["cleaning", "tolls", "parking", "credit", "other"],
-    extraLabels: { cleaning: "Cleaning fee", tolls: "Tolls", parking: "Parking", credit: "Credit", other: "Other" },
+    extraLabels: { cleaning: "Cleaning fee", tolls: "Tolls", parking: "Parking", credit: "Credit", other: "Custom" },
     tripDefaults: opts.tripDefaults || {},
     reservations: opts.reservations || [],
     vehicles: opts.vehicles || [],
     editorOpen: false,
     draftIsNew: false,
+    /* The walk-through (spec 2026-12-04 §5.4). A new trip moves forward one checked step
+     * at a time; a saved one opens on step 2 with every step a click away. The labels are
+     * repeated in the template's stepper so it renders before Alpine does. */
+    steps: [
+      { n: 1, label: "Type" },
+      { n: 2, label: "When & who" },
+      { n: 3, label: "Route" },
+      { n: 4, label: "Price" },
+    ],
+    step: 1,
+    furthestStep: 1,
+    passengersSkipped: false,
+    /* The first field Next found missing ("date", "pickup"…); its hint shows while empty. */
+    invalidField: "",
+    /* What the trip was when it was opened, for the server's transfer grandfathering:
+     * a saved transfer keeps extra stops it already had until one is added. */
+    openedType: "",
+    stopsAtOpen: 0,
     groupSizeAtOpen: 1,
     applyToGroup: false,
     dropoffPinned: false,
     dropoffTimePinned: false,
     draft: null,
+    /* A new trip as it opened, so dismissing can tell an untouched one from one with work in it. */
+    pristineDraft: "",
     _stopResults: {},
 
     blankReservation() {
@@ -3042,6 +3166,7 @@ function reservationEditor(opts = {}) {
         discountPct: 0, discountFlat: 0, discountMode: "flat",
         overtimeHours: 0, extras: [],
         affiliateCost: 0, costRatioPct: this.defaultCostRatio, vendorPayMode: "factor",
+        international: false,
         stops: [
           { address: "", note: "", name: "", time: "", lat: "", lng: "", airport: "", airportCode: "", hasScheduledService: false, airline: "", flight: "", direction: "", verify: null, verifying: false },
           { address: "", note: "", name: "", time: "", lat: "", lng: "", airport: "", airportCode: "", hasScheduledService: false, airline: "", flight: "", direction: "", verify: null, verifying: false },
@@ -3080,18 +3205,23 @@ function reservationEditor(opts = {}) {
       this.returnDrawerUrl = null;
       this.draftLeadId = this.leadId;
       this.draft = this.blankReservation();
+      this.pristineDraft = this.draftSnapshot();
       this.groupSizeAtOpen = 1;
       this.applyToGroup = false;
       this.dropoffPinned = false;
       this.dropoffTimePinned = false;
       this.draftIsNew = true;
+      this.openedType = "";
+      this.stopsAtOpen = 0;
+      this.resetSteps(1);
       this.editorOpen = true;
       this.syncVehicleSelect();
     },
-    editReservation(id, drawerUrl = null) {
+    /* `step` lets an opener land on the part it is about (Trip review's Edit price → 4). */
+    editReservation(id, drawerUrl = null, step = null) {
       this.returnDrawerUrl = drawerUrl || null;
       const r = this.reservations.find((x) => x.id === id);
-      if (r) return this.openDraft(r, this.leadId);
+      if (r) return this.openDraft(r, this.leadId, step);
       // Not one of this page's trips: fetch it, if this screen knows where from.
       if (!this.draftUrl) return;
       fetch(this.draftUrl.replace("0", String(id)), { headers: { "X-Requested-With": "XMLHttpRequest" } })
@@ -3101,13 +3231,13 @@ function reservationEditor(opts = {}) {
         })
         .then((body) => {
           this.bookingContactName = body.bookingContactName || "";
-          this.openDraft(body.draft, body.leadId);
+          this.openDraft(body.draft, body.leadId, step);
         })
         .catch(() =>
           Alpine.store("toast").push({ type: "danger", title: "Could not open that trip" }),
         );
     },
-    openDraft(r, leadId) {
+    openDraft(r, leadId, step = null) {
       this.draftLeadId = leadId ?? this.leadId;
       this.draft = JSON.parse(JSON.stringify(r));
       this.draft.quantity = Number(this.draft.quantity) || 1;
@@ -3138,6 +3268,9 @@ function reservationEditor(opts = {}) {
       this.dropoffPinned = !!this.draft.dropoffDate && this.draft.dropoffDate !== this.draft.date;
       this.dropoffTimePinned =
         !!this.draft.dropoffTime && this.draft.dropoffTime !== this.derivedDropoffTime();
+      this.openedType = this.draft.tripType;
+      this.stopsAtOpen = this.draft.stops.length;
+      this.resetSteps(Number(step) >= 1 && Number(step) <= this.steps.length ? Number(step) : 2);
       this.editorOpen = true;
       // Older rows can predate the derived drop-off — fill it so the hourly
       // read-out shows the end time instead of the "set a date" prompt.
@@ -3146,11 +3279,148 @@ function reservationEditor(opts = {}) {
       this.loadCoverage();
     },
 
+    /* ---- steps ----------------------------------------------------------------
+     * Every step's fields stay in the DOM (x-show, never x-if) so Tom Select and flatpickr
+     * keep their instances; moving between steps only changes which section shows. */
+    get isNew() { return this.draftIsNew; },
+    resetSteps(n) {
+      this.invalidField = "";
+      this.passengersSkipped = false;  // asked afresh each time the editor opens a trip
+      this.furthestStep = this.draftIsNew ? n : this.steps.length;
+      this.showStep(n);
+    },
+    showStep(n) {
+      this.step = n;
+      this.furthestStep = Math.max(this.furthestStep, n);
+      this._stopResults = {};  // a suggestion list on <body> must not outlive its step
+      if (this.$refs && this.$refs.stepBody) this.$refs.stepBody.scrollTop = 0;
+    },
+    /* The field a step still needs, in the order the agent reads them; "" when done.
+     * Only dates, times, vehicle and the route's ends: the rest has a usable default. */
+    missingField(n) {
+      const d = this.draft;
+      if (n === 2) {
+        if (!d.date) return "date";
+        if (!d.time) return "time";
+        if (!d.vehicle) return "vehicle";
+      }
+      if (n === 3) {
+        if (!String(d.stops[0].address || "").trim()) return "pickup";
+        if (!String(d.stops[d.stops.length - 1].address || "").trim()) return "dropoff";
+      }
+      // A Custom extra with an amount needs a name; a blank-amount row is dropped on save.
+      if (n === 4 && (d.extras || []).some((x) => x.kind === "other" && Number(x.amount) > 0 && !String(x.label || "").trim())) {
+        return "extra-label";
+      }
+      return "";
+    },
+    stepValid(n) { return !this.missingField(n); },
+    /* A new trip can revisit any step it has reached; a saved one can go anywhere. */
+    stepReachable(n) { return !this.draftIsNew || n <= this.furthestStep; },
+    stepDone(n) { return n !== this.step && n <= this.furthestStep && this.stepValid(n); },
+    /* Forward on a new trip checks each step it passes and stops on the first gap. */
+    goTo(n) {
+      const forward = n > this.step;
+      if (this.draftIsNew && forward) {
+        for (let k = this.step; k < n; k++) {
+          const missing = this.missingField(k);
+          if (missing) {
+            this.showStep(k);
+            this.markMissing(missing);
+            return;
+          }
+          // Leaving "When & who": ask before a later step can stop the walk.
+          if (k === this.step && this.mustAskAboutPassengers()) return this.askAboutPassengers(n);
+        }
+      } else if (forward && this.mustAskAboutPassengers()) {
+        return this.askAboutPassengers(n);
+      }
+      this.invalidField = "";
+      this.showStep(n);
+    },
+    mustAskAboutPassengers() {
+      return this.step === 2 && !this.passengersSkipped && !this.namedPassengerCount();
+    },
+    /* Leaving "When & who" with nobody named (feedback A8): texts would go to the booking
+     * contact, so ask once per opening. After the step's own checks, never on Back, never
+     * on Save. Deferred a tick like `dismissEditor`, so no event still in flight reaches
+     * the shared modal opened under it. */
+    askAboutPassengers(n) {
+      setTimeout(() => Alpine.store("modal").confirm({
+        title: "No passengers added",
+        message: "No passengers are named on this trip. Passenger texts will go to the "
+          + "booking contact. Continue without adding one?",
+        variant: "gold",
+        confirmText: "Continue",
+        cancelText: "Add passenger",
+        onConfirm: () => { this.passengersSkipped = true; this.goTo(n); },
+        onCancel: () => this.focusPassengerName(),
+      }), 0);
+    },
+    /* "Add passenger" on that question: a row to type into, focused. */
+    focusPassengerName() {
+      if (!this.draft.passengerList.some((p) => !p.name.trim())) return this.addPassenger();
+      this.focusPassengerInput((inputs) => inputs.find((el) => !el.value.trim()));
+    },
+    /* Focus one of the rows' Name fields, once the rows have rendered. */
+    focusPassengerInput(pick) {
+      if (!this.$nextTick) return;
+      this.$nextTick(() => {
+        const inputs = this.$root ? this.$root.querySelectorAll('input[aria-label="Passenger name"]') : [];
+        const el = pick(Array.from(inputs));
+        if (el) el.focus();
+      });
+    },
+    next() { if (this.step < this.steps.length) this.goTo(this.step + 1); },
+    /* A step's "Choose a …" error goes as soon as its field has a value (fix round 1),
+     * rather than staying until the next Next. Called from each checked field's change. */
+    clearFilledError() {
+      if (this.invalidField && this.missingField(this.step) !== this.invalidField) this.invalidField = "";
+    },
+    /* Escape on a time picker can leave its default in the box without firing the input
+     * event x-model listens for, so the draft (and the step check) never saw it. On close,
+     * a value the draft lacks is handed over as that input event. */
+    onPickerClose(el, model) {
+      const fp = el && el._flatpickr;
+      if (!fp) return;
+      fp.config.onClose.push(() => {
+        if (el.value !== (model() || "")) el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    },
+    markMissing(field) {
+      this.invalidField = field;
+      if (!this.$nextTick) return;
+      this.$nextTick(() => {
+        const el = this.$root && this.$root.querySelector(`[data-field="${field}"]`);
+        if (!el) return;
+        el.scrollIntoView({ block: "nearest" });
+        // The address boxes are plain inputs; the pickers would pop open on focus.
+        if (el.tagName === "INPUT") el.focus();
+      });
+    },
+    /* The step owning a field the server refused, so the agent sees what to fix. Messages
+     * from apps/reservations/drafts.py; anything unlisted leaves the step where it is. */
+    stepForError(message) {
+      const owners = [
+        [TRANSFER_STOP_LIMIT, 3], [HOURLY_TO_TRANSFER_STOPS, 3],
+        ["a reservation needs at least a pickup and a drop-off", 3],
+        ["flight number", 3], ["tail number", 3], ["choose an airline", 3],
+        ["unknown airport", 3], ["choose arriving or departing", 3],
+        ["drop-off must be after pickup", 2], ["invalid date", 2], ["invalid time", 2],
+        ["invalid passenger count", 2], ["invalid trip type", 1], ["name the custom extra", 4],
+      ];
+      const hit = owners.find(([text]) => message.startsWith(text));
+      return hit ? hit[1] : null;
+    },
+
     /* ---- passenger list (spec C §1) ----------------------------------------------
      * Who passenger texts reach: the lead if marked, else everyone with a mobile, else
      * the booking contact. The server decides again at send time; this only says so. */
+    /* A new row with its Name field focused. Focus left on "+ Add passenger" made every
+     * space typed press it again, adding blank rows (fix wave C, M-1). */
     addPassenger() {
       this.draft.passengerList.push({ name: "", mobile: "", lead: false });
+      this.focusPassengerInput((inputs) => inputs[inputs.length - 1]);
     },
     removePassenger(i) {
       this.draft.passengerList.splice(i, 1);
@@ -3158,6 +3428,11 @@ function reservationEditor(opts = {}) {
     makeLead(p) {
       this.draft.passengerList.forEach((x) => { x.lead = false; });
       p.lead = true;
+    },
+    /* The row's lead button: marks this passenger (and no one else), or unmarks them. */
+    toggleLead(p) {
+      if (p.lead) p.lead = false;
+      else if (p.mobile.trim()) this.makeLead(p);
     },
     /* A lead needs a mobile to be texted, so clearing the number clears the lead. */
     onPassengerMobile(p) {
@@ -3212,6 +3487,8 @@ function reservationEditor(opts = {}) {
      * without having saved anything leaves the screen alone. */
     closeEditor() {
       this.editorOpen = false;
+      this._stopResults = {};  // the suggestion lists live on <body>, outside the editor
+      this.cancelRechecks();
       const drawerUrl = this.returnDrawerUrl;
       const saved = this.savedSomething;
       this.returnDrawerUrl = null;
@@ -3221,6 +3498,26 @@ function reservationEditor(opts = {}) {
         return;
       }
       if (saved) window.location.reload();
+    },
+    /* The draft as text, less the flight check's client-only state. */
+    draftSnapshot() {
+      return JSON.stringify(this.draft, (key, value) =>
+        key === "verify" || key === "verifying" || key === "autoName" ? undefined : value);
+    },
+    /* Escape, the backdrop and the header X. A new trip with anything entered asks first: one
+     * stray click used to throw the whole walk-through away. A saved trip and an untouched new
+     * one close straight away; the footer's Cancel and the Save buttons never come here. */
+    dismissEditor() {
+      if (!this.editorOpen) return;  // the Escape listener is on the window, open or not
+      if (!this.draftIsNew || this.draftSnapshot() === this.pristineDraft) return this.closeEditor();
+      // Not in this tick: the Escape that got here is still on its way to the shared modal's
+      // own window listener, which would cancel a confirm opened under it.
+      setTimeout(() => Alpine.store("modal").confirm({
+        title: "Discard this trip?",
+        variant: "danger",
+        confirmText: "Discard",
+        onConfirm: () => this.closeEditor(),
+      }), 0);
     },
     /* "Copy Reservation ×N" — the wedding-shuttle case is several identical minibuses on
      * one itinerary (feedback B1). Opens the shared modal (never a native prompt); the
@@ -3232,6 +3529,7 @@ function reservationEditor(opts = {}) {
       this.draft.minHours = v ? (this.draft.tripType === "hourly" ? v.hourlyMin : v.transferMin) : 0;
       if (v) this.draft.rate = v.rate;
       this.onHoursChanged();   // the minimum is what's billed until overridden → end time moves
+      this.clearFilledError();
     },
     /* Transfers are same-day unless told otherwise, so the pickup date carries the
        drop-off date with it — one box to fill instead of two.  Give the drop-off its
@@ -3254,6 +3552,7 @@ function reservationEditor(opts = {}) {
       }
       this.mirrorDropoffDate();
       this.onHoursChanged();
+      this.clearFilledError();
     },
     /* An hour covers most point-to-point runs — a starting point to correct, not a
        claim.  It keeps following the pickup until the agent sets a time of their own;
@@ -3271,6 +3570,7 @@ function reservationEditor(opts = {}) {
       }
       this.mirrorDropoffDate();
       this.onHoursChanged();
+      this.clearFilledError();
     },
     onDropoffDateChanged() {
       this.dropoffPinned = !!this.draft.dropoffDate && this.draft.dropoffDate !== this.draft.date;
@@ -3288,18 +3588,51 @@ function reservationEditor(opts = {}) {
       this.draft.dropoffDate = localDate(end);  // not toISOString(): that is the UTC date
       this.draft.dropoffTime = end.toTimeString().slice(0, 5);
     },
+    /* A transfer is pickup, drop-off and one extra stop — the rule reservation_save
+     * enforces. A trip saved as a transfer with more keeps them until a stop is added,
+     * exactly as the server grandfathers it. */
+    extraStops() { return this.draft.stops.length - 2; },
+    transferGrandfathered() {
+      return !this.draftIsNew && this.openedType === "transfer"
+        && this.draft.stops.length <= this.stopsAtOpen;
+    },
     setDraftType(t) {
+      if (t === "transfer" && this.draft.tripType !== "transfer"
+          && this.extraStops() >= 2 && !this.transferGrandfathered()) {
+        Alpine.store("modal").alert({
+          title: "Too many stops for a transfer",
+          message: HOURLY_TO_TRANSFER_STOPS,
+          variant: "gold",
+        });
+        return;
+      }
       this.draft.tripType = t;
       this.applyVehicleRateCard();
     },
-    addStop() { this.draft.stops.splice(this.draft.stops.length - 1, 0, { address: "", note: "", name: "", time: "", lat: "", lng: "", airport: "", airportCode: "", hasScheduledService: false, airline: "", flight: "", direction: "", verify: null, verifying: false }); },
+    addStop() {
+      if (this.draft.tripType === "transfer" && this.extraStops() >= 1) {
+        Alpine.store("modal").confirm({
+          title: "Switch to Hourly?",
+          message: "Transfers allow one extra stop. Switch this trip to Hourly?",
+          variant: "gold",
+          confirmText: "Switch to Hourly",
+          onConfirm: () => {
+            this.setDraftType("hourly");
+            this.insertStop();
+          },
+        });
+        return;
+      }
+      this.insertStop();
+    },
+    insertStop() { this.draft.stops.splice(this.draft.stops.length - 1, 0, { address: "", note: "", name: "", time: "", lat: "", lng: "", airport: "", airportCode: "", hasScheduledService: false, airline: "", flight: "", direction: "", verify: null, verifying: false }); },
     removeStop(i) { if (this.draft.stops.length > 2) this.draft.stops.splice(i, 1); },
     stopLabel(i, len) { return i === 0 ? "Pickup" : i === len - 1 ? "Drop-off" : "Stop " + i; },
     /* The first and last stop happen at the trip's own times — shown against the row
        instead of asking for them twice. The server mirrors them onto the stops. */
     stopTime(i, len) {
-      if (i === 0) return time12(this.draft.time);
-      if (i === len - 1) return time12(this.draft.dropoffTime);
+      if (i === 0) return staffClock(this.draft.time);
+      if (i === len - 1) return staffClock(this.draft.dropoffTime);
       return "";
     },
     /** Hourly drop-off is derived from hours — read out rather than edited. */
@@ -3309,25 +3642,57 @@ function reservationEditor(opts = {}) {
       const dt = new Date(d + "T" + t);
       if (isNaN(dt)) return "";
       const day = dt.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
-      return day + " · " + time12(t);
+      return day + " · " + staffClock(t);
     },
 
     /* ---- stop address autocomplete (airport-aware; mirrors bookingStops) ---- */
     _stopResults: {},
     stopRow(i) { return this._stopResults[i] || { open: false, list: [], active: -1 }; },
+    /* The International trip box changed: a list open under the old scope searches again
+     * (type "Heathrow", tick the box, see London without retyping); the rest are dropped. */
+    onInternationalChanged() {
+      const open = Object.keys(this._stopResults).filter((i) => this._stopResults[i].open);
+      this._stopResults = {};
+      open.forEach((i) => this.searchStop(Number(i)));
+    },
     searchStop(i) {
       const s = this.draft.stops[i];
       const q = (s.address || "").trim();
       if (!q) { this._stopResults[i] = { open: false, list: [], active: -1 }; return; }
-      geocodeSearch(this.acUrl, q, null, null).then((rs) => {
+      geocodeSearch(this.acUrl, q, null, null, undefined, !!this.draft.international).then((rs) => {
+        // A late answer opens nothing it no longer belongs to (fix round 1): the list lives on
+        // <body>, so off the Route step it drew as a sliver at the top-left, or over a confirm.
+        if (!this.editorOpen || this.step !== 3 || Alpine.store("modal").open) return;
+        if (this.draft.stops[i] !== s || (s.address || "").trim() !== q) return;
         const list = rankByProximity(rs, null, null);
         this._stopResults[i] = { open: true, list, active: list.length ? 0 : -1 };
       });
     },
+    /* A point of interest names the stop (feedback A4): its name goes in the place-name
+     * field ("IAD - Washington Dulles International Airport" for an airport) and its
+     * street, when the result has one, in the address. With no street on file the address
+     * keeps the place's name ("Washington Dulles International Airport, Dulles, VA"), never
+     * a bare "Dulles, VA" staff can't check. Never over a name staff typed: only
+     * an empty name, or the one this editor filled in last time for this stop (`autoName`,
+     * client-only). A plain street clears that auto-filled name and leaves a typed one.
+     * The shared formatAddressLine is untouched: the public widget and portals use it. */
     chooseStop(i, j) {
       const row = this.stopRow(i); const r = row.list[j]; if (!r) return;
       const s = this.draft.stops[i];
-      s.address = formatAddressLine(r);
+      const place = r.is_airport
+        ? [r.airport_code, r.landmark_name].filter(Boolean).join(" - ")
+        : r.landmark_name || "";
+      const ownName = !!s.autoName && s.name === s.autoName;
+      const naming = !!place && (!(s.name || "").trim() || ownName);
+      if (naming) {
+        s.name = place;
+        s.autoName = place;
+      } else if (!place) {
+        // A street: the place the editor named is gone, so is its name.
+        if (ownName) s.name = "";
+        s.autoName = "";
+      }
+      s.address = formatAddressLine(place && r.line1 ? { ...r, landmark_name: "" } : r);
       s.lat = r.latitude || ""; s.lng = r.longitude || "";
       // Picked from the airport directory → the flight row appears for this stop.
       s.airport = r.is_airport ? String(r.airport_id || "") : "";
@@ -3338,6 +3703,35 @@ function reservationEditor(opts = {}) {
       this._stopResults[i] = { open: false, list: [], active: -1 };
     },
     closeStopRow(i) { this._stopResults[i] = { open: false, list: [], active: -1 }; },
+    /* The suggestion list opens on <body> (x-teleport), so the step body's overflow can't cut
+     * it off under the last stop now that the panel fits its content (fix wave C, I-1). It is
+     * fixed to its input: under it, or above it when there is too little room below and more
+     * above, never taller than the room it has. Called on open, scroll and resize. */
+    placeStopList(el, i) {
+      if (!this.stopRow(i).open) return;
+      const input = this.$root && this.$root.querySelector(`[data-stop-input="${i}"]`);
+      if (!input) return;
+      const r = input.getBoundingClientRect();
+      const GAP = 6, EDGE = 8, TALLEST = 300, ENOUGH = 160;
+      const below = window.innerHeight - r.bottom - GAP - EDGE;
+      const above = r.top - GAP - EDGE;
+      const up = below < ENOUGH && above > below;
+      Object.assign(el.style, {
+        left: r.left + "px",
+        width: r.width + "px",
+        top: up ? "" : r.bottom + GAP + "px",
+        bottom: up ? window.innerHeight - r.top + GAP + "px" : "",
+        maxHeight: Math.min(TALLEST, up ? above : below) + "px",
+      });
+    },
+    /* Typing in the address by hand: it is no longer the airport or the place picked, so
+     * the airport fields go, and so does a name the editor filled in for that place. */
+    onStopAddressInput(s) {
+      s.airport = ""; s.airportCode = "";
+      if (s.autoName && s.name === s.autoName) s.name = "";
+      s.autoName = "";
+      this.clearFilledError();
+    },
 
     /* ---- flight verification (spec 2026-08-29 §7.3) ---- */
     /* The ends are fixed by position — a pickup meets an arrival, a drop-off catches a
@@ -3347,9 +3741,60 @@ function reservationEditor(opts = {}) {
       if (i === this.draft.stops.length - 1) return "departure";
       return this.draft.stops[i].direction || "";
     },
+    /* The time a stop's flight is looked up near: its own for a middle stop, else the
+       pickup time. Part of the key, so changing it clears the pill and its warning. */
+    verifyTime(i) {
+      const s = this.draft.stops[i];
+      return (i === 0 ? this.draft.time : s.time) || this.draft.time || "";
+    },
     flightKey(i) {
       const s = this.draft.stops[i];
-      return [s.airport, s.airline, s.flight, this.stopDirection(i), this.draft.date].join("|");
+      return [s.airport, s.airline, s.flight, this.stopDirection(i), this.draft.date,
+              this.verifyTime(i)].join("|");
+    },
+    /* Words the warning under a flight that doesn't fit the stop (Flight.pill). */
+    stopPosition(i) {
+      if (i === 0) return "pickup";
+      return i === this.draft.stops.length - 1 ? "dropoff" : "";
+    },
+    /* A verified arriving flight on the pickup that lands after the pickup time (owner
+     * feedback 2026-12-05). Both are in the airport's clock: the pickup is local to the
+     * pickup address, and the pill's `date_local`/`time_local` are local to the airport.
+     * A warning only; "Match landing time" (matchLanding) is the one-click fix. */
+    pickupBeforeLanding() {
+      const p = this.verifyPill(0);
+      const hhmm = (t) => {
+        const [h, m] = String(t || "").split(":");
+        return h && m ? h.padStart(2, "0") + ":" + m.slice(0, 2) : "";
+      };
+      const timed = ["verified", "on_time", "delayed", "landed"];
+      if (!p || p.direction !== "arrival" || !timed.includes(p.state)) return null;
+      const lands = hhmm(p.time_local), pickup = hhmm(this.draft.time);
+      if (!lands || !p.date_local || !pickup || !this.draft.date) return null;
+      if (`${this.draft.date} ${pickup}` >= `${p.date_local} ${lands}`) return null;
+      return { code: p.code, lands, abbr: p.tz_abbr || "" };
+    },
+    landingWarningText() {
+      const f = this.pickupBeforeLanding();
+      if (!f) return "";
+      return `Pickup ${staffClock(this.draft.time)} is before ${f.code} lands at ${f.lands}` +
+        (f.abbr ? ` ${f.abbr}.` : ".");
+    },
+    /* Move the pickup to the landing (date too, for a flight landing after midnight). The
+     * drop-off follows as it does for a typed change, and the pill stays: it is the same
+     * flight, so it is re-keyed rather than cleared. */
+    matchLanding() {
+      const flag = this.pickupBeforeLanding();
+      if (!flag) return;
+      const s = this.draft.stops[0];
+      const day = s.verify.pill.date_local;
+      if (this.draft.date !== day) {
+        this.draft.date = day;
+        this.onPickupDateChanged();
+      }
+      this.draft.time = flag.lands;
+      this.onPickupTimeChanged();
+      s.verify = { ...s.verify, key: this.flightKey(0) };
     },
     /* The pill shown for a row — only while every value it was checked against is unchanged. */
     verifyPill(i) {
@@ -3381,18 +3826,55 @@ function reservationEditor(opts = {}) {
       if (this.draft.date < localDate(new Date())) return "Trip date has passed";
       return "Check this flight with aviationstack";
     },
-    async verifyStop(i) {
-      if (!this.canVerify(i)) return;
+    async verifyStop(i, recheck = false) {
       const s = this.draft.stops[i];
       const key = this.flightKey(i);
+      if (!recheck) this.cancelRechecks(s);  // a manual check replaces a pending one
+      if (!this.canVerify(i)) return recheck ? this.endRecheck(s, key) : undefined;
       s.verifying = true;
       const pill = await verifyFlight({
         airport: s.airport, airline: s.airline, flight: s.flight,
         direction: this.stopDirection(i), date: this.draft.date,
-        time: (i === 0 ? this.draft.time : s.time) || this.draft.time || "",
+        time: this.verifyTime(i), position: this.stopPosition(i), recheck,
       });
       s.verifying = false;
+      // No answer: a pending "Still checking" ends either way — a manual check has
+      // already cancelled its timer, so nothing else would.
       if (pill) s.verify = { key, pill };
+      else this.endRecheck(s, key);
+      if (pill && pill.recheck_after && !recheck) this.scheduleRecheck(s, key, pill.recheck_after);
+    },
+    /* The automatic re-check got no answer (network, a 503, or the stop can't be verified
+     * any more): nothing is still checking, so a pill that says so for this key swaps to
+     * the final not-found wording the server sent with it. */
+    endRecheck(s, key) {
+      const v = s.verify;
+      if (!v || v.key !== key || !v.pill.recheck_after) return;
+      const { recheck_after: _wait, warning_final: final, ...pill } = v.pill;
+      s.verify = { key, pill: { ...pill, warning: final || pill.warning } };
+    },
+    /* "Still checking": the look the other way was refused (aviationstack's ~11 s spacing),
+     * so verify this stop once more after the server's delay, by itself. Only while the
+     * editor is open and the flight is the one that was checked; its answer is final (the
+     * server never asks again on a recheck), so this can't loop. */
+    _rechecks: [],  // { id, stop }: at most one per stop
+    scheduleRecheck(s, key, seconds) {
+      this.cancelRechecks(s);
+      const id = setTimeout(() => {
+        this._rechecks = this._rechecks.filter((x) => x.id !== id);
+        const i = this.draft.stops.indexOf(s);
+        if (!this.editorOpen || i < 0 || this.flightKey(i) !== key) return;
+        return this.verifyStop(i, true);
+      }, seconds * 1000);
+      this._rechecks.push({ id, stop: s });
+    },
+    /* Every pending re-check, or only `stop`'s. */
+    cancelRechecks(stop = null) {
+      this._rechecks = this._rechecks.filter((x) => {
+        if (stop && x.stop !== stop) return true;
+        clearTimeout(x.id);
+        return false;
+      });
     },
 
     /* Override hours replace the rate-card minimum when set — even downward. */
@@ -3440,11 +3922,19 @@ function reservationEditor(opts = {}) {
       return Math.max(this.resDiscountedBase(r) + this.resOvertime(r) + this.resGratuity(r) + this.resExtras(r), 0);
     },
     /* "+ Cleaning fee" pre-fills the fee of the vehicle type on the trip (APC-95); no
-     * vehicle, or one with no fee, starts the line at 0. */
+     * vehicle, or one with no fee, starts the line at 0. A preset carries its fixed name;
+     * "+ Custom" starts blank, focused, for the agent to name. */
     addExtra(kind) {
       const v = this.vehicles.find((x) => String(x.id) === String(this.draft.vehicle));
       const amount = kind === "cleaning" && v ? Number(v.cleaningFee) || 0 : 0;
-      this.draft.extras.push({ kind, label: this.extraLabels[kind] || "", amount });
+      const label = kind === "other" ? "" : this.extraLabels[kind] || "";
+      this.draft.extras.push({ kind, label, amount });
+      if (kind === "other" && this.$nextTick) {
+        this.$nextTick(() => {
+          const boxes = this.$root && this.$root.querySelectorAll("[data-extra-label]");
+          if (boxes && boxes.length) boxes[boxes.length - 1].focus();
+        });
+      }
     },
     removeExtra(i) { this.draft.extras.splice(i, 1); },
 
@@ -3525,6 +4015,11 @@ function reservationEditor(opts = {}) {
 
     /* Save, then either stay on the trip or hand the screen back. */
     async _save(close) {
+      const missing = this.missingField(4);
+      if (missing) {
+        this.showStep(4);
+        return this.markMissing(missing);
+      }
       if (!(await this.postReservation())) return;
       this.savedSomething = true;
       if (close) return this.closeEditor();
@@ -3535,7 +4030,9 @@ function reservationEditor(opts = {}) {
     },
     postReservation() {
       const d = JSON.parse(JSON.stringify(this.draft));
-      d.stops.forEach((s) => { delete s.verify; delete s.verifying; delete s.pill; });  // client-only
+      d.stops.forEach((s) => {  // client-only
+        delete s.verify; delete s.verifying; delete s.pill; delete s.autoName;
+      });
       // A "+ Tolls" row left blank is not an extra; the server refuses a zero amount.
       d.extras = (d.extras || []).filter((x) => Number(x.amount) > 0);
       d.lead_id = this.draftLeadId ?? this.leadId;
@@ -3552,6 +4049,8 @@ function reservationEditor(opts = {}) {
         if (r.ok || r.redirected) return true;
         // The server says why (a processed trip is locked, a bad flight number…).
         return r.text().then((message) => {
+          const owner = r.status === 400 ? this.stepForError(message) : null;
+          if (owner) this.showStep(owner);
           Alpine.store("toast").push({
             type: "danger",
             title: "Could not save reservation",
@@ -3667,23 +4166,6 @@ function contactProfile(opts = {}) {
       this._saved = { ...this.header };
     },
 
-    onPhoneBlur(e) {
-      const el = e.target;
-      if (!phoneIsValid(el)) {
-        el.classList.add("field-error");
-        Alpine.store("toast").push({
-          type: "danger",
-          title: "Invalid phone number",
-          message: "Check the number for the country you selected.",
-        });
-        return;
-      }
-      el.classList.remove("field-error");
-      this.header.phone = phoneValue(el);
-      this.display.phone = el.value;
-      this.saveHeader();
-    },
-
     saveHeader() {
       const changed = {};
       for (const [key, value] of Object.entries(this.header)) {
@@ -3745,13 +4227,9 @@ function contactPhones(opts = {}) {
     urlFor(id, action) {
       return this.rowUrl.replace(/\/0\/update\/$/, `/${id}/${action}/`);
     },
-    numberEl() { return document.getElementById("cp-number"); },
-    setNumber(value) {
-      const el = this.numberEl();
-      if (el.iti) el.iti.setNumber(value || "");
-      else el.value = value || "";
-      this.form.number = el.value;
-    },
+    // The number box is a <phone-input> on x-model="form.number": it holds the E.164
+    // number, and its flag and formatting follow whatever openForm() puts there.
+    phoneEl() { return this.$refs.numberBox.querySelector("phone-input"); },
     setLabel(value) {
       const el = document.getElementById("cp-label");
       if (el && el.tomselect) el.tomselect.setValue(value, true);
@@ -3761,9 +4239,8 @@ function contactPhones(opts = {}) {
       this.form = { texting: false, ...values };
       this.editingId = id;
       this.setLabel(values.label);
-      this.setNumber(values.number);
       this.formOpen = true;
-      this.$nextTick(() => this.numberEl().focus());
+      this.$nextTick(() => this.phoneEl().input.focus());
     },
     startAdd() { this.openForm({ number: "", label: "mobile" }, null); },
     startEdit(p) { this.openForm({ number: p.number, label: p.label }, p.id); },
@@ -3794,14 +4271,13 @@ function contactPhones(opts = {}) {
     },
     submit() {
       if (this.busy || !this.form.number.trim()) return;
-      const el = this.numberEl();
-      if (!phoneIsValid(el)) {
+      if (!this.phoneEl().isValid()) {
         Alpine.store("toast").push({ type: "danger", title: "Invalid phone number",
           message: "Check the number — US numbers are 10 digits." });
         return;
       }
       // E.164 from the widget; the server normalizes it again either way.
-      const data = { number: phoneValue(el), label: this.form.label };
+      const data = { number: this.form.number, label: this.form.label };
       const url = this.editingId ? this.urlFor(this.editingId, "update") : this.addUrl;
       if (!this.editingId) data.texting = this.form.texting ? "true" : "false";
       this.post(url, data).then((ok) => ok && this.closeForm());
@@ -3811,7 +4287,7 @@ function contactPhones(opts = {}) {
       const id = this.editingId;
       Alpine.store("modal").confirm({
         title: "Remove this number?",
-        message: `${this.form.number} comes off this contact.`,
+        message: `${this.phoneEl().input.value} comes off this contact.`,
         variant: "danger",
         confirmText: "Remove",
         onConfirm: () => this.post(this.urlFor(id, "delete")).then((ok) => ok && this.closeForm()),
@@ -4308,6 +4784,9 @@ function initTomSelects(root = document) {
     // input exactly as `null` does — which silently made every "searchable" select in
     // the app unsearchable. The key must be absent, not undefined.
     if (el.dataset.search === "off") options.controlInput = null;
+    // Inside a scrolling panel (the trip editor's step body) the list would be clipped by
+    // the panel's overflow: open it on <body> instead (app.css: `body > .ts-dropdown`).
+    if (el.dataset.dropdownBody !== undefined) options.dropdownParent = "body";
 
     /* A row that is more than a label (data-rich). Picking an affiliate means weighing
        their insurance standing and whether they are on GNet, so a dropdown that showed
@@ -4413,66 +4892,275 @@ function initAutogrow(root = document) {
 window.initAutogrow = initAutogrow;
 window.initTomSelects = initTomSelects;
 
-/* ------------------------------------------------ intl-tel-input auto-init */
-/* The WithUtils CDN bundle includes libphonenumber, so getNumber()/isValidNumber()
-   work synchronously — no loadUtils, no dynamic import. */
-function initPhoneInputs(root = document) {
-  if (typeof window.intlTelInput === "undefined") return;
-  root.querySelectorAll("input[data-phone]").forEach((el) => {
-    if (el.iti) return; // already enhanced
-    el.iti = window.intlTelInput(el, {
-      initialCountry: "us", // always US — never geo-locate
-      strictMode: true,
-      fixDropdownWidth: false, // size the country list to its content, not the narrow input
-      // Auto-fill a real, country-appropriate example number as the placeholder
-      // (e.g. "(201) 555-0123") instead of a bare "###" mask, when the input has none.
-      autoPlaceholder: "polite",
-    });
-  });
-}
+/* -------------------------------------------- <phone-input> (feedback wave D, 2026-12-04)
+ * Every phone field in the app: `<phone-input name="phone" value="…">` in a plain form,
+ * `<phone-input x-model="p.mobile">` in an Alpine component, the same widget either way.
+ * Light DOM, so the `.iti` theme in app.css and Tailwind apply as usual. Inside it renders:
+ *   - the `<input type="tel">` intl-tel-input enhances. `field-id` becomes its id (a
+ *     `<label for>` keeps working), `input-class` its classes (default `field w-full`);
+ *     placeholder, required, disabled, aria-label / -invalid / -describedby and the public
+ *     forms' `data-fv` / `data-pristine-*` rules are copied onto it;
+ *   - with a `name`, a hidden input holding what posts: the E.164 number, or the text as
+ *     typed when it cannot be read, so the server's own check still sees it.
+ * `value` reads that same E.164-or-text; set, it loads a number through setNumber() so the
+ * flag and formatting follow, and like a native input a program setting it fires nothing.
+ * The user changing the number or the country fires ONE bubbling `input` from the element;
+ * focus leaving the field (its flag and country list included) with a new number fires one
+ * `change`. Both are CustomEvents whose `detail` is the value, which is what Alpine 3.14's
+ * x-model reads (it writes back through `value`). The inner input's own input/change carry
+ * the formatted national text, so they are stopped here.
+ *
+ * intl-tel-input 29 renamed `fixDropdownWidth` to `matchDropdownWidth` and
+ * `autoPlaceholder: "polite"` to `placeholderNumberPolicy: "POLITE"`; the old names were
+ * dropped with an "Unknown option" warning. The country list opens on <body>
+ * (`dropdownParent`), out of reach of a modal's scroll container, at z-65 (app.css); while
+ * it is open it is the top Escape layer (markEscapeLayer, above), so Escape shuts only it.
+ * The WithUtils bundle carries libphonenumber, so getNumber()/isValidNumber() are
+ * synchronous. Without the library (CDN down) the box is a plain tel input that still
+ * mirrors its text into the hidden field and the events.
+ */
+const PHONE_ITI_OPTIONS = {
+  initialCountry: "us", // always US: no initialCountryLookup, never geo-locate
+  strictMode: true,
+  matchDropdownWidth: false, // size the country list to its content, not the narrow input
+  // A real, country-appropriate example number as the placeholder when the field has none.
+  placeholderNumberPolicy: "POLITE",
+};
+const PHONE_FORWARDED = ["placeholder", "required", "disabled", "aria-label", "aria-invalid", "aria-describedby"];
+const PHONE_LIST_LAYER = 65; // the body-parented Tom Select dropdown and address list's z
 
-/** E.164 for a phone input, or the raw value if the widget never initialized. */
-function phoneValue(el) {
-  const raw = el.value.trim();
-  if (!raw) return "";
-  return el.iti ? el.iti.getNumber() || raw : raw;
-}
+class PhoneInput extends HTMLElement {
+  static get observedAttributes() { return ["disabled"]; }
 
-/** False only when the widget is present AND says the non-empty number is invalid. */
-function phoneIsValid(el) {
-  if (!el.value.trim() || !el.iti) return true;
-  return el.iti.isValidNumber() !== false;
-}
+  connectedCallback() {
+    // A `value` set before this class was defined is an own property hiding the accessor.
+    if (Object.prototype.hasOwnProperty.call(this, "value")) {
+      const early = this.value;
+      delete this.value;
+      this._pending = early == null ? "" : String(early);
+    }
+    if (!this._input) this._render();
+    if (!this._live) this._enhance();
+  }
 
-// Plain (non-Alpine) forms — the New-lead modal posts normally. Rewrite the field
-// to E.164 on submit, or block if it cannot be dialled.
+  // Moving the element is a disconnect then a connect in one task: only a removal tears down.
+  disconnectedCallback() {
+    queueMicrotask(() => { if (!this.isConnected) this._teardown(); });
+  }
+
+  attributeChangedCallback(name, _old, value) {
+    if (name !== "disabled" || !this._input) return;
+    this._input.toggleAttribute("disabled", value !== null);
+    if (this._iti) this._iti.setDisabled(value !== null);
+  }
+
+  /** The box the user types in, for a caller marking it (`field-error`) or focusing it. */
+  get input() { return this._input || null; }
+
+  get value() {
+    if (!this._live) return this._pending ?? (this._input ? this._read() : this.getAttribute("value") || "");
+    return this._read();
+  }
+
+  set value(v) {
+    const next = v == null ? "" : String(v);
+    if (!this._live) { this._pending = next; return; }
+    if (next === this._read()) return;
+    this._load(next);
+  }
+
+  /** True when empty, or when libphonenumber reads a valid number (or isn't there to ask). */
+  isValid() {
+    if (!this._input || !this._input.value.trim() || !this._iti) return true;
+    return this._iti.isValidNumber() !== false;
+  }
+
+  /** The E.164 number when it is a valid one, else "". */
+  e164() {
+    return this._iti && this._input.value.trim() && this.isValid() ? this._iti.getNumber() : "";
+  }
+
+  /** Has the user changed the number since it was drawn, or last set by a program? */
+  get edited() { return !!this._live && this._read() !== this._drawn; }
+
+  /* E.164 when libphonenumber reads a valid number. Otherwise the text itself: getNumber()
+     still answers for a number it can't read ("555-0100 ext 4" → "+15550100"), and posting
+     that guess would change a stored number nobody touched. Until the user edits the box,
+     that text is the value as it was given, not the library's reformatting of it. */
+  _read() {
+    const raw = this._input.value.trim();
+    if (!raw) return "";
+    if (!this._iti) return raw;
+    const valid = this._iti.isValidNumber();
+    if (valid === null) return this._iti.getNumber() || raw;
+    if (valid) return this._iti.getNumber();
+    return raw === this._drawnText && this._given ? this._given : raw;
+  }
+
+  _render() {
+    const input = document.createElement("input");
+    input.setAttribute("type", "tel");
+    input.setAttribute("autocomplete", "tel");
+    input.setAttribute("class", this.getAttribute("input-class") || "field w-full");
+    if (this.hasAttribute("field-id")) input.setAttribute("id", this.getAttribute("field-id"));
+    for (const { name, value } of Array.from(this.attributes)) {
+      if (PHONE_FORWARDED.includes(name) || name === "data-fv" || name.startsWith("data-pristine-")) {
+        input.setAttribute(name, value);
+      }
+    }
+    input.value = this.getAttribute("value") || "";
+    this._given = input.value.trim();
+    this.appendChild(input);
+    this._input = input;
+    if (this.hasAttribute("name")) {
+      this._hidden = document.createElement("input");
+      this._hidden.setAttribute("type", "hidden");
+      this._hidden.setAttribute("name", this.getAttribute("name"));
+      this.appendChild(this._hidden);
+    }
+  }
+
+  _enhance() {
+    const input = this._input;
+    this._live = new AbortController();
+    const signal = this._live.signal;
+    if (typeof window.intlTelInput === "function") {
+      this._iti = window.intlTelInput(input, { ...PHONE_ITI_OPTIONS, dropdownParent: document.body });
+    }
+    // Bound after the library's own listeners, so its formatting and country switch have run.
+    input.addEventListener("input", (e) => {
+      e.stopPropagation();
+      if (!this._quiet) this._changed();
+    }, { signal });
+    input.addEventListener("change", (e) => e.stopPropagation(), { signal });
+    this.addEventListener("focusout", (e) => this._leave(e), { signal });
+    input.addEventListener("open:countryselector", () => this._listOpen(true), { signal });
+    input.addEventListener("close:countryselector", () => this._listClosed(), { signal });
+    const pending = this._pending;
+    this._pending = undefined;
+    if (pending !== undefined && pending !== this._read()) this._load(pending);
+    else this._settle();
+  }
+
+  _teardown() {
+    this._listOpen(false);
+    if (this._live) this._live.abort();
+    if (this._iti) this._iti.destroy();
+    this._iti = null;
+    this._live = null;
+  }
+
+  _load(value) {
+    this._given = value.trim();
+    this._quiet = true;
+    try {
+      if (this._iti) this._iti.setNumber(value);
+      else this._input.value = value;
+    } finally {
+      this._quiet = false;
+    }
+    this._settle();
+  }
+
+  /* A number now on the box that the user did not type: nothing to report or commit. */
+  _settle() {
+    this._drawnText = this._input.value.trim();
+    this._mirror();
+    this._drawn = this._committed = this._read();
+  }
+
+  _mirror() {
+    if (this._hidden) this._hidden.value = this._read();
+    this._last = this._state();
+  }
+
+  _state() {
+    const country = this._iti && this._iti.getSelectedCountry();
+    return `${this._read()}|${(country && country.iso2) || ""}`;
+  }
+
+  _changed() {
+    if (this._state() === this._last) return;
+    this._mirror();
+    this._emit("input");
+  }
+
+  /** For a host whose save behind `change` failed: the next leave reports the value again. */
+  uncommit() { this._committed = null; }
+
+  _leave(e) {
+    const to = e.relatedTarget;
+    if (to && (this.contains(to) || (to.closest && to.closest(".iti--detached-country-selector")))) return;
+    this._commit();
+  }
+
+  _commit() {
+    const value = this._read();
+    if (value === this._committed) return;
+    this._committed = value;
+    this._emit("change");
+  }
+
+  /* The list sits on <body>, so focus leaving from its search box never reaches _leave.
+     After a pick the library focuses the box again (29.1.2 #selectListItem), and leaving
+     that commits as usual; when the list shut with focus somewhere else (a click outside),
+     the field has been left now. Checked a tick later, once focus has landed. */
+  _listClosed() {
+    this._listOpen(false);
+    setTimeout(() => {
+      if (this._live && !this.contains(document.activeElement)) this._commit();
+    }, 0);
+  }
+
+  _emit(type) {
+    this.dispatchEvent(new CustomEvent(type, { bubbles: true, detail: this._read() }));
+  }
+
+  _listOpen(open) {
+    if (open && !this._onEscape) {
+      this._onEscape = (e) => {
+        if (e.key !== "Escape") return;
+        markEscapeLayer(e, PHONE_LIST_LAYER);
+        // In the list or on the flag the library shuts it and stops the key itself.
+        const own = e.target && e.target.closest && e.target.closest(".iti__country-selector, .iti__selected-country");
+        if (own) return;
+        e.stopPropagation();
+        if (this._iti) this._iti.closeCountrySelector();
+      };
+      window.addEventListener("keydown", this._onEscape, true);
+    } else if (!open && this._onEscape) {
+      window.removeEventListener("keydown", this._onEscape, true);
+      this._onEscape = null;
+    }
+  }
+}
+customElements.define("phone-input", PhoneInput);
+
+// Plain (non-Alpine) forms, e.g. the New-lead modal, post normally. The hidden field
+// already holds the E.164 number; what is left is blocking one that cannot be dialled.
+// Only one the user edited: a number drawn from the server and left alone is the server's
+// call (the Account page must still save a name with an old, undialable number on file).
 document.addEventListener("submit", (e) => {
   const form = e.target;
   if (!form.querySelectorAll) return;
   // The public forms show a bad number inline (publicForm, below) and have already
-  // stopped the post; they only need the rewrite, and only when the post goes ahead.
-  // Without Pristine (CDN down) nothing checked it, so they fall back to the toast.
-  const inline = form.hasAttribute("data-fv-form") && !!window.Pristine;
-  if (inline && e.defaultPrevented) return;
-  form.querySelectorAll("input[data-phone]").forEach((el) => {
-    if (!phoneIsValid(el)) {
-      if (inline) return;
-      e.preventDefault();
-      el.classList.add("field-error");
-      Alpine.store("toast").push({
-        type: "danger",
-        title: "Invalid phone number",
-        message: "Check the number for the country you selected.",
-      });
-      return;
-    }
-    el.classList.remove("field-error");
-    el.value = phoneValue(el);
+  // stopped the post. Without Pristine (CDN down) nothing checked it, so they fall back
+  // to the toast.
+  if (form.hasAttribute("data-fv-form") && window.Pristine) return;
+  form.querySelectorAll("phone-input").forEach((el) => {
+    // Customer-facing forms post and show the server's error inline under the field.
+    if (el.hasAttribute("server-validates")) return;
+    const bad = el.edited && !el.isValid();
+    if (el.input) el.input.classList.toggle("field-error", bad);
+    if (!bad) return;
+    e.preventDefault();
+    Alpine.store("toast").push({
+      type: "danger",
+      title: "Invalid phone number",
+      message: "Check the number for the country you selected.",
+    });
   });
 });
-
-document.addEventListener("DOMContentLoaded", () => initPhoneInputs());
-window.initPhoneInputs = initPhoneInputs;
 
 /* ---------------------------------------------- public form validation (2026-11-22)
  * The three public lead forms (booking request, schedule a call, wedding planner) share
@@ -4497,18 +5185,24 @@ const FV_CONFIG = {
 };
 
 if (window.Pristine) {
-  // `data-pristine-phone` — the intl-tel-input check every phone field already uses.
+  // `data-pristine-phone`: the <phone-input> check every phone field uses. `this` is the
+  // box inside the element, where the rule was copied.
   window.Pristine.addValidator(
     "phone",
-    function () { return phoneIsValid(this); },
+    function () {
+      const el = this.closest("phone-input");
+      return !el || el.isValid();
+    },
     "That number doesn't look right.",
     2,
     false,
   );
 }
 
-/** flatpickr hides the real input and shows a copy; the copy is what the visitor sees. */
+/** flatpickr hides the real input and shows a copy; the copy is what the visitor sees.
+ *  A <phone-input> is the box inside it, where its rules were copied. */
 function fvVisible(el) {
+  if (el && el.localName === "phone-input") return el.input || el;
   return (el && el._flatpickr && el._flatpickr.altInput) || el;
 }
 
@@ -4559,23 +5253,25 @@ function publicForm(root) {
     }
   }
 
-  // Leaving a field checks it, once the visitor has typed in it. intl-tel-input's flag
-  // button and country search sit inside the phone's `.iti` wrapper: moving between
-  // them is still the phone field (choosing the country is how a wrong number gets
-  // fixed), so it is checked only when focus leaves the wrapper altogether.
+  // Leaving a field checks it, once the visitor has typed in it. A phone's flag button
+  // sits in its <phone-input> and its country list opens on <body>: moving between them
+  // is still the phone field (choosing the country is how a wrong number gets fixed),
+  // so it is checked only when focus leaves both.
   function onLeave(e) {
     build();
-    const wrap = e.target.closest && e.target.closest(".iti");
-    const field = fieldFor(e.target) || (wrap && fieldFor(wrap.querySelector("input[data-fv-field]")));
+    const wrap = e.target.closest && e.target.closest("phone-input");
+    const field = fieldFor(wrap || e.target);
     if (!field || !field.dataset.fvTyped) return;
-    if (wrap && e.relatedTarget && wrap.contains(e.relatedTarget)) return;
+    const to = e.relatedTarget;
+    if (wrap && to && (wrap.contains(to) || (to.closest && to.closest(".iti--detached-country-selector")))) return;
     pristine.validate(field);
   }
 
+  // A <phone-input> fires its own input when the country changes, too. Its change is it
+  // being left, including from its country list on <body>, where no focusout reaches here.
   root.addEventListener("input", onEdit);
   root.addEventListener("change", onEdit);
-  // A new country can make the typed number valid without a keystroke.
-  root.addEventListener("countrychange", onEdit);
+  root.addEventListener("change", (e) => { if (e.target.localName === "phone-input") onLeave(e); });
   root.addEventListener("focusout", onLeave);
 
   return {
@@ -4640,6 +5336,10 @@ function fpAddDone(fp) {
 const FP_DATE = { ...FP_BASE, altInput: true, altFormat: "F j, Y", dateFormat: "Y-m-d", minDate: "today" };
 const FP_TIME = { ...FP_BASE, enableTime: true, noCalendar: true, dateFormat: "H:i", altInput: true, altFormat: "h:i K", time_24hr: false,
                   onReady: (dates, str, fp) => fpAddDone(fp) };
+/* Staff read and pick the 24-hour clock; customers keep AM/PM. The staff shell
+ * (base.html) marks <html data-clock="24">, so every picker on a staff page is
+ * 24-hour without asking and a public page never is. */
+const FP_TIME_24 = { ...FP_TIME, altFormat: "H:i", time_24hr: true };
 
 /** Matches inside `root` plus `root` itself, so x-for rows can pass their own input. */
 function fpTargets(root, selector) {
@@ -4656,9 +5356,10 @@ function initFlatpickr(root = document) {
     if (el.hasAttribute("data-fp-past")) delete opts.minDate;
     window.flatpickr(el, opts);
   });
+  const opts = document.documentElement.dataset.clock === "24" ? FP_TIME_24 : FP_TIME;
   fpTargets(root, "input[data-flatpickr-time]").forEach((el) => {
     if (el._flatpickr) return;
-    window.flatpickr(el, FP_TIME);
+    window.flatpickr(el, opts);
   });
 }
 document.addEventListener("DOMContentLoaded", () => initFlatpickr());
@@ -4695,13 +5396,14 @@ function fpDisabled(el, disabled) {
 }
 window.fpDisabled = fpDisabled;
 
-/** "15:30" → "3:30 PM". Empty for anything unparseable. */
-function time12(hhmm) {
+/** The staff clock (`apps/core/clock.py`'s twin): "9:05" → "09:05", "17:35" stays.
+ * Empty for anything unparseable. */
+function staffClock(hhmm) {
   const [h, m] = String(hhmm || "").split(":").map(Number);
   if (!Number.isInteger(h) || !Number.isInteger(m)) return "";
-  return (h % 12 || 12) + ":" + String(m).padStart(2, "0") + " " + (h >= 12 ? "PM" : "AM");
+  return String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0");
 }
-window.time12 = time12;
+window.staffClock = staffClock;
 
 /* ---------------------------------------------- flight verification (spec 2026-08-29) */
 /* Tailwind only emits classes it finds as literals: keep every chip/icon class string
@@ -4885,9 +5587,12 @@ function smartAddress(opts = {}) {
     biasLat: opts.fallbackLat ?? null,
     biasLon: opts.fallbackLon ?? null,
     _saved: null,
+    /* Search worldwide instead of US-only. Never saved: a saved foreign address opens ticked. */
+    international: false,
 
     init() {
       this._saved = JSON.stringify(this.fields);
+      this.international = !!(this.fields.country || "").trim() && !this.isUS(this.fields.country);
       this.$nextTick(() => this.syncStateSelect());
     },
 
@@ -4932,7 +5637,8 @@ function smartAddress(opts = {}) {
     rank(results) {
       const cfg = SMART_ADDRESS_RANKING;
       const [airports, rest] = partitionAirports(results);
-      const center = { lat: this.biasLat, lon: this.biasLon };
+      // Worldwide: no pull toward the home area, or Paris, VA outranks Paris, France.
+      const center = this.international ? { lat: null, lon: null } : { lat: this.biasLat, lon: this.biasLon };
       const ranked = rest
         .map((r, i) => {
           const d = haversineMiles(center, { lat: parseFloat(r.latitude), lon: parseFloat(r.longitude) });
@@ -4950,6 +5656,7 @@ function smartAddress(opts = {}) {
       this.loading = true; this.open = true;
       let url = `${this.acUrl}?q=${encodeURIComponent(q)}`;
       if (this.biasLat != null && this.biasLon != null) url += `&lat=${this.biasLat}&lon=${this.biasLon}`;
+      if (this.international) url += "&intl=1";
       fetch(url, { headers: { "X-Requested-With": "fetch" } })
         .then((r) => r.json())
         .then((d) => { this._raw = d.results || []; this.results = this.rank(this._raw); this.active = this.results.length ? 0 : -1; })
@@ -4990,11 +5697,13 @@ function smartAddress(opts = {}) {
 
 /* ---------------------------------------------- public booking autocomplete */
 /* Shared low-level fetch against the PUBLIC geocode proxy — no auth, no auto-save. */
-function geocodeSearch(acUrl, q, biasLat, biasLon, signal) {
+/* `intl` searches worldwide; the server is US-only otherwise (the public proxy ignores it). */
+function geocodeSearch(acUrl, q, biasLat, biasLon, signal, intl = false) {
   q = (q || "").trim();
   if (!q) return Promise.resolve([]);
   let url = `${acUrl}?q=${encodeURIComponent(q)}`;
   if (biasLat != null && biasLon != null) url += `&lat=${biasLat}&lon=${biasLon}`;
+  if (intl) url += "&intl=1";
   return fetch(url, { headers: { "X-Requested-With": "fetch" }, signal })
     .then((r) => r.json())
     .then((d) => d.results || [])
@@ -5296,13 +6005,14 @@ window.smartAddress = smartAddress;
  * form; the server then treats any edit as a deliberate profile update.
  *
  * The fields are plain inputs shared with the create-a-new-customer path, so this
- * writes to them by id rather than owning them with x-model. The phone box is an
- * intl-tel-input, which only repaints its flag/formatting via setNumber().
+ * writes to them by id rather than owning them with x-model. The phone is the exception:
+ * a <phone-input> on x-model="phone", whose flag and formatting follow the number set.
  */
 function contactPicker(opts = {}) {
   return {
     searchUrl: opts.searchUrl,
     preset: opts.preset || null, // a contact_search row to open already linked to
+    idPrefix: opts.idPrefix || "nl", // matches id_prefix on components/customer_picker.html
     query: "",
     results: [],
     open: false,
@@ -5310,19 +6020,18 @@ function contactPicker(opts = {}) {
     active: -1,
     selected: null,
     hint: null, // an existing customer matching the typed phone/email
+    phone: "",
 
     fieldEl(name) {
-      return document.getElementById(`nl-${name}`);
+      return document.getElementById(`${this.idPrefix}-${name}`);
     },
     setField(name, value) {
+      if (name === "phone") { this.phone = value || ""; return; }
       const el = this.fieldEl(name);
-      if (!el) return;
-      // setNumber() so the country flag and formatting follow the number; a bare
-      // .value assignment leaves the widget showing the previous country.
-      if (el.iti) el.iti.setNumber(value || "");
-      else el.value = value || "";
+      if (el) el.value = value || "";
     },
     readField(name) {
+      if (name === "phone") return this.phone.trim();
       const el = this.fieldEl(name);
       return el ? el.value.trim() : "";
     },
@@ -5816,7 +6525,7 @@ function weddingPlanner(opts = {}) {
       // Only the contact step posts. Enter in an earlier step's input must not check
       // (and paint) contact fields the visitor has not reached yet.
       if (this.stepName !== "contact") { e.preventDefault(); return; }
-      const contact = this.$root.querySelectorAll("#wp-name, #wp-email");
+      const contact = this.$root.querySelectorAll("#wp-name, #wp-email, #wp-phone");
       if (!this.fv.check([...contact])) { e.preventDefault(); return; }
       this.track("contact", "completed");
       this.submitting = true;
@@ -5930,10 +6639,7 @@ function scheduleBooking(opts = {}) {
       window.__schedulerPending = false;
       this.isOpen = true;
       document.body.style.overflow = "hidden";
-      this.$nextTick(() => {
-        this.syncTimezonePicker();
-        if (window.initPhoneInputs) window.initPhoneInputs(this.$el);
-      });
+      this.$nextTick(() => this.syncTimezonePicker());
       // "error" retries too: a visitor who hit a blip and came back deserves a fresh
       // attempt rather than the state that failed them.
       if (this.phase === "idle" || this.phase === "error") this.loadInitial();
@@ -6238,10 +6944,9 @@ function scheduleBooking(opts = {}) {
 
     /* ---- submit ------------------------------------------------------------ */
 
+    // The <phone-input>'s value: E.164, or the text as typed when it can't be read.
     phone() {
-      const el = this.$refs.phone;
-      if (!el) return "";
-      return window.phoneValue ? window.phoneValue(el) : el.value.trim();
+      return this.$refs.phone ? this.$refs.phone.value : "";
     },
 
     contactFields() {
@@ -6760,3 +7465,383 @@ function customerAsk() {
   };
 }
 window.customerAsk = customerAsk;
+
+/* ------------------------------------------------------------ reports (spec 2026-12-02 §7)
+ * rangePicker: the pickup-date control on a report page and on a dashboard card
+ * (templates/reports/_range_picker.html). Its config is a json_script (ranges.picker_config):
+ * the current range, each preset's dates today, and how Apply acts. A preset or two days
+ * picked on the inline flatpickr calendar make a draft; nothing changes until Apply.
+ *   mode "navigate": reopen this page with the new dates, keeping Show and sort, page 1.
+ *   mode "post": send `preset` or `start` + `end` to `url`, then reload. */
+function rangePicker(configId) {
+  const config = JSON.parse(document.getElementById(configId).textContent);
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const thisYear = Number(config.today.slice(0, 4));
+  const fresh = () => ({ preset: config.preset === "custom" ? "" : config.preset, start: config.start, end: config.end });
+  return {
+    open: false,
+    busy: false,
+    presets: config.presets,
+    draft: fresh(),
+    _fp: null,
+
+    toggle() {
+      if (this.open) return this.close(true);
+      this.draft = fresh();
+      this.open = true;
+      this.$nextTick(() => {
+        this._calendar();
+        this._place();
+      });
+    },
+    /* Keep the popover inside the window: a card's date button can sit at either edge of
+       the grid, so shift the popover left or right by however much it would overflow. */
+    _place() {
+      const pop = this.$refs.pop;
+      if (!pop) return;
+      pop.style.left = "";
+      const left = pop.offsetParent ? pop.offsetParent.getBoundingClientRect().left : 0;
+      const edge = 16;
+      const right = left + pop.offsetWidth;
+      let shift = 0;
+      if (right > window.innerWidth - edge) shift = window.innerWidth - edge - right;
+      if (left + shift < edge) shift = edge - left;
+      if (shift) pop.style.left = `${shift}px`;
+    },
+    close(refocus = false) {
+      if (!this.open) return;
+      this.open = false;
+      if (refocus) this.$refs.button.focus();
+    },
+    _calendar() {
+      const dates = [this.draft.start, this.draft.end];
+      if (this._fp) {
+        this._fp.setDate(dates, false);
+        this._fp.jumpToDate(this.draft.start);
+        return;
+      }
+      if (typeof window.flatpickr === "undefined") return;
+      this._fp = window.flatpickr(this.$refs.cal, {
+        ...FP_BASE,
+        inline: true,
+        mode: "range",
+        dateFormat: "Y-m-d",
+        defaultDate: dates,
+        onChange: (picked, str, fp) => {
+          const iso = (d) => fp.formatDate(d, "Y-m-d");
+          this.draft = {
+            preset: "",
+            start: picked[0] ? iso(picked[0]) : "",
+            end: picked[1] ? iso(picked[1]) : "",
+          };
+        },
+      });
+    },
+    pickPreset(p) {
+      this.draft = { preset: p.id, start: p.start, end: p.end };
+      if (this._fp) {
+        this._fp.setDate([p.start, p.end], false);
+        this._fp.jumpToDate(p.start);
+      }
+    },
+    /* "Dec 2", with the year only when it isn't this year. */
+    shortDate(iso) {
+      if (!iso) return "";
+      const [y, m, d] = iso.split("-").map(Number);
+      return `${MONTHS[m - 1]} ${d}` + (y === thisYear ? "" : `, ${y}`);
+    },
+    _fields() {
+      return this.draft.preset ? { preset: this.draft.preset } : { start: this.draft.start, end: this.draft.end };
+    },
+    async apply() {
+      if (!this.draft.end) return;
+      if (config.mode === "post") return this._post();
+      const params = new URLSearchParams(window.location.search);
+      ["preset", "start", "end", "page"].forEach((k) => params.delete(k));
+      Object.entries(this._fields()).forEach(([k, v]) => params.set(k, v));
+      window.location.href = `${window.location.pathname}?${params}`;
+    },
+    async _post() {
+      this.busy = true;
+      try {
+        const resp = await fetch(config.url, {
+          method: "POST",
+          headers: { "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
+          body: new URLSearchParams(this._fields()),
+        });
+        if (!resp.ok) throw new Error(resp.statusText);
+        window.location.reload();
+      } catch (e) {
+        this.busy = false;
+        Alpine.store("toast").push({ type: "danger", title: "Could not change the dates" });
+      }
+    },
+  };
+}
+window.rangePicker = rangePicker;
+
+/* reportDetail: the report page (templates/reports/report.html). A row on the table opens a
+ * side panel with every column of that row, read from the page's json_script ("report-rows",
+ * one entry per row on this page, in table order). Esc and the backdrop close it, and focus
+ * goes back to the row. Also holds "Copy link", which copies the page's URL state, and
+ * Export, which fetches the file so the button can show it working and a failure toasts
+ * (the links keep their hrefs, so without JS they still download). */
+function reportDetail() {
+  return {
+    rows: [],
+    current: null,
+    _opener: null,
+    exporting: false,
+
+    init() {
+      const el = document.getElementById("report-rows");
+      this.rows = el ? JSON.parse(el.textContent) : [];
+    },
+    openRow(i) {
+      this.current = this.rows[i] || null;
+      this._opener = document.activeElement;
+      this.$nextTick(() => this.$refs.close && this.$refs.close.focus());
+    },
+    close() {
+      if (!this.current) return;
+      this.current = null;
+      if (this._opener && this._opener.focus) this._opener.focus();
+    },
+    _first() {
+      const cell = this.current && this.current.cells[0];
+      return (cell ? cell.value : "").split(" · ");
+    },
+    get title() {
+      return this._first()[0];
+    },
+    get subtitle() {
+      return this._first().slice(1).join(" · ");
+    },
+    /* Every column, empty ones included (the panel shows those as "None"). */
+    get cells() {
+      return this.current ? this.current.cells : [];
+    },
+    get toneClass() {
+      const tone = this.current && this.current.tone;
+      if (tone === "danger") return "chip-danger";
+      if (tone === "warn") return "chip-warn";
+      return "bg-surface2 text-muted";
+    },
+    async copyLink(link) {
+      const absolute = new URL(link, window.location.origin).href;
+      try {
+        await navigator.clipboard.writeText(absolute);
+        Alpine.store("toast").push({
+          type: "success",
+          title: "Link copied",
+          message: "It opens this report with the same dates, filters and sort.",
+        });
+      } catch (e) {
+        Alpine.store("toast").push({ type: "danger", title: "Could not copy the link" });
+      }
+    },
+    async exportFile(url) {
+      if (this.exporting) return;
+      this.exporting = true;
+      try {
+        const resp = await fetch(url, { credentials: "same-origin" });
+        if (!resp.ok) throw new Error(`The server answered ${resp.status}`);
+        const blob = await resp.blob();
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = href;
+        a.download = exportFilename(resp.headers.get("Content-Disposition")) || "report";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(href), 0);
+      } catch (e) {
+        Alpine.store("toast").push({ type: "danger", title: "Could not export the report", message: "Try again in a moment." });
+      } finally {
+        this.exporting = false;
+      }
+    },
+  };
+}
+window.reportDetail = reportDetail;
+
+/* The file name from a Content-Disposition header: the RFC 5987 `filename*` when present
+ * (Django sends it for non-ASCII names), else the quoted or bare `filename`. */
+function exportFilename(header) {
+  if (!header) return "";
+  const star = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(header);
+  if (star) {
+    try { return decodeURIComponent(star[1].trim()); } catch (e) { /* fall through */ }
+  }
+  const plain = /filename\s*=\s*"([^"]*)"|filename\s*=\s*([^;]+)/.exec(header);
+  return plain ? (plain[1] || plain[2] || "").trim() : "";
+}
+
+/* reportsDashboard: the Reports home (templates/reports/dashboard.html). Cards render on the
+ * server; this holds edit mode over the layout from the page's json_script
+ * (dashboard_config: layout [{key, size}] in order, the "Add a card" catalog, the save URL).
+ * Move, resize and remove change a draft; a card's place and width are CSS order and --span,
+ * so the server markup stays put. Done saves the whole layout and reloads; Cancel drops it.
+ * A card added from the picker shows a placeholder until Done. */
+function reportsDashboard(configId) {
+  const config = JSON.parse(document.getElementById(configId).textContent);
+  const SPANS = { S: 3, M: 4, L: 6, XL: 12 };
+  const reports = {};
+  config.catalog.forEach((g) => g.reports.forEach((r) => { reports[r.key] = r; }));
+  const rendered = new Set(config.layout.map((c) => c.key));
+  const saved = () => config.layout.map((c) => ({ ...c }));
+  return {
+    editing: false,
+    busy: false,
+    layout: saved(),
+    sizes: [
+      { code: "S", name: "small" },
+      { code: "M", name: "medium" },
+      { code: "L", name: "large" },
+      { code: "XL", name: "full width" },
+    ],
+
+    init() {
+      this._onAdd = (e) => this.add(e.detail);
+      window.addEventListener("reports-add-card", this._onAdd);
+    },
+    destroy() {
+      window.removeEventListener("reports-add-card", this._onAdd);
+    },
+    index(key) {
+      return this.layout.findIndex((c) => c.key === key);
+    },
+    has(key) {
+      return this.index(key) >= 0;
+    },
+    sizeOf(key) {
+      const card = this.layout.find((c) => c.key === key);
+      return card ? card.size : "L";
+    },
+    largeOf(key) {
+      return ["L", "XL"].includes(this.sizeOf(key));
+    },
+    place(key) {
+      return { "--span": SPANS[this.sizeOf(key)], order: this.index(key) };
+    },
+    titleOf(key) {
+      return (reports[key] || {}).title || key;
+    },
+    questionOf(key) {
+      return (reports[key] || {}).question || "";
+    },
+    /* Cards added in this edit that the server hasn't drawn yet. */
+    pending() {
+      return this.layout.filter((c) => !rendered.has(c.key));
+    },
+    startEdit() {
+      this.editing = true;
+    },
+    cancel() {
+      this.layout = saved();
+      this.editing = false;
+    },
+    move(key, step) {
+      const i = this.index(key);
+      const j = i + step;
+      if (i < 0 || j < 0 || j >= this.layout.length) return;
+      const next = this.layout.slice();
+      [next[i], next[j]] = [next[j], next[i]];
+      this.layout = next;
+    },
+    resize(key, size) {
+      this.layout = this.layout.map((c) => (c.key === key ? { ...c, size } : c));
+    },
+    remove(key) {
+      this.layout = this.layout.filter((c) => c.key !== key);
+    },
+    add(key) {
+      if (!reports[key]) return;
+      if (!this.has(key)) this.layout = [...this.layout, { key, size: "L" }];
+      this.editing = true;
+      Alpine.store("modal").close();
+    },
+    /* The picker: every report this admin may see, grouped; its Add buttons fire
+       "reports-add-card" because the modal's html sits outside this component. */
+    openCatalog() {
+      const item = (r) => {
+        const action = this.has(r.key)
+          ? '<button type="button" disabled class="shrink-0 min-h-9 px-3 rounded-lg text-[12.5px] font-medium text-muted">On dashboard</button>'
+          : `<button type="button" data-add-card="${escapeHtml(r.key)}" onclick="window.dispatchEvent(new CustomEvent('reports-add-card', { detail: this.dataset.addCard }))" class="shrink-0 min-h-9 px-3.5 rounded-lg ring-1 ring-line bg-surface text-[13px] font-medium text-ink hover:bg-surface2 focus-gold">Add</button>`;
+        return `<div class="flex items-center gap-3 py-2.5 border-t border-line">
+            <div class="flex-1 min-w-0"><div class="text-[13.5px] font-semibold text-ink">${escapeHtml(r.title)}</div>
+            <div class="text-[12.5px] text-muted">${escapeHtml(r.question)}</div></div>${action}</div>`;
+      };
+      const html = config.catalog
+        .map((g) => `<div class="mt-3 text-left"><div class="pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted">${escapeHtml(g.group)}</div>${g.reports.map(item).join("")}</div>`)
+        .join("");
+      Alpine.store("modal").show({
+        title: "Add a card",
+        message: "Every report has a card. New reports show up here when they're added.",
+        html,
+        variant: "gold",
+        confirmText: "Close",
+        showCancel: false,
+      });
+    },
+    async save() {
+      this.busy = true;
+      try {
+        const resp = await fetch(config.layout_url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
+          body: JSON.stringify(this.layout),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) throw new Error(data.error || "");
+        window.location.reload();
+      } catch (e) {
+        this.busy = false;
+        Alpine.store("toast").push({ type: "danger", title: "Could not save the dashboard", message: e.message });
+      }
+    },
+  };
+}
+window.reportsDashboard = reportsDashboard;
+
+/* reportDashboardToggle: "Add to dashboard" / "On the dashboard" on a report page. Reads its
+ * URL and state from data-url and data-on; the label changes in place, no reload. */
+function reportDashboardToggle() {
+  return {
+    on: false,
+    busy: false,
+    url: "",
+    init() {
+      this.on = this.$el.dataset.on === "true";
+      this.url = this.$el.dataset.url;
+    },
+    /* Adding is instant; removing takes the card off every admin's dashboard, so ask. */
+    toggle() {
+      if (!this.on) return this.send();
+      Alpine.store("modal").confirm({
+        title: "Remove from the dashboard?",
+        message: "Remove this card from the dashboard for every admin?",
+        variant: "danger",
+        confirmText: "Remove",
+        onConfirm: () => this.send(),
+      });
+    },
+    async send() {
+      this.busy = true;
+      try {
+        const resp = await fetch(this.url, {
+          method: "POST",
+          headers: { "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) throw new Error(data.error || "");
+        this.on = data.on_dashboard;
+      } catch (e) {
+        Alpine.store("toast").push({ type: "danger", title: "Could not change the dashboard", message: e.message });
+      } finally {
+        this.busy = false;
+      }
+    },
+  };
+}
+window.reportDashboardToggle = reportDashboardToggle;

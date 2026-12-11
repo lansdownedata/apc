@@ -1,0 +1,40 @@
+{% load json_filters %}
+{% comment %}
+  An account order's invoice email, terms, PO and invoice state: the cells of the caller's
+  grid (`contents` keeps them its direct children). `editable` turns the PO into the saving
+  field; the Payment modal passes `user.has_payments_access`, the money card passes nothing
+  (read-only, for the orders the modal skips: no trips yet, or lost). The PO shows once, as
+  its value; only a missing required one adds a chip.
+{% endcomment %}
+<div data-account-billing class="contents">
+  <div>
+    <div class="text-[10.5px] text-muted uppercase tracking-wide font-medium mb-0.5">Invoice goes to</div>
+    <div class="text-ink text-[13px] break-words">{{ billed_group.invoice_email|default:"No invoice email yet" }}</div>
+  </div>
+  <div>
+    <div class="text-[10.5px] text-muted uppercase tracking-wide font-medium mb-0.5">Terms</div>
+    <div class="text-ink text-[13px]">{{ billed_terms }}</div>
+  </div>
+  <div>
+    <div class="text-[10.5px] text-muted uppercase tracking-wide font-medium mb-0.5">PO number</div>
+    {% if editable %}
+    <div x-data="orderPo({ url: '{% url 'order_set_po' lead.pk %}', po: {{ lead.po_number|json_string }} })">
+      <div class="flex items-center gap-1.5">
+        <input type="text" maxlength="64" x-model="po" aria-label="PO number" class="field num w-32 text-[13px]" @keydown.enter.prevent="save()">
+        <button type="button" class="text-[12px] font-medium text-goldd hover:underline focus-visible:underline focus-gold rounded disabled:opacity-50" :disabled="busy" @click="save()">Save</button>
+      </div>
+      {% if billed_group.po_required and not lead.po_number %}
+      <div class="mt-1"><span class="inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-semibold chip-warn">PO missing</span></div>
+      {% endif %}
+    </div>
+    {% else %}
+    <div class="num text-ink text-[13px]">{{ lead.po_number|default:"None" }}</div>
+    {% if billed_group.po_required and not lead.po_number %}<span class="inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-semibold chip-warn">PO missing</span>{% endif %}
+    {% endif %}
+    {% if billed_group.po_required and not lead.po_number %}<p class="text-[11.5px] text-muted mt-1">Can't be invoiced until the PO is entered.</p>{% endif %}
+  </div>
+  <div>
+    <div class="text-[10.5px] text-muted uppercase tracking-wide font-medium mb-0.5">Invoice</div>
+    <div class="text-[13px] font-medium text-slate-500">Not yet invoiced</div>
+  </div>
+</div>

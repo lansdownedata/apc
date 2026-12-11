@@ -28,8 +28,8 @@ def test_booking_intent_flags_the_workspace_and_skips_welcome_touchpoints(staff)
     resp = staff.post(reverse("lead_create"), _contact(intent="booking"))
     lead = Lead.objects.latest("id")
     assert resp.status_code == 302
-    assert resp.url == reverse("lead_detail", args=[lead.pk]) + "?booking=1"
-    assert lead.status == Lead.Status.NEW
+    assert resp.url == reverse("lead_detail", args=[lead.pk])
+    assert lead.status == Lead.Status.DRAFT
     assert not TouchPoint.objects.filter(lead=lead).exists()
 
 

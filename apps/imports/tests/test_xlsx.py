@@ -253,3 +253,7 @@ def test_control_characters_excel_refuses_are_dropped():
     ws = write([row_of(Name="Jo\x0bAnn", Notes="a\x00b\x1fc\nd")])["Contacts"]
     assert ws["A2"].value == "JoAnn"
     assert ws["G2"].value == "abc\nd"
+
+
+def test_spec_with_accepted_values_keeps_its_second_sheet():
+    assert write([]).sheetnames == [SPEC.sheet, "Accepted values"]

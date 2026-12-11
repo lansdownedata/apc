@@ -72,7 +72,7 @@ def test_card_states_none_invited_active_revoked(staff_client, outbound_on):
     )
     card = _card(_profile(staff_client, active.contact))
     assert "Active" in card
-    assert "Signed up on their own Nov 12, 2026. Last signed in Nov 20 at 2:14 PM EST." in card
+    assert "Signed up on their own Nov 12, 2026. Last signed in Nov 20 at 14:14 EST." in card
     assert "Send password reset" in card
     assert "Revoke access" in card
     assert reverse("customer_reset", args=[active.contact.pk]) in card

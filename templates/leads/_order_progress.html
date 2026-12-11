@@ -1,0 +1,17 @@
+{% comment %}
+  leads/_order_progress.html — three completion indicators under the order header.
+  Requires `progress_items`: (key, label, state) rows built from leads.services.completion
+  (customer / trips / payment), each state "done", "open" or "warn". Icon and weight
+  carry the state; no boxes or dividers.
+{% endcomment %}
+<ul data-progress-row class="flex flex-wrap items-center gap-x-6 gap-y-1.5 mb-4 px-1 text-[12.5px]">
+  {% for key, label, state in progress_items %}
+  <li data-progress="{{ key }}" data-state="{{ state }}"
+      class="flex items-center gap-1.5 {% if state == 'done' %}text-muted{% elif state == 'warn' %}font-semibold text-ink{% else %}text-ink{% endif %}">
+    {% if state == "done" %}<i class="ti ti-circle-check text-[16px] text-goldd" aria-hidden="true"></i><span class="sr-only">Done: </span>
+    {% elif state == "warn" %}<i class="ti ti-circle text-[16px] text-gold" aria-hidden="true"></i><span class="sr-only">Needs attention: </span>
+    {% else %}<i class="ti ti-circle text-[16px] text-muted/60" aria-hidden="true"></i><span class="sr-only">Not done: </span>{% endif %}
+    {{ label }}
+  </li>
+  {% endfor %}
+</ul>

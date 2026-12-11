@@ -646,6 +646,9 @@ def test_edit_endpoint_updates_and_redirects(accountant) -> None:
 
 def test_replace_endpoint_creates_new_and_highlights_it(accountant) -> None:
     old = _made(accountant, number="1042")
+    for line in old.lines.select_related("reservation__lead"):
+        line.reservation.lead.po_number = ""  # the invoice's PO had filled it
+        line.reservation.lead.save(update_fields=["po_number"])
     url = reverse("billing_invoice_replace", args=[old.pk])
     missing = accountant.post(url, {"reason": "  ", "invoice_date": "2026-11-05"})
     assert missing.status_code == 400

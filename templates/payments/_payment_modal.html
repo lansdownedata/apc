@@ -1,0 +1,59 @@
+{% load json_filters %}
+{% comment %}
+  payments/_payment_modal.html — the order header's Payment button and the panel behind it
+  (spec 2026-12-04 §5.5). The quote workspace and the order page both include it in their
+  header. The button's label is the order's payment choice (payments.reports.payment_summary);
+  the panel holds payments/_payment_setup.html. Endpoints that change the choice answer
+  {label, state}, and `refresh` puts them on the button without a reload. Anything can open
+  the panel with the window event `payment-open`.
+
+  From the first trip onward and never on a lost order. The panel is in the DOM at load
+  (x-show) like the other form-bearing modals. z-[58]: the trip editor's layer, under the
+  shared confirm modal (60) that the bill-to picker opens on top of it, so Escape there
+  closes only that.
+  Requires from the view: payment_label, payment_state and what _payment_setup.html needs.
+{% endcomment %}
+{% if reservations and lead.status != 'lost' %}
+<div x-data="paymentModal({
+       label: {{ payment_label|json_string }},
+       state: {{ payment_state|json_string }},
+       awaiting: {{ lead.awaiting_billing_account|yesno:'true,false' }},
+       urls: {% if user.has_payments_access %}{
+         awaiting: '{% url 'order_awaiting_account' lead.pk %}',
+         saveCard: '{% url 'order_save_card' lead.pk %}'
+       }{% else %}{}{% endif %}
+     })"
+     @payment-open.window="open = true">
+  <button type="button" data-payment-button @click="open = true" aria-haspopup="dialog"
+          class="btn-ghost inline-flex items-center gap-1.5 text-[12.5px] font-medium {% if payment_state == 'unset' %}text-muted{% else %}text-ink{% endif %} rounded-lg px-3 py-1.5 ring-1 ring-line bg-surface hover:bg-black/5 focus-gold"
+          :class="{ 'text-muted': state === 'unset', 'text-ink': state !== 'unset' }">
+    <i class="ti ti-credit-card text-[14px]"></i>
+    <span x-text="label">{{ payment_label }}</span>
+    <span x-show="state !== 'set'" {% if payment_state == 'set' %}x-cloak{% endif %} class="h-1.5 w-1.5 rounded-full bg-gold" aria-hidden="true"></span>
+  </button>
+
+  <div x-show="open" x-cloak
+       class="fixed inset-0 z-[58] flex items-end sm:items-center justify-center p-0 sm:p-4"
+       x-transition.opacity
+       role="dialog" aria-modal="true" aria-labelledby="payment-modal-title"
+       @keydown.escape.window="open && !$store.modal.open && (open = false)">
+    <div class="modal-overlay absolute inset-0" @click.self="open = false"></div>
+    <div class="relative bg-surface rounded-t-2xl sm:rounded-2xl w-full sm:max-w-lg max-h-[94vh] overflow-y-auto shadow-2xl pop text-left">
+      <div class="flex items-center gap-3 px-6 py-5 border-b border-line bg-surface2">
+        <span class="w-9 h-9 rounded-xl grid place-items-center bg-goldl text-goldd shrink-0">
+          <i class="ti ti-credit-card text-[18px]"></i>
+        </span>
+        <div class="min-w-0">
+          <h2 id="payment-modal-title" class="font-display text-[19px] font-semibold text-ink tracking-tight">Payment</h2>
+          <p class="text-[12px] text-muted truncate"><span class="num">{{ lead.quote_no }}</span> &middot; <span x-text="label">{{ payment_label }}</span></p>
+        </div>
+        <button type="button" class="ml-auto text-muted hover:text-ink transition-colors focus-gold rounded"
+                @click="open = false" aria-label="Close">
+          <i class="ti ti-x text-[18px]"></i>
+        </button>
+      </div>
+      {% include "payments/_payment_setup.html" %}
+    </div>
+  </div>
+</div>
+{% endif %}

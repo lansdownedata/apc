@@ -330,13 +330,13 @@ def test_board_shows_a_state_icon_and_a_compact_pill(logged_in_client):
     resp = logged_in_client.get(reverse("dispatch_board"), {"day": DAY.isoformat()})
     html = resp.content.decode()
     assert 'title="Flight verified"' in html
-    # 21:35 UTC in the airport's zone — 5:35 PM in summer, 4:35 PM once DAY is past DST.
+    # 21:35 UTC in the airport's zone: 17:35 in summer, 16:35 once DAY is past DST.
     local = datetime.combine(DAY, time(21, 35), tzinfo=UTC).astimezone(ZoneInfo("America/New_York"))
-    assert f"UA 123 · {local:%-I:%M %p}<" in html  # compact: no tz abbreviation on the board
+    assert f"UA 123 · Lands {local:%H:%M}<" in html  # compact: no tz abbreviation on the board
     # The pill's title tooltip legitimately carries the full "Arrives ... EDT" detail text —
     # only the *visible* label must drop the abbreviation, i.e. the full (non-compact) label
     # must never be what's rendered inside the pill's <span>.
-    assert f"{local:%-I:%M %p} {local.tzname()}<" not in html
+    assert f"{local:%H:%M} {local.tzname()}<" not in html
 
 
 def test_board_tints_delayed_and_cancelled_rows(logged_in_client):
@@ -378,4 +378,39 @@ def test_board_shows_pacific_abbrev_when_the_trip_is_not_eastern(logged_in_clien
     _trip(pickup_time=time(7, 30), pickup_timezone="America/Los_Angeles")
     body = logged_in_client.get(reverse("dispatch_board"), {"day": DAY.isoformat()}).content
     abbrev = datetime.combine(DAY, time(7, 30), tzinfo=ZoneInfo("America/Los_Angeles")).tzname()
-    assert f"7:30 AM {abbrev}".encode() in body  # PDT or PST, whichever DAY falls in
+    assert f"07:30 {abbrev}".encode() in body  # PDT or PST, whichever DAY falls in
+
+
+# --- fix round 1: named places keep their name on the board -------------------------------
+
+
+def _named_ends(trip):
+    """Name both ends the way the editor's place picker now stores them (feedback A4)."""
+    pickup, dropoff = trip.stops.order_by("sequence")[:: len(trip.stops.all()) - 1]
+    pickup.name, pickup.address = "The Hay-Adams", "800 16th Street Northwest, Washington, DC"
+    dropoff.name, dropoff.address = "Union Station", "50 Massachusetts Ave NE, Washington, DC"
+    pickup.save()
+    dropoff.save()
+
+
+def test_the_route_shows_each_place_name_before_its_address(logged_in_client):
+    trip = _trip()
+    _named_ends(trip)
+    other = _trip(pickup_time=time(9, 0))
+    row = _row_html(logged_in_client, trip)
+    assert '<span class="truncate">The Hay-Adams</span>' in row
+    assert '<span class="truncate">Union Station</span>' in row
+    assert 'title="The Hay-Adams → Union Station"' in row
+    assert "the hay-adams" in row and "800 16th street northwest" in row, "both searchable"
+    plain = _row_html(logged_in_client, other)
+    first = other.stops.order_by("sequence").first()
+    assert f'<span class="truncate">{first.address}</span>' in plain
+
+
+def test_named_places_add_no_queries_to_the_board(logged_in_client, django_assert_max_num_queries):
+    for hour in range(8, 20):
+        trip = _trip(pickup_time=time(hour, 0))
+        _named_ends(trip)
+        services.assign_direct(trip, VendorFactory(), payout=Decimal("100.00"))
+    with django_assert_max_num_queries(23):  # the same bound as the unnamed board above
+        logged_in_client.get(reverse("dispatch_board"), {"day": DAY.isoformat()})

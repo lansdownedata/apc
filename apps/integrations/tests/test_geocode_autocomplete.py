@@ -147,7 +147,7 @@ def test_autocomplete_adds_soft_viewbox_when_biased(settings):
     # box built around the center: "<lon-R>,<lat+R>,<lon+R>,<lat-R>"
     assert p["viewbox"] == "-78.2,39.7,-76.7,38.2"
     assert p["limit"] == 20 and p["dedupe"] == 1 and p["normalizecity"] == 1
-    for forbidden in ("countrycodes", "bounded", "importancesort"):
+    for forbidden in ("bounded", "importancesort"):
         assert forbidden not in p
 
 
@@ -237,3 +237,111 @@ def test_decompose_falls_back_to_full_state_without_code(settings):
     r = _one(settings, item)
     assert r["state"] == "Virginia"  # no code → full name unchanged
     assert r["country"] == "United States of America"
+
+
+def _search(**kwargs):
+    with mock.patch("apps.integrations.geocoding.requests.get") as g:
+        g.return_value.status_code = 200
+        g.return_value.json.return_value = [POI]
+        autocomplete("hilton paris", **kwargs)
+    return _params_of(g)
+
+
+def test_autocomplete_is_us_only_by_default(settings):
+    settings.LOCATIONIQ_API_KEY = "k"
+    p = _search(lat=38.95, lon=-77.45)
+    assert p["countrycodes"] == "us"
+    assert "viewbox" in p
+
+
+def test_international_search_is_worldwide_and_unbiased(settings):
+    settings.LOCATIONIQ_API_KEY = "k"
+    p = _search(lat=38.95, lon=-77.45, international=True)
+    assert "countrycodes" not in p
+    assert "viewbox" not in p
+
+
+def test_us_only_and_worldwide_results_cache_separately(settings):
+    settings.LOCATIONIQ_API_KEY = "k"
+    with mock.patch("apps.integrations.geocoding.requests.get") as g:
+        g.return_value.status_code = 200
+        g.return_value.json.return_value = [POI]
+        autocomplete("heathrow cache probe")
+        autocomplete("heathrow cache probe", international=True)
+    assert g.call_count == 2
+
+
+def _view_params(client, **query):
+    client.force_login(UserFactory())
+    with mock.patch("apps.integrations.geocoding.requests.get") as g:
+        g.return_value.status_code = 200
+        g.return_value.json.return_value = [POI]
+        client.get(reverse("integrations:geocode_autocomplete"), query)
+    return _params_of(g)
+
+
+def test_view_defaults_to_us_only(client, settings, no_airports):
+    settings.LOCATIONIQ_API_KEY = "k"
+    assert _view_params(client, q="paris view default")["countrycodes"] == "us"
+
+
+def test_view_passes_intl_through(client, settings, no_airports):
+    settings.LOCATIONIQ_API_KEY = "k"
+    assert "countrycodes" not in _view_params(client, q="paris view intl", intl="1")
+
+
+# --- fix wave C (M-5): a US result without a state code still gets the two letters ---------
+
+DC_POI = {
+    "place_id": "778",
+    "lat": "38.9165",
+    "lon": "-77.0453",
+    "class": "tourism",
+    "type": "hotel",
+    "display_name": "Washington Hilton, 1919, Connecticut Avenue Northwest, Washington, "
+    "District of Columbia, 20009, USA",
+    "address": {
+        "name": "Washington Hilton",
+        "house_number": "1919",
+        "road": "Connecticut Avenue Northwest",
+        "city": "Washington",
+        "state": "District of Columbia",
+        "postcode": "20009",
+        "country": "United States of America",
+        "country_code": "us",
+    },
+}
+
+
+def test_a_us_result_without_a_state_code_takes_it_from_the_state_name(settings):
+    r = _one(settings, DC_POI)
+    assert (r["city"], r["state"], r["postal"]) == ("Washington", "DC", "20009")
+    item = {**STREET_HW, "address": {**STREET_HW["address"], "state": "massachusetts"}}
+    del item["address"]["state_code"]
+    assert _one(settings, item, q="beacon")["state"] == "MA"
+
+
+def test_a_us_result_with_a_state_code_keeps_the_code(settings):
+    item = {**DC_POI, "address": {**DC_POI["address"], "state_code": "dc"}}
+    assert _one(settings, item)["state"] == "DC"
+    assert _one(settings, STREET_HW, q="spruce")["state"] == "VA"
+
+
+def test_a_result_outside_the_us_keeps_its_region_name(settings):
+    london = {
+        **DC_POI,
+        "display_name": "The Savoy, Strand, London, England, WC2R 0EZ, United Kingdom",
+        "address": {
+            "name": "The Savoy",
+            "road": "Strand",
+            "city": "London",
+            "state": "England",
+            "postcode": "WC2R 0EZ",
+            "country": "United Kingdom",
+            "country_code": "gb",
+        },
+    }
+    r = _one(settings, london)
+    assert (r["state"], r["country"]) == ("England", "GB")
+    georgia = {**london, "address": {**london["address"], "state": "Georgia"}}
+    assert _one(settings, georgia, q="tbilisi")["state"] == "Georgia", "named like a US state"

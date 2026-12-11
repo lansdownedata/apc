@@ -6,6 +6,7 @@
 <div x-data x-show="$store.modal.open" x-cloak
      class="fixed inset-0 z-[60] flex items-center justify-center p-4"
      x-transition.opacity
+     @keydown.escape.window.capture="$store.modal.open && markEscapeLayer($event, 60)"
      @keydown.escape.window="$store.modal.open && $store.modal.cancel()">
   <div class="modal-overlay absolute inset-0" @click="$store.modal.cancel()"></div>
 

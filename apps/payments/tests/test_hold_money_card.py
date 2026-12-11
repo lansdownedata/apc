@@ -81,7 +81,7 @@ def test_money_card_shows_the_hold_line_in_the_trips_zone(client):
 
     assert card["hold_state"] == "placed"
     assert card["hold_tz_label"] == "PST"
-    assert "Cleaning hold $500.00 · Visa ••4242 · placed Nov 8, 3:02 AM PST" in body
+    assert "Cleaning hold $500.00 · Visa ••4242 · placed Nov 8, 03:02 PST" in body
 
 
 def test_the_card_falls_back_to_the_plans_when_the_row_has_none():
@@ -208,7 +208,7 @@ def test_the_quote_workspace_shows_the_line_too(client):
 
     body = client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
 
-    assert "Cleaning hold $500.00 · Visa ••4242 · placed Nov 8, 3:02 AM PST — released" in body
+    assert "Cleaning hold $500.00 · Visa ••4242 · placed Nov 8, 03:02 PST — released" in body
 
 
 def test_a_held_order_shows_the_fee_acknowledgment_state(client):

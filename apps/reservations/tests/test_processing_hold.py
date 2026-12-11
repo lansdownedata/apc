@@ -428,7 +428,7 @@ def test_pane_shows_the_hold_sentence(client, agent):
     body = client.get(reverse("processing"), {"trip": trip.pk, "view": "processed"})
     body = body.content.decode()
     local = timezone.localtime(hold.captured_at, ZoneInfo(trip.pickup_timezone))
-    stamp = f"{local:%b} {local.day}, {local:%-I:%M %p} {local.tzname()}"
+    stamp = f"{local:%b} {local.day}, {local:%H:%M} {local.tzname()}"
     assert f"Cleaning hold captured $250.00 on {stamp}." in body
     assert "is on the card" not in body
 
@@ -526,7 +526,7 @@ def test_history_shows_when_the_hold_was_captured_not_placed(client, agent):
 
     def clock(moment):
         local = timezone.localtime(moment, ZoneInfo(trip.pickup_timezone))
-        return f"{local:%b} {local.day}, {local:%-I:%M %p}"
+        return f"{local:%b} {local.day}, {local:%H:%M}"
 
     charges = body.split("Charges on this trip", 1)[1].split("History", 1)[0]
     assert clock(hold.captured_at) in charges

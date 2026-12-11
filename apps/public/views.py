@@ -338,8 +338,9 @@ def _locationiq_venue_results(q: str) -> list[dict]:
     NOT enough on its own: probed 2026-09-06, "Red Roof Inn Leesburg Va" comes back in
     exactly the same order with and without it — Marion, Chesapeake and Virginia Beach
     first, Fredericksburg tenth. Keeping the API's own first eight showed a Loudoun
-    couple nothing inside 200 miles. Sorting, not filtering: a destination wedding is
-    rare but real, and it should sit at the bottom rather than vanish.
+    couple nothing inside 200 miles. Sorting, not filtering, within the US: a far-off
+    destination wedding still sits at the bottom. A venue abroad does not appear at all —
+    the search is US-only (2026-12-03), since All Pro Charter runs no trips abroad.
     """
     lat, lon = settings.ADDRESS_BIAS_CENTER
     rows = []

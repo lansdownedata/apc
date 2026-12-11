@@ -26,6 +26,7 @@ from django.template.defaultfilters import floatformat
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.core.clock import staff_datetime
 from apps.leads.models import CustomerFeedback, Lead
 from apps.messaging import rendering, sender
 from apps.messaging.models import Review, TouchPoint
@@ -207,7 +208,7 @@ def complaint_rows(since, until) -> list[dict]:
                 "quote_no": lead.quote_no,
                 "customer": lead.contact.name,
                 "url": f"{_url('processing')}?trip={trip.pk}",
-                "trip": format_local(trip.pickup_at, "M j, g:i A") if trip.pickup_at else "",
+                "trip": format_local(trip.pickup_at) if trip.pickup_at else "",
                 "covered_by": covered.provider_name if covered else "Not covered",
                 "severity": issue.get_severity_display(),
                 "note": issue.note,
@@ -264,7 +265,7 @@ def send_complaint_report(now=None) -> int:
             context,
             {
                 "new_complaints": rendering.counted(len(rows), "new customer complaint"),
-                "period_start": rendering.format_date(context["since"], "D M j, g:i A"),
+                "period_start": staff_datetime(timezone.localtime(context["since"]), "D M j,"),
             },
         )
         if not result.sent:

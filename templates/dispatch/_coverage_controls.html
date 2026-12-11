@@ -1,3 +1,4 @@
+{% load time_filters %}
 {% comment %}
   dispatch/_coverage_controls.html — who is covering this trip, and how to change it.
 
@@ -90,7 +91,7 @@
         <p class="text-[11.5px] text-rose-700 mt-1"><i class="ti ti-shield-x text-[13px]"></i> {{ assignment_insurance.alert }} for this trip's date</p>
       {% endif %}
       {% if assignment.insurance_override %}
-        <p class="text-[11.5px] text-muted mt-0.5">Insurance warning overridden by {{ assignment.insurance_override_by.get_full_name|default:assignment.insurance_override_by|default:"someone" }} · {{ assignment.insurance_override_at|date:"M j, g:i A" }}</p>
+        <p class="text-[11.5px] text-muted mt-0.5">Insurance warning overridden by {{ assignment.insurance_override_by.get_full_name|default:assignment.insurance_override_by|default:"someone" }} · {{ assignment.insurance_override_at|staff_datetime }}</p>
       {% endif %}
     </div>
 
@@ -120,8 +121,8 @@
         {% include "components/searchable_select.html" with name="vendor_driver" field_id="cov-driver-pick" rich_options=vendor_driver_options selected=selected_vendor_driver empty_label="Not on file yet" placeholder="Search or type a new name…" create_url=vendor_driver_create_url %}
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <input type="tel" name="driver_cell" placeholder="Driver cell" class="field text-[13px]"
-               value="{{ assignment.driver_cell }}">
+        <phone-input name="driver_cell" value="{{ assignment.driver_cell }}" placeholder="Driver cell"
+                     aria-label="Driver cell" input-class="field text-[13px]"></phone-input>
         <input type="text" name="vehicle_number" placeholder="Vehicle #" class="field text-[13px]"
                value="{{ assignment.vehicle_number }}">
       </div>

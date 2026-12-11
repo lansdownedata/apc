@@ -17,6 +17,7 @@ from django.views.decorators.http import require_POST
 
 from apps.accounts.permissions import owner_admin_required
 from apps.addresses.models import Venue
+from apps.core.clock import staff_clock
 from apps.dispatch.models import DispatchAlertConfig, DispatchException
 from apps.fleet.forms import RenewalTypeForm
 from apps.fleet.models import RenewalType
@@ -433,17 +434,11 @@ def messages_list(request: HttpRequest) -> HttpResponse:
     )
 
 
-def _clock(value: time) -> str:
-    """9 PM, 7:30 AM: the way the header and the picker read a time."""
-    text = value.strftime("%I:%M %p").lstrip("0")
-    return text.replace(":00", "")
-
-
 def quiet_hours_label(config: NotificationConfig) -> str:
     """The Messages header text for the saved window; equal ends mean it is off."""
     if config.quiet_start == config.quiet_end:
         return "Quiet hours off"
-    return f"Quiet hours {_clock(config.quiet_start)} to {_clock(config.quiet_end)}"
+    return f"Quiet hours {staff_clock(config.quiet_start)} to {staff_clock(config.quiet_end)}"
 
 
 def _parse_clock(raw: str) -> time | None:

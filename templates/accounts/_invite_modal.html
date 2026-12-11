@@ -36,11 +36,11 @@ Escape and backdrop-click close it, matching the shared component's behaviour.
         <span class="text-[11px] text-slate-400 mt-1 block">This is also their sign-in username.</span>
       </label>
 
-      <label class="block">
-        <span class="text-[11.5px] font-medium text-muted">Mobile number</span>
-        <div class="mt-1.5">{{ invite_form.phone }}</div>
+      <div>
+        <label for="f-invite-phone" class="block text-[11.5px] font-medium text-muted">Mobile number</label>
+        <phone-input name="phone" field-id="f-invite-phone" required input-class="field" class="mt-1.5"></phone-input>
         <span class="text-[11px] text-slate-400 mt-1 block">Sign-in codes are texted here.</span>
-      </label>
+      </div>
 
       <label class="block">
         <span class="text-[11.5px] font-medium text-muted">Role</span>

@@ -11,6 +11,7 @@ from django.conf import settings
 from django.utils import dateformat
 
 from apps.contacts.models import Contact
+from apps.core.clock import staff_datetime
 
 from . import services
 from .models import CustomerAccount
@@ -76,7 +77,7 @@ def access_for(contact: Contact) -> dict:
         )
     if status == CustomerAccount.Status.ACTIVE and account.last_login:
         seen = account.last_login.astimezone(zone)
-        clock = dateformat.format(seen, "M j \\a\\t g:i A")
+        clock = staff_datetime(seen, "M j \\a\\t")
         line += f" Last signed in {clock} {seen.tzname()}."
 
     inviting = status in ("none", CustomerAccount.Status.REVOKED)

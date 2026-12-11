@@ -18,11 +18,12 @@ def directory(scope: str, q: str) -> QuerySet[Contact]:
     `customers` keeps contacts with a lead: every stranger who texts the main business
     number becomes a Contact, and a contact with no lead has nothing the directory's
     columns are for. Exists, NOT .filter(leads__isnull=False) — the latter joins the leads
-    table and lists a three-quote customer three times.
+    table and lists a three-quote customer three times. A draft is not a lead yet, so a
+    contact with only a draft stays out.
     """
     contacts = Contact.objects.all()
     if clean_scope(scope) != "all":
-        contacts = contacts.filter(Exists(Lead.objects.filter(contact=OuterRef("pk"))))
+        contacts = contacts.filter(Exists(Lead.objects.real().filter(contact=OuterRef("pk"))))
     q = (q or "").strip()
     if q:
         # Same matching rule as the booking modal's type-ahead — see ContactManager.search.

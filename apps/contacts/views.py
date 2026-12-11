@@ -15,6 +15,7 @@ from django.db.models import (
     DecimalField,
     Max,
     OuterRef,
+    Q,
     Subquery,
     Sum,
     Value,
@@ -61,6 +62,8 @@ def _search_row(contact: Contact, leads: int) -> dict[str, object]:
 # Sentinel so contacts with no activity sort last (None isn't orderable against datetimes).
 _NO_ACTIVITY = datetime.min.replace(tzinfo=UTC)
 _LTV_FIELD = DecimalField(max_digits=12, decimal_places=2)
+# A contact's leads, drafts left out, as an aggregate filter on the `leads` join.
+_REAL_LEAD = ~Q(leads__status=Lead.Status.DRAFT)
 
 
 @login_required
@@ -80,15 +83,17 @@ def contact_list(request: HttpRequest) -> HttpResponse:
     # multiply rows.
     scope = selectors.clean_scope(request.GET.get("scope", "customers"))
     query = request.GET.get("q", "").strip()
+    # A draft's lead row counts for nothing: `_REAL_LEAD` keeps it out of each aggregate on
+    # the same join, so excluding it adds no query and no row.
     contacts = selectors.directory(scope, query).annotate(
-        trips=Count("leads__reservations", distinct=True),
+        trips=Count("leads__reservations", distinct=True, filter=_REAL_LEAD),
         lifetime_value=Coalesce(
             Subquery(booked_ltv, output_field=_LTV_FIELD),
             Value(Decimal("0.00"), output_field=_LTV_FIELD),
         ),
-        last_lead_at=Max("leads__updated_at"),
+        last_lead_at=Max("leads__updated_at", filter=_REAL_LEAD),
         last_message_at=Max("conversation__messages__created_at"),
-        latest_lead_id=Max("leads__id"),
+        latest_lead_id=Max("leads__id", filter=_REAL_LEAD),
     )
 
     rows = list(contacts)
@@ -132,7 +137,7 @@ def contact_search(request: HttpRequest) -> JsonResponse:
     rows = (
         Contact.objects.search(request.GET.get("q", ""))
         .select_related("company")
-        .annotate(lead_count=Count("leads", distinct=True))
+        .annotate(lead_count=Count("leads", distinct=True, filter=_REAL_LEAD))
         .order_by("name")[:SEARCH_LIMIT]
     )
     match = Contact.objects.find_match(
@@ -141,7 +146,7 @@ def contact_search(request: HttpRequest) -> JsonResponse:
     return JsonResponse(
         {
             "results": [_search_row(c, c.lead_count) for c in rows],
-            "match": _search_row(match, match.leads.count()) if match else None,
+            "match": _search_row(match, match.leads.real().count()) if match else None,
         }
     )
 
@@ -213,7 +218,8 @@ def contact_detail(request: HttpRequest, pk: int) -> HttpResponse:
         pk=pk,
     )
     leads = list(
-        contact.leads.select_related("payment")
+        contact.leads.real()
+        .select_related("payment")
         .prefetch_related("reservations")
         .annotate(trip_count=Count("reservations"))
         .order_by("-id")
@@ -373,12 +379,9 @@ def company_detail(request: HttpRequest, pk: int) -> HttpResponse:
         lead__contact__company=company, lead__status=Lead.Status.BOOKED
     ).aggregate(total=Sum("quote_total"))["total"] or Decimal("0.00")
     orders = Lead.objects.filter(contact__company=company, status=Lead.Status.BOOKED).count()
-    trips = (
-        Lead.objects.filter(contact__company=company).aggregate(n=Count("reservations"))["n"] or 0
-    )
-    leads = list(
-        Lead.objects.filter(contact__company=company).select_related("contact").order_by("-id")[:10]
-    )
+    theirs = Lead.objects.real().filter(contact__company=company)
+    trips = theirs.aggregate(n=Count("reservations"))["n"] or 0
+    leads = list(theirs.select_related("contact").order_by("-id")[:10])
     return render(
         request,
         "contacts/company_detail.html",

@@ -196,7 +196,7 @@ HOLD_ON_CARD = (
 )
 
 
-def _refuse_to_account(lead, group: AccountGroup, po_number: str, *, locked: bool = False) -> None:
+def _refuse_to_account(lead, group: AccountGroup, *, locked: bool = False) -> None:
     """Every rule that keeps an order off an account. Run before the Stripe calls and again
     under the lock (`locked`), so a payment landing in between is still caught.
 
@@ -234,8 +234,6 @@ def _refuse_to_account(lead, group: AccountGroup, po_number: str, *, locked: boo
         raise BillingError(f"{HOLD_ON_CARD} Try again.")
     if group.pk not in {g.pk for g in selectors.groups_for_lead(lead)}:
         raise BillingError(f"{group.name} isn't one of this customer's billing groups.")
-    if group.po_required and not po_number:
-        raise BillingError(f"{group.name} needs a PO number on every order.")
     if ledger.order_balances(lead)["collected"] > 0:
         raise BillingError("Refund what was collected first, then bill to account.")
     if TripReview.objects.filter(reservation__lead=lead, processed_at__isnull=False).exists():
@@ -258,7 +256,7 @@ def bill_to_account(lead, group: AccountGroup, *, po_number: str, user) -> objec
     from apps.payments import services as payments
 
     po_number = (po_number or "").strip()
-    _refuse_to_account(lead, group, po_number)
+    _refuse_to_account(lead, group)
     try:
         # An account order is never held (APC-95): its cleaning hold goes first.
         holds.release_hold(lead, reason="billed to an account")
@@ -270,10 +268,29 @@ def bill_to_account(lead, group: AccountGroup, *, po_number: str, user) -> objec
         raise BillingError(str(exc)) from exc
     with transaction.atomic():
         lead = _locked_lead(lead)
-        _refuse_to_account(lead, group, po_number, locked=True)
+        _refuse_to_account(lead, group, locked=True)
         lead.billing_group, lead.po_number = group, po_number
-        lead.save(update_fields=["billing_group", "po_number", "updated_at"])
+        # The account it was waiting on is here (spec 2026-12-04 §5.5).
+        lead.awaiting_billing_account = False
+        lead.save(
+            update_fields=["billing_group", "po_number", "awaiting_billing_account", "updated_at"]
+        )
         transaction.on_commit(lambda: _resync_tasks(lead))
+    return lead
+
+
+def set_po_number(lead, po_number: str, *, user) -> object:
+    """Enter or change the PO on an order billed to an account, at any time.
+
+    A group that requires a PO never blocks billing; the PO is chased on the order and
+    must be there before the invoice goes out.
+    """
+    with transaction.atomic():
+        lead = _locked_lead(lead)
+        if lead.billing_group_id is None:
+            raise BillingError("This order isn't billed to an account.")
+        lead.po_number = (po_number or "").strip()[:64]
+        lead.save(update_fields=["po_number", "updated_at"])
     return lead
 
 

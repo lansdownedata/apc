@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 
+from apps.core.clock import staff_datetime
 from apps.integrations.podium import describe_error
 
 from .models import Delivery, TouchPoint
@@ -42,8 +43,7 @@ class HistoryRow:
 
 def _when_display(when: datetime, zone_name: str) -> str:
     local = when.astimezone(ZoneInfo(zone_name or settings.TIME_ZONE))
-    stamp = f"{local:%b} {local.day}, {local:%-I:%M %p}"
-    return f"{stamp} {local.tzname()}"
+    return f"{staff_datetime(local)} {local.tzname()}"
 
 
 def _trip_label(res) -> str:

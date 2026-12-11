@@ -350,7 +350,7 @@ def _cancelled(status=TS.CANCELLED, covid=True, **kwargs):
     )
 
 
-LINE = "Cancelled · COVID-19 — Flight grounded · Dana Reyes, Nov 3, 9:15 AM EST"
+LINE = "Cancelled · COVID-19 — Flight grounded · Dana Reyes, Nov 3, 09:15 EST"
 
 
 def test_cancel_line_in_the_drawer(logged_in_client):
@@ -373,14 +373,14 @@ def test_cancel_line_on_the_quote_workspace(logged_in_client):
 def test_cancel_line_names_covid_only_when_ticked(logged_in_client):
     trip = _cancelled(covid=False)
     body = _text(_panel(logged_in_client, trip).content.decode())
-    assert "Cancelled — Flight grounded · Dana Reyes, Nov 3, 9:15 AM EST" in body
+    assert "Cancelled — Flight grounded · Dana Reyes, Nov 3, 09:15 EST" in body
     assert "COVID-19" not in body
 
 
 def test_cancel_line_for_a_no_show_in_the_trip_zone(logged_in_client):
     trip = _cancelled(status=TS.NO_SHOW, covid=False, pickup_timezone="America/Los_Angeles")
     body = _text(_panel(logged_in_client, trip).content.decode())
-    assert "No Show — Flight grounded · Dana Reyes, Nov 3, 6:15 AM PST" in body
+    assert "No Show — Flight grounded · Dana Reyes, Nov 3, 06:15 PST" in body
 
 
 def test_no_cancel_line_on_a_live_trip(logged_in_client):

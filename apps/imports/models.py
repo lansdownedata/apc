@@ -15,6 +15,7 @@ class ImportRun(TimeStampedModel):
     class Screen(models.TextChoices):
         CONTACTS = "contacts", "Contacts"
         VENDORS = "vendors", "Vendors"
+        REPORTS = "reports", "Reports"
 
     class Status(models.TextChoices):
         PREVIEWED = "previewed", "Preview"

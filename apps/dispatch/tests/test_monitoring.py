@@ -500,11 +500,11 @@ def test_exceptions_email_shows_each_pickup_in_its_own_zone():
     (msg,) = mail.outbox
     html = msg.alternatives[0][0]
     for body in (msg.body, html):
-        assert "Mon Nov 9, 9:01 PM PST" in body
-        assert "Tue Nov 10, 2:31 AM" in body
+        assert "Mon Nov 9, 21:01 PST" in body
+        assert "Tue Nov 10, 02:31" in body
         assert "EST" not in body  # Eastern is TIME_ZONE: no label, as on the other reports
-        assert "12:01 AM" not in body
-        assert "5:01 AM" not in body
+        assert "00:01" not in body
+        assert "05:01" not in body
 
 
 def test_exceptions_tray_detail_shows_the_trip_local_pickup_labelled_when_not_eastern():
@@ -513,8 +513,8 @@ def test_exceptions_tray_detail_shows_the_trip_local_pickup_labelled_when_not_ea
     notes = Notification.objects.filter(kind=Notification.Kind.DISPATCH_EXCEPTION)
     la_note = notes.get(lead=la.lead)
     east_note = notes.get(lead=east.lead)
-    assert la_note.detail.endswith("pickup Nov 9, 9:01 PM PST")
-    assert east_note.detail.endswith("pickup Nov 10, 2:31 AM")
+    assert la_note.detail.endswith("pickup Nov 9, 21:01 PST")
+    assert east_note.detail.endswith("pickup Nov 10, 02:31")
 
 
 def test_a_critical_alert_has_no_em_dash(mailoutbox):

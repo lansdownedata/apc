@@ -71,18 +71,28 @@ def test_a_payments_user_bills_an_order_to_a_group(cashier):
 
     resp = _to_account(cashier, lead, group, po="4471")
 
-    assert resp.json() == {"ok": True}
+    assert resp.json() == {
+        "ok": True,
+        "label": "On account · Ridgeline Partners — Accounts Payable",
+        "state": "set",
+    }
     lead.refresh_from_db()
     assert (lead.billing_group, lead.po_number) == (group, "4471")
 
 
 def test_a_refusal_comes_back_as_an_error(cashier):
-    lead, group = _order(po_required=True)
+    lead, group = _order()
+    other = billing.create_account(
+        LeadFactory().contact,
+        name="Elsewhere",
+        group_name="AP",
+        invoice_email="ap@elsewhere.example",
+    ).groups.get()
 
-    resp = _to_account(cashier, lead, group)
+    resp = _to_account(cashier, lead, other)
 
     assert resp.status_code == 400
-    assert resp.json()["error"] == "Accounts Payable needs a PO number on every order."
+    assert resp.json()["error"] == "AP isn't one of this customer's billing groups."
 
 
 def test_an_unknown_group_is_an_error_not_a_500(cashier):
@@ -97,7 +107,7 @@ def test_back_to_card(cashier):
 
     resp = cashier.post(reverse("order_bill_to_card", args=[lead.pk]))
 
-    assert resp.json() == {"ok": True}
+    assert resp.json() == {"ok": True, "label": "Payment not set", "state": "unset"}
     assert not Lead.objects.get(pk=lead.pk).on_account
 
 

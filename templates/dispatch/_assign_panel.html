@@ -110,7 +110,7 @@
         {% else %}
           <p class="text-[11.5px] text-muted">Drop-off</p>
           <p class="text-[12.5px] font-medium text-ink num">
-            {% if trip.dropoff_date %}{{ trip.dropoff_date|date:"M j, Y" }}{% if trip.dropoff_time %} · {{ trip.dropoff_time|time:"g:i A" }}{% endif %}{% elif trip.dropoff_time %}{{ trip.dropoff_time|time:"g:i A" }}{% else %}—{% endif %}
+            {% if trip.dropoff_date %}{{ trip.dropoff_date|date:"M j, Y" }}{% if trip.dropoff_time %} · {{ trip.dropoff_time|staff_clock }}{% endif %}{% elif trip.dropoff_time %}{{ trip.dropoff_time|staff_clock }}{% else %}—{% endif %}
           </p>
         {% endif %}
       </div>
@@ -132,7 +132,7 @@
                 {% if forloop.first %}Pickup{% elif forloop.last %}Drop-off{% else %}Stop {{ forloop.counter0 }}{% endif %}
               </span>
               {% if not forloop.first and not forloop.last and stop.scheduled_time %}
-                <span class="text-[10.5px] text-muted num">{{ stop.scheduled_time|time:"g:i A" }}</span>
+                <span class="text-[10.5px] text-muted num">{{ stop.scheduled_time|staff_clock }}</span>
               {% endif %}
             </div>
             {% if stop.name %}<p class="text-[13px] font-medium text-ink">{{ stop.name }}</p>{% endif %}
@@ -147,7 +147,9 @@
                   <i class="ti text-[13px]" :class="pill ? pill.icon : '{% if stop.flight_direction == 'departure' %}ti-plane-departure{% elif stop.flight_direction == 'arrival' %}ti-plane-arrival{% else %}ti-plane{% endif %}'"></i>
                   <span x-text="pill ? pill.label : label"></span>
                 </span>
-                <p x-show="pill && pill.detail" x-cloak class="mt-0.5 text-[11.5px] text-muted" x-text="pill ? pill.detail : ''"></p>
+                {% comment %} A flight moving the wrong way for this stop draws no line here: the
+                   amber chip and its tooltip say it; the warning line is the editor's. {% endcomment %}
+                <p x-show="pill && pill.detail && pill.state !== 'wrong_direction'" x-cloak class="mt-0.5 text-[11.5px] text-muted" x-text="pill ? pill.detail : ''"></p>
                 <div x-show="enabled" x-cloak class="mt-1 flex items-center gap-2">
                   <button type="button" @click="check()" :disabled="!canCheck" :title="reason"
                           class="btn-ghost text-[11px] font-medium text-muted hover:text-ink px-2 py-1 rounded-lg ring-1 ring-line inline-flex items-center gap-1 disabled:opacity-45 disabled:cursor-not-allowed">

@@ -9,6 +9,7 @@ from django.utils import timezone
 from apps.audit.children import track_children
 from apps.contacts.models import Contact
 from apps.core.choices import Channel
+from apps.core.clock import staff_clock
 from apps.leads.models import Lead, ServiceType
 from apps.notifications.models import Notification
 from apps.reservations.flights import link_flights
@@ -135,7 +136,7 @@ def create_lead_from_wedding(data: dict, *, lead: Lead | None = None) -> Lead:
         contact=contact,
         status=Lead.Status.NEW,
         channel=Channel.WEBSITE,
-        notes=build_notes(payload),
+        notes=build_notes(payload, clock=staff_clock),
         has_alert=is_time_sensitive(data["wedding_date"], timezone.localdate()),
         intake_payload=payload,
     )

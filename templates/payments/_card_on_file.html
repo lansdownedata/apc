@@ -1,0 +1,6 @@
+{% comment %} The card this order's plan holds, read-only. Shown inside the Payment modal, or on
+   the money card when the modal is absent (no trips yet, or a lost order). {% endcomment %}
+<div data-card-on-file>
+  <div class="text-[10.5px] text-muted uppercase tracking-wide font-medium mb-0.5">Card on file</div>
+  <div class="num text-ink text-[13px] capitalize">{{ payment.card_brand }} ···· {{ payment.card_last4 }}</div>
+</div>

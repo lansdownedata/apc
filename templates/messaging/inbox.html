@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load humanize phone_filters %}
+{% load humanize phone_filters time_filters %}
 
 {% block content %}
 <div class="max-w-[1180px] mx-auto px-4 sm:px-6 py-6 h-[calc(100vh-3rem)] flex flex-col"
@@ -113,7 +113,7 @@
           <span class="text-[10px] text-muted mt-1 px-1 num">
             {% if message.sender_name %}{{ message.sender_name }} ·
             {% elif message.is_inbound and message.conversation.contact.phone %}{{ message.conversation.contact.phone|phone_display }} ·
-            {% endif %}{{ message.created_at|date:"M j, g:i A" }}
+            {% endif %}{{ message.created_at|staff_datetime }}
           </span>
         </div>
         {% empty %}

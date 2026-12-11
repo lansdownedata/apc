@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load time_filters %}
 {% block content %}
 {% comment %}
 Every import and export on Contacts and Vendors, newest first (APC-141, spec §9.2). An import
@@ -30,7 +31,7 @@ A chip appears only when an import did not apply.
     <tbody>
       {% for r in runs %}
       <tr class="border-t border-line/60 align-top">
-        <td class="py-2.5 pr-4 text-muted num whitespace-nowrap">{{ r.created_at|date:"M j, Y g:i A T" }}</td>
+        <td class="py-2.5 pr-4 text-muted num whitespace-nowrap">{{ r.created_at|staff_datetime:"M j, Y" }} {{ r.created_at|date:"T" }}</td>
         <td class="py-2.5 pr-4 text-ink">{% if r.user %}{{ r.user.get_full_name|default:r.user.email }}{% else %}—{% endif %}</td>
         <td class="py-2.5 pr-4 break-all">
           {% if r.kind == "import" %}

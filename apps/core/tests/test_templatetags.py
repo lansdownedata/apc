@@ -54,7 +54,7 @@ def test_pickup_clock_filter_unchanged_for_local_zone():
         pickup_timezone="America/New_York",
     )
     tpl = Template("{% load time_filters %}{{ trip|pickup_clock }}")
-    assert tpl.render(Context({"trip": res})) == "7:30 AM"
+    assert tpl.render(Context({"trip": res})) == "07:30"
 
 
 def test_pickup_clock_appends_pdt_for_a_pacific_trip():
@@ -64,7 +64,7 @@ def test_pickup_clock_appends_pdt_for_a_pacific_trip():
         pickup_timezone="America/Los_Angeles",
     )
     tpl = Template("{% load time_filters %}{{ trip|pickup_clock }}")
-    assert tpl.render(Context({"trip": res})) == "7:30 AM PDT"
+    assert tpl.render(Context({"trip": res})) == "07:30 PDT"
 
 
 def test_pickup_clock_labels_a_stop_time_with_the_trip_zone():
@@ -74,7 +74,7 @@ def test_pickup_clock_labels_a_stop_time_with_the_trip_zone():
         pickup_timezone="America/Los_Angeles",
     )
     tpl = Template("{% load time_filters %}{{ trip|pickup_clock:when }}")
-    assert tpl.render(Context({"trip": res, "when": time(14, 0)})) == "2:00 PM PDT"
+    assert tpl.render(Context({"trip": res, "when": time(14, 0)})) == "14:00 PDT"
 
 
 def test_pickup_clock_empty_without_a_time():
@@ -94,7 +94,7 @@ def _et_trip(**kw):
 
 def test_pickup_clock_tz_always_carries_the_abbreviation():
     tpl = Template("{% load time_filters %}{{ trip|pickup_clock_tz }}|{{ trip|pickup_clock }}")
-    assert tpl.render(Context({"trip": _et_trip()})) == "7:30 AM EDT|7:30 AM"
+    assert tpl.render(Context({"trip": _et_trip()})) == "7:30 AM EDT|07:30"
 
 
 def test_trip_clock_tz_always_carries_the_abbreviation():
@@ -105,7 +105,7 @@ def test_trip_clock_tz_always_carries_the_abbreviation():
         "{% load time_filters %}{{ sent|trip_clock_tz:trip }}|{{ sent|trip_clock:trip }}"
     )
     out = tpl.render(Context({"trip": _et_trip(), "sent": sent}))
-    assert out == "Jul 14, 11:05 AM EDT|Jul 14, 11:05 AM"
+    assert out == "Jul 14, 11:05 EDT|Jul 14, 11:05"
 
 
 def test_clock_tz_filters_tolerate_an_invalid_stored_zone():
@@ -116,7 +116,7 @@ def test_clock_tz_filters_tolerate_an_invalid_stored_zone():
     tpl = Template(
         "{% load time_filters %}{{ trip|pickup_clock_tz }}|{{ sent|trip_clock_tz:trip }}"
     )
-    assert tpl.render(Context({"trip": trip, "sent": sent})) == "7:30 AM EDT|Jul 14, 11:05 AM EDT"
+    assert tpl.render(Context({"trip": trip, "sent": sent})) == "7:30 AM EDT|Jul 14, 11:05 EDT"
     assert trip.pickup_tz_label == "EDT"
 
 

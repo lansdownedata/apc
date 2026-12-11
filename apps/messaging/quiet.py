@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 
+from apps.core.clock import staff_clock
+
 from . import triggers
 from .models import MessageTemplate, NotificationConfig, TouchPoint
 
@@ -72,5 +74,6 @@ def hold_until(
 
 
 def reason(until: datetime) -> str:
-    """A held text's Delivery reason: "Quiet hours until 8:00 AM PST"."""
-    return f"Quiet hours until {until:%-I:%M %p} {until.tzname()}"
+    """A held text's Delivery reason, read by staff in the message history: "Quiet hours
+    until 08:00 PST"."""
+    return f"Quiet hours until {staff_clock(until)} {until.tzname()}"

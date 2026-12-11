@@ -227,6 +227,22 @@ def _lock_ready(group: AccountGroup, trip_ids: set[int]) -> list[Reservation]:
     )
 
 
+def _fill_order_pos(leads, po: str) -> int:
+    """Write the invoice's PO onto each order that has none (never over one already set).
+    Returns how many orders were updated. A blank PO writes nothing (spec 8.3)."""
+    po = (po or "").strip()[:64]
+    if not po:
+        return 0
+    done = 0
+    for lead in {lead.pk: lead for lead in leads}.values():
+        if (lead.po_number or "").strip():
+            continue
+        lead.po_number = po
+        lead.save(update_fields=["po_number", "updated_at"])
+        done += 1
+    return done
+
+
 def create_invoice(
     group: AccountGroup,
     trip_ids: list[int],
@@ -274,6 +290,7 @@ def create_invoice(
                 raise InvoiceError(
                     f"Trip #{trip.reference} is already on {existing.invoice.label}"
                 ) from None
+        _fill_order_pos((t.lead for t in trips), po)
     return invoice
 
 
@@ -423,6 +440,10 @@ def edit_invoice(
             invoice.qbo_sync_state = SyncState.NOT_SYNCED
             invoice.qbo_sync_error = ""
         invoice.save()
+        _fill_order_pos(
+            (line.reservation.lead for line in invoice.lines.select_related("reservation__lead")),
+            po,
+        )
     return invoice
 
 

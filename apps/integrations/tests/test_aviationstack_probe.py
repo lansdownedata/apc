@@ -48,16 +48,16 @@ def test_probe_hits_flights_future_for_a_far_date_and_saves_the_body(settings, t
     assert saved["data"][0][0]["flight"]["iataNumber"] == "UA123"
 
 
-def test_probe_uses_timetable_for_a_near_date(settings, tmp_path):
-    """/v1/flights is 403 on this subscription; /v1/timetable is the day-of source that
-    actually answers within the 7-day flightsFuture window (task-3R-brief.md)."""
+def test_probe_uses_timetable_for_the_day_of_travel(settings, tmp_path):
+    """/v1/flights is 403 on this subscription; /v1/timetable is the day-of source. From
+    tomorrow on, flightsFuture answers (re-probed 2026-12-05)."""
     settings.AVIATIONSTACK_API_KEY = "k"
     resp = MagicMock(status_code=200, text="{}")
     resp.json.return_value = {"data": []}
     with (
         patch.object(probe, "requests") as req,
         patch.object(probe, "PROBE_DIR", tmp_path),
-        patch.object(probe, "today", return_value=probe.date(2026, 10, 12)),
+        patch.object(probe, "today", return_value=probe.date(2026, 10, 15)),
     ):
         req.get.return_value = resp
         call_command("aviationstack_probe", *ARGS, stdout=StringIO())

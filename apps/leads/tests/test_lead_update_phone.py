@@ -93,11 +93,11 @@ def test_lead_update_rejects_duplicate_email(client):
 
 
 # --- LEAD-03: the workspace header's phone input -------------------------------------
-# The header phone input calls `onPhoneBlur($event)` on the quoteWorkspace component.
-# cc0e3f3 removed that method from quoteWorkspace (it survived only on contactProfile),
-# so tabbing out threw "onPhoneBlur is not defined" and nothing saved. There is no JS test
-# runner in the repo; these run the component's source under node with the browser
-# globals stubbed.
+# The header phone is a <phone-input> on x-model="header.phone" whose change event calls
+# a quoteWorkspace method. cc0e3f3 once removed the method the header called (it survived
+# only on contactProfile), so tabbing out threw "... is not defined" and nothing saved.
+# There is no JS test runner in the repo; these run the component's source under node
+# with the browser globals stubbed.
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -110,8 +110,8 @@ def _quote_workspace_source() -> str:
 
 def test_header_phone_input_calls_a_method_quote_workspace_defines():
     html = (ROOT / "templates" / "leads" / "lead_detail.html").read_text()
-    phone_input = re.search(r'<input type="tel" data-phone[^>]*>', html).group(0)
-    handler = re.search(r'@blur="(\w+)\(', phone_input).group(1)
+    phone_input = re.search(r'<phone-input\b[^>]*x-model="header.phone"[^>]*>', html).group(0)
+    handler = re.search(r'@change="(\w+)\(', phone_input).group(1)
     assert re.search(rf"^\s+{handler}\(", _quote_workspace_source(), re.M)
 
 
@@ -119,32 +119,87 @@ _HARNESS = """
 const vm = require("vm");
 const fs = require("fs");
 const posted = [];
+const toasts = [];
 const ctx = {
+  posted,
   URLSearchParams,
-  phoneIsValid: () => true,
-  phoneValue: () => "+16175550207",
   getCookie: () => "csrf",
-  Alpine: { store: () => ({ push() {} }) },
+  Alpine: { store: () => ({ push(t) { toasts.push(t.title); } }) },
   fetch: (url, o) => { posted.push([url, String(o.body)]); return new Promise(() => {}); },
 };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(0, "utf8") + `
-  ws = quoteWorkspace({ updateUrl: "/u/", header: { name: "Ada", phone: "" } });
+  marks = [];
+  // What <phone-input> hands the change handler: itself, with isValid() and its box.
+  box = (valid) => ({ isValid: () => valid, uncommit: () => marks.push(["uncommit"]),
+    input: { classList: { toggle: (c, on) => marks.push([c, on]) } } });
+  results = [];
+  ws = quoteWorkspace({ updateUrl: "/u/", header: { name: "Ada", phone: "", email: "" } });
   ws._saved = { ...ws.header };
-  ws.onPhoneBlur({ target: { value: "(617) 555-0207", classList: { add() {}, remove() {} } } });
+  SCENARIO
 `, ctx);
-process.stdout.write(JSON.stringify(posted));
+setTimeout(() => process.stdout.write(JSON.stringify({ posted, toasts, marks: ctx.marks,
+  results: ctx.results })), 20);
 """
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-def test_header_phone_blur_posts_only_the_new_phone_to_lead_update():
+def _header(scenario: str) -> dict:
     result = subprocess.run(
-        ["node", "-e", _HARNESS],
+        ["node", "-e", _HARNESS.replace("SCENARIO", scenario)],
         input=_quote_workspace_source(),
         capture_output=True,
         text=True,
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == [["/u/", "phone=%2B16175550207"]]
+    return json.loads(result.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_header_phone_change_posts_only_the_new_phone_to_lead_update():
+    out = _header("""
+      ws.header.phone = "+16175550207";  // x-model, from the element's input event
+      ws.onPhoneChange({ target: box(true) });
+    """)
+    assert out["posted"] == [["/u/", "phone=%2B16175550207"]]
+    assert out["marks"] == [["field-error", False]]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_a_bad_header_phone_is_flagged_and_kept_out_of_other_saves():
+    out = _header("""
+      ws.header.phone = "12345";
+      ws.onPhoneChange({ target: box(false) });
+      ws.header.email = "ada@example.com";
+      ws.saveHeader();
+    """)
+    assert out["toasts"] == ["Invalid phone number"]
+    assert out["marks"] == [["field-error", True]]
+    assert out["posted"] == [["/u/", "email=ada%40example.com"]], "the email still saves"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_a_refused_header_phone_save_is_retried_when_the_field_is_left_again():
+    out = _header("""
+      fetch = (url, o) => { posted.push([url, String(o.body)]);
+        return Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "No" }) }); };
+      ws.header.phone = "+16175550207";
+      ws.onPhoneChange({ target: box(true) });
+    """)
+    assert out["posted"] == [["/u/", "phone=%2B16175550207"]]
+    assert out["toasts"] == ["Could not save"]
+    assert out["marks"] == [["field-error", False], ["uncommit"]]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_save_header_resolves_whether_the_save_was_taken():
+    out = _header("""
+      ws.saveHeader().then((ok) => results.push(["nothing", ok]));
+      fetch = () => Promise.resolve({ ok: true });
+      ws.header.name = "Bea";
+      ws.saveHeader().then((ok) => results.push(["saved", ok]));
+      fetch = () => Promise.reject(new Error("offline"));
+      ws.header.name = "Cy";
+      ws.saveHeader().then((ok) => results.push(["offline", ok]));
+    """)
+    assert sorted(out["results"]) == [["nothing", True], ["offline", False], ["saved", True]]

@@ -24,9 +24,9 @@ def test_defaults_are_9pm_to_8am():
 
 def test_header_shows_the_saved_window(client):
     _admin(client)
-    assert "Quiet hours 9 PM to 8 AM" in _page(client)
+    assert "Quiet hours 21:00 to 08:00" in _page(client)
     NotificationConfig.objects.filter(pk=1).update(quiet_start=time(22, 30), quiet_end=time(7, 0))
-    assert "Quiet hours 10:30 PM to 7 AM" in _page(client)
+    assert "Quiet hours 22:30 to 07:00" in _page(client)
 
 
 def test_admin_saves(client):
@@ -35,7 +35,7 @@ def test_admin_saves(client):
     assert resp.status_code == 200
     body = resp.json()
     assert body["ok"] is True
-    assert body["label"] == "Quiet hours 10 PM to 7:30 AM"
+    assert body["label"] == "Quiet hours 22:00 to 07:30"
     config = NotificationConfig.load()
     assert (config.quiet_start, config.quiet_end) == (time(22, 0), time(7, 30))
 

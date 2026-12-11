@@ -114,6 +114,31 @@ def test_pay_page_shows_no_form_when_the_lead_is_lost(client):
     assert "apcPay.mount(" not in resp.content.decode()
 
 
+def test_pay_page_on_a_new_order_has_no_back_to_quote_link(client):
+    """Final review I-1: a pay link can go out on a New order, whose quote page 404s."""
+    lead = _lead(status=Lead.Status.NEW)
+    resp = client.get(reverse("quote_pay", args=[_tok(lead)]))
+    assert resp.status_code == 200
+    body = resp.content.decode()
+    assert "Back to your quote" not in body
+    assert f'href="{reverse("quote_page", args=[_tok(lead)])}"' not in body
+
+
+def test_pay_page_on_an_engaged_order_has_no_back_to_quote_link(client):
+    lead = _lead(status=Lead.Status.ENGAGED)
+    body = client.get(reverse("quote_pay", args=[_tok(lead)])).content.decode()
+    assert "Back to your quote" not in body
+
+
+def test_pay_page_on_a_quoted_order_links_back_to_the_quote(client):
+    lead = _lead()
+    tok = _tok(lead)
+    body = client.get(reverse("quote_pay", args=[tok])).content.decode()
+    assert "Back to your quote" in body
+    assert f'href="{reverse("quote_page", args=[tok])}"' in body
+    assert client.get(reverse("quote_page", args=[tok])).status_code == 200
+
+
 def test_pay_page_owed_is_computed_from_the_ledger_after_a_partial_staff_charge(client):
     lead = _lead(total=Decimal("2000.00"))  # deposit = 1000
     _collect(lead, "300.00")  # a partial staff charge

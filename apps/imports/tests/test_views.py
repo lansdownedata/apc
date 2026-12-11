@@ -213,6 +213,16 @@ def test_history_filters_by_screen(client, admin):
     assert "c-file.xlsx" in only and "v-file.xlsx" not in only
 
 
+def test_history_filters_to_report_exports(client, admin):
+    ImportRunFactory(screen="contacts", filename="c-file.xlsx")
+    ImportRunFactory(
+        screen="reports", kind="export", filename="missing-po-2026-12-02.csv", counts={"rows": 1}
+    )
+    body = client.get(reverse("import_history"), {"screen": "reports"}).content.decode()
+    assert "missing-po-2026-12-02.csv" in body and "c-file.xlsx" not in body
+    assert '<option value="reports" selected>Reports</option>' in body
+
+
 def test_history_empty_state(client, admin):
     assert "No imports yet." in client.get(reverse("import_history")).content.decode()
 

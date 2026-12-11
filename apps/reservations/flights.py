@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from datetime import date, time
 
 from django.utils import timezone
@@ -17,17 +18,15 @@ from django.utils import timezone
 from apps.addresses.models import Airline, Airport
 from apps.integrations import aviationstack
 
-from .models import LIVE_PHASE_DAYS, Flight, Stop, today_at
+from .models import LIVE_PHASE_DAYS, Flight, FlightDirection, Stop, today_at
 
 log = logging.getLogger(__name__)
 
-# How many days ahead the live path answers for. Settled by Moe's probe on the real key
-# (2026-08-29, task-3R-brief.md): /v1/flights is unusable on this plan (403
-# function_access_restricted) and /v1/flightsFuture hard-refuses inside 7 days (500 "date
-# must be above <today+7>"), so /v1/timetable — day-of only — is the entire live surface.
-# Days 1-7 fall through to UNAVAILABLE with zero calls; its copy ("Live data available on
-# the day of travel") is now literally true rather than aspirational.
-LIVE_LOOKAHEAD_DAYS = 0
+# Which endpoint answers which day, from probes on the client's key: /v1/flights is unusable
+# on this plan (403 function_access_restricted, 2026-08-29); /v1/timetable is the day-of
+# source; /v1/flightsFuture refused anything inside 7 days on 2026-08-29 but answered 1 and
+# 2 days out on 2026-12-05 (UA 919 into IAD, 15:30), so it now covers tomorrow onward.
+# `models.LIVE_PHASE_DAYS = 0` draws that line; there are no gap days left.
 
 # 3-char codes only. Small fields carry local idents like "07FA" in `Airport.iata`; the API
 # cannot look those up, and the factory's "T00"-style codes must still pass in tests.
@@ -208,12 +207,9 @@ def lookup(
     if days_out > LIVE_PHASE_DAYS:
         result = aviationstack.future_schedule(airport_tz=airport.timezone, **common)
         source = Flight.Source.FUTURE
-    elif days_out <= LIVE_LOOKAHEAD_DAYS:
+    else:
         result = aviationstack.live_flight(airport_tz=airport.timezone, **common)
         source = Flight.Source.LIVE
-    else:
-        result = aviationstack.FlightResult(found=False, status=Flight.Status.UNAVAILABLE)
-        source = ""
 
     if result.found:
         status = result.status
@@ -248,3 +244,83 @@ def lookup(
         },
     )
     return row
+
+
+_OPPOSITE = {
+    FlightDirection.ARRIVAL: FlightDirection.DEPARTURE,
+    FlightDirection.DEPARTURE: FlightDirection.ARRIVAL,
+}
+
+# aviationstack refuses calls closer than ~11 s apart (probed on the live key, 2026-08-29),
+# and this client does not pace them. When the other-direction call right after a fresh
+# first one is refused, the editor checks once more after this many seconds.
+RECHECK_SECONDS = 12
+# Refusals that waiting can fix. A used-up quota, a bad key or a plan limit will not.
+_RETRYABLE = frozenset({"rate_limited", "transport", "server"})
+
+
+@dataclass(frozen=True)
+class Verification:
+    """What `verify` found for one stop: its own cached row, and `recheck_after` (seconds)
+    when the look the other way could not be made yet and is worth one more try."""
+
+    flight: Flight
+    recheck_after: int | None = None
+
+    def pill(self, position: str = "") -> dict:
+        return self.flight.pill(position=position, recheck_after=self.recheck_after)
+
+
+def verify(
+    *,
+    airline: Airline,
+    flight_number: str,
+    airport: Airport,
+    direction: str,
+    flight_date: date,
+    preferred_time: time | None = None,
+    recheck: bool = False,
+) -> Verification:
+    """`lookup` for a stop, plus one look the other way when its own direction comes back
+    not found (feedback A6): a pickup booked on a flight that departs here, say. When the
+    other direction was found, the stop's row pill reads `wrong_direction` (see
+    `Flight.record_opposite`). Raises what `lookup` raises for the stop's own direction
+    only.
+
+    The second look goes through `lookup` too, so it is cached under its own direction and
+    spends a call only when that row is missing or stale. Right after a fresh first call it
+    is usually refused (the ~11 s spacing above): the answer then carries `recheck_after`
+    and the editor verifies once more after that delay, passing `recheck=True`. That second
+    request is cheap and correct: the stop's own not-found row is inside its re-check
+    window (1 h for a future date, 5 min on the day), so it comes from the cache with no
+    call, and the one call goes to the other direction, which nothing cached when it was
+    refused. A refusal on the recheck, or one waiting cannot fix, is final: plain
+    not found, no `recheck_after`, so there is never a loop."""
+    row = lookup(
+        airline=airline,
+        flight_number=flight_number,
+        airport=airport,
+        direction=direction,
+        flight_date=flight_date,
+        preferred_time=preferred_time,
+    )
+    if row.status != Flight.Status.NOT_FOUND or direction not in _OPPOSITE:
+        return Verification(row)
+    try:
+        other = lookup(
+            airline=airline,
+            flight_number=flight_number,
+            airport=airport,
+            direction=_OPPOSITE[direction],
+            flight_date=flight_date,
+            preferred_time=preferred_time,
+        )
+    except aviationstack.AviationstackError as exc:
+        log.info("flight_verify: other-direction check for %s refused: %s", row, exc)
+        retry = exc.code in _RETRYABLE and not recheck
+        return Verification(row, RECHECK_SECONDS if retry else None)
+    except FlightLookupError as exc:
+        log.info("flight_verify: other-direction check for %s skipped: %s", row, exc)
+        return Verification(row)
+    row.record_opposite(other)
+    return Verification(row)

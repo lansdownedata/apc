@@ -41,15 +41,17 @@
   </div>
 
   <!-- toolbar -->
-  <form method="get" x-data="{ status: '{{ status_filter }}' }" class="flex flex-wrap items-center gap-2.5 mb-4">
-    <input type="hidden" name="status" :value="status === 'all' ? '' : status">
+  <form method="get" class="flex flex-wrap items-center gap-2.5 mb-4">
+    {% comment %} The channel select and the search box submit this form, so it carries the
+       open tab. The tabs themselves are links: setting an Alpine value and submitting in
+       the same tick sent the old status, and no tab did anything. {% endcomment %}
+    <input type="hidden" name="status" value="{% if status_filter != 'all' %}{{ status_filter }}{% endif %}">
 
     <div class="flex items-center gap-0.5 bg-surface rounded-full p-1 ring-1 ring-line shadow-sm">
-      <button type="button" @click="status='all'; $root.submit()" class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition" :class="status==='all' ? 'bg-charcoal text-white' : 'text-muted hover:text-ink'">All</button>
-      <button type="button" @click="status='new'; $root.submit()" class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition" :class="status==='new' ? 'bg-charcoal text-white' : 'text-muted hover:text-ink'">New <span class="text-[10.5px] opacity-70">· {{ counts.new }}</span></button>
-      <button type="button" @click="status='quoted'; $root.submit()" class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition" :class="status==='quoted' ? 'bg-charcoal text-white' : 'text-muted hover:text-ink'">Quoted <span class="text-[10.5px] opacity-70">· {{ counts.quoted }}</span></button>
-      <button type="button" @click="status='booked'; $root.submit()" class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition" :class="status==='booked' ? 'bg-charcoal text-white' : 'text-muted hover:text-ink'">Booked <span class="text-[10.5px] opacity-70">· {{ counts.booked }}</span></button>
-      <button type="button" @click="status='lost'; $root.submit()" class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition" :class="status==='lost' ? 'bg-charcoal text-white' : 'text-muted hover:text-ink'">Lost <span class="text-[10.5px] opacity-70">· {{ counts.lost }}</span></button>
+      {% for tab in status_tabs %}
+      <a href="{{ tab.url }}" data-status-tab="{{ tab.value }}"{% if tab.active %} aria-current="page"{% endif %}
+         class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold {% if tab.active %}bg-charcoal text-white{% else %}text-muted hover:text-ink{% endif %}">{{ tab.label }}{% if tab.count is not None %} <span class="text-[10.5px] opacity-70">· {{ tab.count }}</span>{% endif %}</a>
+      {% endfor %}
     </div>
 
     <div class="w-40">

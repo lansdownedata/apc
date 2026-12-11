@@ -109,7 +109,7 @@ def test_success_returns_the_pill_and_passes_the_time_through(staff, iad, united
     assert kwargs["flight_date"] == date(2026, 10, 15)
     assert kwargs["preferred_time"].strftime("%H:%M") == "16:45"
     body = resp.json()
-    assert body["state"] == "verified" and body["label"] == "UA 123 · 5:35 PM EDT"
+    assert body["state"] == "verified" and body["label"] == "UA 123 · Lands 17:35 EDT"
     assert body["refresh_allowed_at"] and body["chip"] == "chip-ok"
 
 
@@ -186,3 +186,132 @@ def test_provider_errors_are_503_with_spec_copy(staff, iad, united, code, messag
         resp = _post(staff, _body(iad, united))
     assert resp.status_code == 503
     assert resp.json() == {"error": message, "code": code}
+
+
+# --- a flight that doesn't fit the stop (feedback A6/A7) ---------------------------------
+
+
+def _departs():
+    from apps.integrations import aviationstack as av
+
+    return av.FlightResult(
+        found=True,
+        status="scheduled",
+        scheduled_at=datetime(2026, 10, 15, 21, 35, tzinfo=UTC),
+        other_airport_iata="DEN",
+    )
+
+
+def _post_real(staff, iad, united, answers, **over):
+    """Through the real flights.verify, only aviationstack faked."""
+    from apps.reservations import flights
+
+    with (
+        patch("django.utils.timezone.now", return_value=NOW),
+        patch.object(flights.aviationstack, "future_schedule", side_effect=answers) as future,
+    ):
+        resp = _post(staff, _body(iad, united, **over))
+    return resp, future
+
+
+@pytest.mark.parametrize(
+    "direction, position, warning",
+    [
+        (
+            "arrival",
+            "pickup",
+            "UA 123 departs from IAD at 17:35 EDT. "
+            "This stop is a pickup, which expects an arriving flight.",
+        ),
+        (
+            "departure",
+            "dropoff",
+            "UA 123 lands at IAD at 17:35 EDT. "
+            "This stop is a drop-off, which expects a departing flight.",
+        ),
+        (
+            "arrival",
+            "",
+            "UA 123 departs from IAD at 17:35 EDT. This stop is set to Arriving.",
+        ),
+        (
+            "departure",
+            "sideways",
+            "UA 123 lands at IAD at 17:35 EDT. This stop is set to Departing.",
+        ),
+    ],
+)
+def test_a_flight_found_the_other_way_returns_wrong_direction(
+    staff, iad, united, direction, position, warning
+):
+    from apps.integrations import aviationstack as av
+
+    resp, future = _post_real(
+        staff, iad, united, [av.NOT_FOUND, _departs()], direction=direction, position=position
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert future.call_count == 2
+    assert body["state"] == "wrong_direction" and body["chip"] == "chip-warn"
+    word = "Departs" if direction == "arrival" else "Lands"
+    assert body["label"] == f"UA 123 · {word} IAD 17:35 EDT"
+    assert body["warning"] == warning
+    assert body["direction"] == direction
+
+
+def test_not_found_both_ways_returns_the_warning(staff, iad, united):
+    from apps.integrations import aviationstack as av
+
+    resp, _ = _post_real(staff, iad, united, [av.NOT_FOUND, av.NOT_FOUND], position="pickup")
+    body = resp.json()
+    assert resp.status_code == 200 and body["state"] == "not_found"
+    assert body["warning"] == (
+        "No UA 123 arriving at IAD on Oct 15. "
+        "Check the flight number and the airport: the flight may use a different airport."
+    )
+
+
+def test_a_rate_limited_second_call_is_still_a_200(staff, iad, united):
+    from apps.integrations import aviationstack as av
+
+    resp, _ = _post_real(
+        staff,
+        iad,
+        united,
+        [av.NOT_FOUND, av.AviationstackError("rate_limited", "busy", 429)],
+        position="pickup",
+    )
+    assert resp.status_code == 200
+    assert resp.json()["state"] == "not_found"
+    assert resp.json()["recheck_after"] == 12
+    assert resp.json()["warning_final"].endswith("the flight may use a different airport.")
+    assert resp.json()["warning"] == (
+        "No UA 123 arriving at IAD on Oct 15. Still checking whether it is a departing flight…"
+    )
+
+
+def test_the_editors_recheck_gets_the_final_answer(staff, iad, united):
+    """`recheck` marks the editor's one automatic re-verify: refused again, it ends."""
+    from apps.integrations import aviationstack as av
+
+    _post_real(
+        staff, iad, united, [av.NOT_FOUND, av.AviationstackError("rate_limited", "busy", 429)]
+    )
+    resp, future = _post_real(
+        staff,
+        iad,
+        united,
+        [av.AviationstackError("rate_limited", "busy", 429)],
+        position="pickup",
+        recheck=True,
+    )
+    body = resp.json()
+    assert future.call_count == 1 and future.call_args.kwargs["direction"] == "departure"
+    assert resp.status_code == 200 and "recheck_after" not in body
+    assert body["warning"].endswith("the flight may use a different airport.")
+
+
+def test_a_verified_flight_carries_an_empty_warning(staff, iad, united):
+    resp, future = _post_real(staff, iad, united, [_departs()], direction="departure")
+    assert future.call_count == 1
+    assert resp.json()["state"] == "verified" and resp.json()["warning"] == ""

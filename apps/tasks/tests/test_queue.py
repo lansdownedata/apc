@@ -151,7 +151,7 @@ def test_due_renders_in_the_trip_timezone_not_the_viewers():
 
     rows = list(queue.queue_for(me, queue.QueueFilters()))
 
-    assert {r.due_display for r in rows} == {"Oct 1, 7:30 AM PDT"}
+    assert {r.due_display for r in rows} == {"Oct 1, 07:30 PDT"}
 
 
 def _rows(user):

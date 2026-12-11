@@ -45,3 +45,10 @@ def test_geocode_short_query_skips_api(db):
     assert resp.status_code == 200
     assert resp.json() == {"results": [], "degraded": False}
     m.assert_not_called()
+
+
+@override_settings(LOCATIONIQ_API_KEY="k")
+def test_public_geocode_ignores_intl(db):
+    with patch("apps.public.views.merged_autocomplete", return_value=[]) as m:
+        Client().get(reverse("public:geocode"), {"q": "london intl", "intl": "1"})
+    assert m.call_args.kwargs.get("international", False) is False

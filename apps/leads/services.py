@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.core import signing
+from django.db import transaction
+from django.db.models import Q
 from django.template.defaultfilters import date as date_filter
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -32,6 +34,11 @@ from apps.payments.models import PaymentPlan
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from apps.contacts.models import Contact
+    from apps.reservations.models import Reservation
+
     from .models import CustomerFeedback, Lead, VehicleType
 
 _DEPOSIT_SALT = "quote-deposit"
@@ -187,6 +194,12 @@ def send_quote(lead: Lead, *, base_url: str, channels: set[str] | None = None) -
     selected = channels or {"email", "sms"}
 
     # 1. preconditions — nothing is written on failure
+    if lead.status == lead.Status.DRAFT:
+        return SendQuoteResult(
+            ok=False,
+            http_status=400,
+            error="Add a trip before sending the quote.",
+        )
     if not outbound.enabled():
         return SendQuoteResult(ok=False, http_status=409, error=outbound.OFF_MESSAGE)
     if lead.status == lead.Status.LOST:
@@ -381,6 +394,177 @@ class LeadStateError(Exception):
     """A lead cannot make the status change asked of it; the message says why."""
 
 
+STALE_DRAFT_AFTER = timedelta(hours=24)
+CHANGE_CUSTOMER_REFUSED = "The customer on this order can no longer be changed."
+
+
+def can_discard(lead: Lead) -> bool:
+    """True while nobody has acted on the order: a Draft, or a staff-started New order, with
+    no quote, pay link or touch-point sent, no charge or journal entry, no billing group and
+    no GNet request. (A terms link only goes to a Booked order, which is already excluded.)"""
+    from apps.messaging.models import TouchPoint
+
+    staff_new = lead.status == lead.Status.NEW and lead.started_by_id
+    if lead.status != lead.Status.DRAFT and not staff_new:
+        return False
+    if lead.quote_sent_at or lead.billing_group_id:
+        return False
+    if lead.farm_in_requests.exists() or lead.journal_entries.exists():
+        return False
+    if (
+        lead.planner_requests.exists()
+        or lead.reservations.filter(customer_requests__isnull=False).exists()
+    ):
+        return False
+    plan = PaymentPlan.objects.filter(lead=lead).first()
+    if plan and (plan.pay_link_sent_at or plan.charges.exists()):
+        return False
+    touched = [TouchPoint.Status.SENT, TouchPoint.Status.FAILED]
+    # A SCHEDULED row whose `updated_at` is ahead of now is leased: a send is in flight.
+    in_flight = Q(status=TouchPoint.Status.SCHEDULED, updated_at__gt=timezone.now())
+    return not (
+        lead.touchpoints.filter(Q(status__in=touched) | in_flight).exists()
+        or Delivery.objects.filter(touchpoint__lead=lead, status=Delivery.Status.SENT).exists()
+    )
+
+
+def completion(
+    lead: Lead, reservations: Iterable[Reservation], payment_state: str
+) -> dict[str, str]:
+    """The order page's three indicators, each "done", "open" or "warn". Reads only what the
+    page already loaded: the trips' prefetched stops (never `Reservation.pickup`/`dropoff`,
+    which re-query per trip) and the contact on the lead. Payment warns only once there is a
+    trip: before that the page has no Payment button to act on."""
+    contact = lead.contact
+    trips = list(reservations)
+    if payment_state == "set":
+        payment = "done"
+    else:
+        payment = "warn" if trips else "open"
+    return {
+        "customer": "done" if contact.phone or contact.email else "open",
+        "trips": "done" if trips and all(_trip_complete(r) for r in trips) else "open",
+        "payment": payment,
+    }
+
+
+def _trip_complete(reservation: Reservation) -> bool:
+    """A trip has its date, time, vehicle, and an address at both ends (first and last stop)."""
+    stops = sorted(reservation.stops.all(), key=lambda stop: stop.sequence)
+    return bool(
+        reservation.pickup_date
+        and reservation.pickup_time
+        and reservation.vehicle_id
+        and len(stops) >= 2
+        and stops[0].address.strip()
+        and stops[-1].address.strip()
+    )
+
+
+def discard(lead: Lead) -> None:
+    """Delete an untouched order and its trips, withdrawing its queued sends. The contact
+    stays. Re-checks `can_discard` on the locked row; refuses with `LeadStateError`."""
+    with transaction.atomic():
+        locked = type(lead).objects.select_for_update().get(pk=lead.pk)
+        if not can_discard(locked):
+            raise LeadStateError("This order can no longer be discarded.")
+        events.cancel(locked, triggers=events.EVERY)
+        locked.delete()
+
+
+def change_customer(lead: Lead, contact: Contact) -> Lead:
+    """Point an untouched order at another customer. Trips, prices and people stay.
+
+    Same rule as `discard` (`can_discard`, re-checked on the locked row). Queued sends were
+    scheduled for the old customer, so they are withdrawn; if one was a `lead_created` send
+    the new customer gets the lead program afresh. A People row that held the old customer
+    as the couple follows to the new one. The new customer's profile is not edited.
+
+    The old customer's payment setup does not follow: the payment plan goes (the guard means
+    it has no charge and no link sent, but it may hold their Stripe customer and a card saved
+    with "Use for this order") and so does the waiting-on-billing-account flag."""
+    from apps.messaging.models import MessageTemplate, TouchPoint
+
+    from .models import LeadContact
+
+    with transaction.atomic():
+        locked = type(lead).objects.select_for_update().get(pk=lead.pk)
+        if not can_discard(locked):
+            raise LeadStateError(CHANGE_CUSTOMER_REFUSED)
+        if locked.contact_id == contact.pk:
+            return locked
+        plan = PaymentPlan.objects.filter(lead=locked).first()
+        if plan is not None:
+            plan.delete()
+        old_id = locked.contact_id
+        welcome_keys = MessageTemplate.objects.filter(trigger="lead_created")
+        had_welcome = TouchPoint.objects.filter(
+            Q(message__in=welcome_keys)
+            | Q(message__isnull=True, kind__in=welcome_keys.values("key")),
+            lead=locked,
+            status=TouchPoint.Status.SCHEDULED,
+        ).exists()
+        events.cancel(locked, triggers=events.EVERY)
+        locked.contact = contact
+        locked.awaiting_billing_account = False
+        locked.save(update_fields=["contact", "awaiting_billing_account", "updated_at"])
+        follows = LeadContact.objects.filter(
+            lead=locked, contact_id=old_id, role=LeadContact.Role.COUPLE
+        ).first()
+        if (
+            follows
+            and not LeadContact.objects.filter(
+                lead=locked, contact=contact, role=follows.role
+            ).exists()
+        ):
+            follows.contact = contact
+            follows.save(update_fields=["contact", "updated_at"])
+        if had_welcome:
+            events.emit("lead_created", locked)
+    lead.contact = contact
+    lead.awaiting_billing_account = False
+    return locked
+
+
+def discard_stale_drafts(now: datetime | None = None) -> int:
+    """Delete empty drafts untouched for `STALE_DRAFT_AFTER`; returns how many. One delete per
+    row so the audit log records each."""
+    from .models import Lead
+
+    cutoff = (now or timezone.now()) - STALE_DRAFT_AFTER
+    stale = Lead.objects.filter(
+        status=Lead.Status.DRAFT, updated_at__lt=cutoff, reservations__isnull=True
+    )
+    count = 0
+    for pk in list(stale.values_list("pk", flat=True)):
+        try:
+            discard(Lead.objects.get(pk=pk))
+        except (LeadStateError, Lead.DoesNotExist):
+            continue
+        except Exception:
+            logger.exception("discarding stale draft %s failed", pk)
+            continue
+        count += 1
+    return count
+
+
+def leave_draft(lead: Lead) -> bool:
+    """Move a Draft to New once its first trip or wedding details are saved.
+
+    Returns True only when this call changed the status. Emits nothing: `lead_created`
+    deliberately never fires for a staff-started booking.
+    """
+    with transaction.atomic():
+        locked = type(lead).objects.select_for_update().get(pk=lead.pk)
+        if locked.status != lead.Status.DRAFT:
+            lead.status = locked.status
+            return False
+        locked.status = lead.Status.NEW
+        locked.save(update_fields=["status", "updated_at"])
+    lead.status = lead.Status.NEW
+    return True
+
+
 def mark_lost(lead: Lead, reason: str) -> Lead:
     """Mark a new or quoted lead Lost and withdraw every queued send of the order.
 
@@ -391,6 +575,8 @@ def mark_lost(lead: Lead, reason: str) -> Lead:
         raise LeadStateError(
             "Booked orders are cancelled from the Orders console."
             if lead.status == lead.Status.BOOKED
+            else "Discard a draft instead."
+            if lead.status == lead.Status.DRAFT
             else "Already marked lost."
         )
     lead.status = lead.Status.LOST

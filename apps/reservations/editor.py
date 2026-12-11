@@ -12,11 +12,13 @@ from apps.core.templatetags.phone_filters import phone_display
 from apps.leads.models import Lead, VehicleType
 
 from . import groups
+from .models import stop_position
 
 
 def reservation_draft(r, *, quantity: int = 1) -> dict:
     """The editor's view of one saved trip. `quantity` is the size of the linked set it
     belongs to (APC-14) — 1 for a trip that stands alone."""
+    stops = list(r.stops.all())
     return {
         "id": r.pk,
         "quantity": quantity,
@@ -42,6 +44,7 @@ def reservation_draft(r, *, quantity: int = 1) -> dict:
         "costRatioPct": float(r.cost_ratio_pct),
         "dropoffDate": r.dropoff_date.isoformat() if r.dropoff_date else "",
         "dropoffTime": r.dropoff_time.strftime("%H:%M") if r.dropoff_time else "",
+        "international": r.international,
         # Named people for the trip's messages (spec C §1). Mobiles are shown formatted; the
         # parser takes either form back.
         "passengerList": [
@@ -68,10 +71,13 @@ def reservation_draft(r, *, quantity: int = 1) -> dict:
                 "flight": s.flight_number,
                 "direction": s.flight_direction,
                 # Pre-rendered pill for a stop already linked to a cached flight, so the
-                # editor opens with the check shown. Client-only; the parser ignores it.
-                "pill": s.flight_pill,
+                # editor opens with the check shown, warning included, worded for where
+                # the stop sits on the route. Client-only; the parser ignores it.
+                "pill": s.flight.pill(position=stop_position(i, len(stops)))
+                if s.flight_id
+                else None,
             }
-            for s in r.stops.all()
+            for i, s in enumerate(stops)
         ],
     }
 

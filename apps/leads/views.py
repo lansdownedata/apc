@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from decimal import Decimal
+from urllib.parse import urlencode
 
 import stripe
 from django.conf import settings
@@ -26,6 +27,7 @@ from apps.billing import selectors as billing_selectors
 from apps.contacts import services as contact_services
 from apps.contacts.models import Contact
 from apps.core.choices import Channel
+from apps.core.clock import staff_clock
 from apps.core.phone import to_e164
 from apps.dispatch import farm_in_drawer
 from apps.dispatch import selectors as dispatch_selectors
@@ -50,7 +52,7 @@ from apps.tasks import schedule as task_schedule
 from apps.tasks import selectors as task_selectors
 
 from . import contact_roles, services
-from .forms import NewLeadForm, PortalWeddingForm
+from .forms import ChangeCustomerForm, NewLeadForm, PortalWeddingForm
 from .models import QUOTE_NUMBER_BASE, QUOTE_PREFIX, Lead, LeadContact
 
 ZERO = Decimal("0.00")
@@ -60,13 +62,16 @@ logger = logging.getLogger(__name__)
 
 @login_required
 def lead_list(request):
+    status = request.GET.get("status", "").strip().lower()
+    # A draft shows only under its own tab: every other view, the counts included, reads
+    # `real()`.
+    drafts = Lead.objects.filter(status=Lead.Status.DRAFT)
     leads = (
-        Lead.objects.select_related("contact", "assigned_agent")
+        (drafts if status == Lead.Status.DRAFT else Lead.objects.real())
+        .select_related("contact", "assigned_agent")
         .prefetch_related("reservations")
         .order_by("-created_at")
     )
-
-    status = request.GET.get("status", "").strip().lower()
     if status in Lead.Status.values:
         leads = leads.filter(status=status)
 
@@ -97,13 +102,14 @@ def lead_list(request):
             .distinct()
         )
 
-    everything = Lead.objects.all()
+    everything = Lead.objects.real()
     counts = {
         "all": everything.count(),
         "new": everything.filter(status=Lead.Status.NEW).count(),
         "quoted": everything.filter(status=Lead.Status.QUOTED).count(),
         "booked": everything.filter(status=Lead.Status.BOOKED).count(),
         "lost": everything.filter(status=Lead.Status.LOST).count(),
+        "draft": drafts.count(),
     }
 
     context = {
@@ -111,6 +117,7 @@ def lead_list(request):
         "page_title": "Leads & Quotes",
         "leads": leads,
         "counts": counts,
+        "status_tabs": _status_tabs(request, status or "all", counts),
         "open_pipeline": Lead.objects.open_pipeline_value(),
         "status_filter": status or "all",
         "channel_filter": channel or "",
@@ -121,15 +128,39 @@ def lead_list(request):
     return render(request, "leads/lead_list.html", context)
 
 
+def _status_tabs(request: HttpRequest, current: str, counts: dict[str, int]) -> list[dict]:
+    """The Leads list's status tabs as plain links, each keeping the search and channel. The
+    Drafts tab shows only while there are drafts."""
+    tabs = [("all", "All"), ("new", "New"), ("quoted", "Quoted"), ("booked", "Booked")]
+    tabs += [("lost", "Lost")] + ([("draft", "Drafts")] if counts["draft"] else [])
+    rows = []
+    for value, label in tabs:
+        query = request.GET.copy()
+        query["status"] = "" if value == "all" else value
+        rows.append(
+            {
+                "value": value,
+                "label": label,
+                "count": None if value == "all" else counts[value],
+                "url": "?" + urlencode({k: v for k, v in query.items() if v}),
+                "active": value == current,
+            }
+        )
+    return rows
+
+
 @login_required
 def pipeline(request: HttpRequest) -> HttpResponse:
     """Kanban of leads by status with per-column value (spec 2026-07-12 §1)."""
     leads = (
-        Lead.objects.select_related("contact", "payment")
+        Lead.objects.real()
+        .select_related("contact", "payment")
         .prefetch_related("reservations")
         .order_by("-created_at")
     )
-    by_status: dict[str, list[Lead]] = {s: [] for s in Lead.Status.values}
+    # A draft has no column: it isn't in the pipeline until its first trip makes it New.
+    statuses = [(s, label) for s, label in Lead.Status.choices if s != Lead.Status.DRAFT]
+    by_status: dict[str, list[Lead]] = {s: [] for s, _ in statuses}
     for lead in leads:
         by_status[lead.status].append(lead)
     columns = [
@@ -139,7 +170,7 @@ def pipeline(request: HttpRequest) -> HttpResponse:
             "leads": by_status[status],
             "value": sum((lead.quote_total for lead in by_status[status]), Decimal("0")),
         }
-        for status, label in Lead.Status.choices
+        for status, label in statuses
     ]
     return render(
         request,
@@ -211,16 +242,17 @@ def lead_detail(request, pk):
     reservation_lines = groups.as_lines(reservations)
 
     wedding_state = _wedding_state(lead)
+    payment_summary = payment_reports.payment_summary(lead)
     farm_in_req = lead.farm_in
     context = {
+        "can_discard": services.can_discard(lead),
         **_farm_in_context(farm_in_req),
         "nav": "leads",
         "page_title": lead.quote_no,
         "lead": lead,
         "farm_in_summary": task_schedule.farm_in_summary() if lead.is_farm_in else "",
-        "booking_intent": request.GET.get("booking") == "1",
         "wedding_state": wedding_state,
-        "wedding_answers": wedding_answers(wedding_state),
+        "wedding_answers": wedding_answers(wedding_state, clock=staff_clock),
         "wedding_venue_cap": venue_cap_line(wedding_state),
         "is_wedding": wedding_state is not None
         or any(reservation_services.is_wedding_trip(r) for r in reservations),
@@ -240,6 +272,15 @@ def lead_detail(request, pk):
         ),
         "charges": [c for p in [getattr(lead, "payment", None)] if p for c in p.charges.all()],
         **billing_selectors.paid_by_context(lead),
+        # The header's Payment button and the modal behind it (spec 2026-12-04 §5.5).
+        **payment_summary,
+        "progress_items": [
+            (key, key.capitalize(), state)
+            for key, state in services.completion(
+                lead, reservations, payment_summary["payment_state"]
+            ).items()
+        ],
+        "profile_cards": payment_reports.profile_cards(lead),
         "channels": Channel.choices,
         "agents": services.agent_options(),
         "reservation_lines": reservation_lines,
@@ -426,9 +467,26 @@ def lead_mark_lost(request, pk: int) -> HttpResponse:
 
 @login_required
 @require_POST
+def lead_discard(request, pk: int) -> HttpResponse:
+    lead = get_object_or_404(Lead, pk=pk)
+    was_draft = lead.status == Lead.Status.DRAFT
+    try:
+        services.discard(lead)
+    except services.LeadStateError as exc:
+        return _transition_refused(request, str(exc))
+    target = reverse("lead_list")
+    if _wants_json(request):
+        return JsonResponse({"ok": True, "redirect": target})
+    messages.success(request, "Draft discarded." if was_draft else "Order discarded.")
+    return redirect(target)
+
+
+@login_required
+@require_POST
 def lead_reopen(request, pk: int) -> HttpResponse:
     lead = get_object_or_404(Lead, pk=pk)
-    if not lead.can_transition(Lead.Status.NEW):
+    # Not `can_transition(NEW)`: a Draft may move to New too, but only by gaining a trip.
+    if lead.status != Lead.Status.LOST:
         return _transition_refused(request, "Only lost leads can be reopened.")
     lead.status = Lead.Status.NEW
     lead.lost_reason = ""
@@ -560,6 +618,11 @@ def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
     }
 
 
+def _quote_page_opens(lead: Lead) -> bool:
+    """Whether `quote_page` shows this order rather than 404ing: only QUOTED and BOOKED."""
+    return lead.status in (Lead.Status.QUOTED, Lead.Status.BOOKED)
+
+
 @require_GET
 def quote_page(request, token: str) -> HttpResponse:
     """The customer-facing quote page a `send_quote` link points to. Forged/stale
@@ -569,7 +632,7 @@ def quote_page(request, token: str) -> HttpResponse:
         lead = services.read_deposit_token(token)
     except (BadSignature, Lead.DoesNotExist):
         raise Http404 from None
-    if lead.status not in (Lead.Status.QUOTED, Lead.Status.BOOKED):
+    if not _quote_page_opens(lead):
         raise Http404
 
     if lead.status == Lead.Status.QUOTED:
@@ -601,9 +664,12 @@ def quote_page(request, token: str) -> HttpResponse:
 
 def _lead_from_token(token: str) -> Lead:
     try:
-        return services.read_deposit_token(token)
+        lead = services.read_deposit_token(token)
     except (BadSignature, Lead.DoesNotExist):
         raise Http404 from None
+    if lead.status == Lead.Status.DRAFT:
+        raise Http404
+    return lead
 
 
 def _hold_was_released(lead: Lead) -> bool:
@@ -699,6 +765,8 @@ def quote_pay(request, token: str) -> HttpResponse:
             "token": token,
             "quote_no": lead.quote_no,
             "lead": lead,
+            # A pay link also goes out on a New order, whose quote page 404s.
+            "has_quote_page": _quote_page_opens(lead),
             "pay_kind": kind,
             "amount": amount,
             "amount_cents": int(amount * 100),
@@ -793,20 +861,22 @@ def quote_pay_complete(request, token: str) -> JsonResponse:
     return JsonResponse({"ok": True})
 
 
+def _form_errors(form, fallback: str) -> str:
+    """The form's errors, each named by the field's label, not its key (LEAD-02)."""
+    return (
+        "; ".join(
+            f"{form[k].label}: {e[0]}" if k in form.fields else e[0] for k, e in form.errors.items()
+        )
+        or fallback
+    )
+
+
 @login_required
 @require_POST
 def lead_create(request) -> HttpResponse:
     form = NewLeadForm(request.POST)
     if not form.is_valid():
-        # Named by the field's label, not its key (LEAD-02: "phone: Enter…").
-        messages.error(
-            request,
-            "; ".join(
-                f"{form[k].label}: {e[0]}" if k in form.fields else e[0]
-                for k, e in form.errors.items()
-            )
-            or "Could not create lead.",
-        )
+        messages.error(request, _form_errors(form, "Could not create lead."))
         return redirect("lead_list")
     cd = form.cleaned_data
     picked = cd.get("contact_id")
@@ -836,17 +906,48 @@ def lead_create(request) -> HttpResponse:
         contact=contact,
         channel=cd["channel"],
         assigned_agent=cd["agent"],
-        status=Lead.Status.NEW,
+        status=Lead.Status.DRAFT if intent in ("booking", "wedding") else Lead.Status.NEW,
+        started_by=request.user,
         # A wedding from its first second, so the details card — and the way back into
         # Edit details — never depends on the agent finishing a first save.
         intake_payload=blank_payload() if intent == "wedding" else {},
     )
     if intent == "booking":
-        return redirect(f"{reverse('lead_detail', args=[lead.pk])}?booking=1")
+        # A draft: no welcome touch-points until a trip is saved.
+        return redirect("lead_detail", pk=lead.pk)
     if intent == "wedding":
         return redirect(f"{reverse('lead_detail', args=[lead.pk])}?wedding=1")
     events.emit("lead_created", lead)
     return redirect("lead_detail", pk=lead.pk)
+
+
+@login_required
+@require_POST
+def lead_change_customer(request, pk: int) -> HttpResponse:
+    """Point an untouched order at the picked (or newly entered) customer. A picked
+    customer's profile is left alone: unlike `lead_create`, picking is enough."""
+    lead = get_object_or_404(Lead, pk=pk)
+    if not services.can_discard(lead):
+        # Before the form: a refused change must not create or match a contact.
+        messages.error(request, services.CHANGE_CUSTOMER_REFUSED)
+        return redirect("lead_detail", pk=pk)
+    form = ChangeCustomerForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, _form_errors(form, "Could not change the customer."))
+        return redirect("lead_detail", pk=pk)
+    cd = form.cleaned_data
+    contact = cd["contact_id"] or Contact.objects.match_or_create(
+        name=cd["name"],
+        company_name=cd["company"],
+        phone=cd["phone"],
+        email=cd["email"],
+        channel=lead.channel,
+    )
+    try:
+        services.change_customer(lead, contact)
+    except services.LeadStateError as exc:
+        messages.error(request, str(exc))
+    return redirect("lead_detail", pk=pk)
 
 
 @login_required
@@ -865,4 +966,5 @@ def lead_wedding_save(request, pk: int) -> HttpResponse:
         )
         return redirect(f"{reverse('lead_detail', args=[lead.pk])}?wedding=1")
     public_services.update_wedding_details(lead, form.cleaned_data)
+    services.leave_draft(lead)
     return redirect("lead_detail", pk=lead.pk)

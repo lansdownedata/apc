@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -122,8 +123,9 @@ def test_editor_template_has_the_passenger_section_strings():
     for text in (
         "Passenger list",
         "Add passenger",
-        "Make lead",
-        "Needs mobile",
+        "Make lead passenger",
+        "Lead passenger: click to unmark",
+        "Add a mobile to make this passenger the lead",
         "The lead passenger gets every passenger message for this trip.",
         "Mark a lead to send to one person only.",
         "(booking contact) gets them.",
@@ -140,11 +142,37 @@ def test_editor_html_escapes_the_booking_contact_name(staff):
     assert "bookingContactName: &quot;Dana \\&quot;DJ\\&quot;" in html
 
 
-def test_passenger_inputs_are_sized_by_wrappers_not_by_w_classes():
-    """.field is width:100% and beats w-* on an input, so sizing must sit on a wrapper.
+def test_each_passenger_is_a_card_two_across_from_sm():
+    """One card per passenger (two per row from sm, one below); the card is the only box, so the
+    inputs inside are borderless and the card's ring carries focus and the gold lead state.
     This only greps the markup (no layout engine in tests)."""
     html = (ROOT / "templates/leads/_reservation_editor.html").read_text()
+    assert '<div class="mt-2 grid gap-2 sm:grid-cols-2" data-passenger-cards>' in html
+    card = html[html.index("data-passenger-card\n") :].split(">", 1)[0]
+    assert "focus-within:ring-gold" in card and "p.lead ? 'ring-gold" in card
     for label in ("Passenger name", "Passenger mobile"):
         tag = html[html.index(f'aria-label="{label}"') :].split(">", 1)[0]
-        assert "sm:w-" not in tag and "flex-none" not in tag and "sm:flex-1" not in tag
-    assert 'class="min-w-0 flex-1 sm:w-36 sm:flex-none" data-passenger-mobile' in html
+        assert "field" not in tag.replace("input-class", "")
+        assert "focus:outline-none" in tag
+    assert "sm:w-36" not in html
+
+
+# --- the mobile is the shared phone field (feedback wave D) ----------------------------
+
+
+def test_passenger_mobile_is_the_shared_phone_input(staff):
+    res = TransferReservationFactory()
+    html = staff.get(reverse("lead_detail", args=[res.lead_id])).content.decode()
+    tag = re.search(r'<phone-input\b[^>]*aria-label="Passenger mobile"[^>]*>', html).group(0)
+    assert 'x-model="p.mobile"' in tag
+    assert '@input="onPassengerMobile(p)"' in tag, "the lead toggle still hears the number"
+
+
+def test_an_e164_mobile_from_the_phone_input_saves_and_loads_back(staff):
+    res = TransferReservationFactory()
+    dana = {**DANA, "mobile": "+12025550147"}
+    assert _post(staff, _payload(res, passengerList=[dana])).status_code == 302
+    assert res.named_passengers.get().mobile == "+12025550147"
+    res.refresh_from_db()
+    # Shown national; the widget reads it back as the same +1 number.
+    assert reservation_draft(res)["passengerList"][0]["mobile"] == "(202) 555-0147"
