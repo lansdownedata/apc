@@ -63,6 +63,7 @@ from .models import (
 
 ZERO = Decimal("0.00")
 ENGAGED_BOOK_REFUSED = "The deposit is on hold: book this order with Confirm & capture."
+ENGAGED_LOST_REFUSED = "The deposit is on hold: use Cancel order to release it."
 
 logger = logging.getLogger(__name__)
 
@@ -463,6 +464,10 @@ def lead_mark_lost(request, pk: int) -> HttpResponse:
     lead = get_object_or_404(Lead, pk=pk)
     if lead.farm_in_requests.filter(status=FarmInRequest.Status.PENDING).exists():
         return _transition_refused(request, "Use Decline on the GNet request")
+    # ENGAGED -> LOST is legal only as Cancel order (payments-gated), which releases the
+    # held deposit. Lost here would strand the hold: Confirm and Cancel both refuse Lost.
+    if lead.status == Lead.Status.ENGAGED:
+        return _transition_refused(request, ENGAGED_LOST_REFUSED)
     try:
         services.mark_lost(lead, request.POST.get("reason") or "")
     except services.LeadStateError as exc:
