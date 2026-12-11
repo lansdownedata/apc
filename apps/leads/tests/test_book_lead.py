@@ -191,6 +191,42 @@ def test_send_link_label_follows_whether_the_link_was_sent(logged_in_client):
     assert "Resend quote" in body
 
 
+def _send_quote_button(html: str) -> str:
+    end = html.find("openSendQuoteModal()")
+    assert end != -1, "no Send quote button"
+    return html[html.rfind("<button", 0, end) : html.find("</button>", end)]
+
+
+def test_a_booked_order_does_not_lead_with_the_quote(logged_in_client):
+    """A booked order still unpaid may resend its quote (the customer pays the deposit
+    from it), but that is no longer the order's main action, and the quote's expiry no
+    longer matters: the order is booked."""
+    lead = _quoted_lead(status=Lead.Status.BOOKED)
+    lead.quote_sent_at = timezone.now()
+    lead.quote_expires_at = timezone.now() + timezone.timedelta(days=40)
+    lead.save(update_fields=["quote_sent_at", "quote_expires_at"])
+    PaymentPlan.objects.create(lead=lead, quote_total=Decimal("500.00"))
+
+    body = logged_in_client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
+
+    button = _send_quote_button(body)
+    assert "Resend quote" in button
+    assert "btn-gold" not in button
+    assert "Quote expires" not in body
+
+
+def test_a_quoted_order_still_leads_with_the_quote(logged_in_client):
+    lead = _quoted_lead(status=Lead.Status.QUOTED)
+    lead.quote_sent_at = timezone.now()
+    lead.quote_expires_at = timezone.now() + timezone.timedelta(days=10)
+    lead.save(update_fields=["quote_sent_at", "quote_expires_at"])
+
+    body = logged_in_client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
+
+    assert "btn-gold" in _send_quote_button(body)
+    assert "Quote expires" in body
+
+
 def test_lead_detail_take_payment_replaces_offline_for_admins(client):
     from apps.accounts.factories import UserFactory
     from apps.accounts.models import User
