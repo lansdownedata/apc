@@ -734,9 +734,12 @@ def fill_links(tp: TouchPoint, row: MessageTemplate, ctx: dict, base_url: str) -
     ctx["quote_link"] = make_quote_page_url(lead, base_url=base_url)
     ctx["pay_link"] = make_pay_page_url(lead, base_url=base_url)
     if key in _THANK_YOUS:
-        # The trip page for the order's last day: once the order has finished, that page is
-        # the rating form (APC-63).
-        days = [r.pickup_date for r in lead.reservations.all() if r.pickup_date]
+        # The trip page for the last day the customer rode: once the order has finished,
+        # that page is the rating form (APC-63). A later day whose trips were all cancelled
+        # has nothing to rate; with every trip cancelled, the last of them still stands.
+        trips = list(lead.reservations.all())
+        ran = [r for r in trips if not r.is_cancelled] or trips
+        days = [r.pickup_date for r in ran if r.pickup_date]
         if days:
             ctx["confirm_link"] = trip_day_ack_url(lead.contact, max(days), base_url=base_url)
         return

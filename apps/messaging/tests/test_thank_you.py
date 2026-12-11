@@ -156,6 +156,30 @@ def test_the_thank_you_goes_out_by_text_and_email_with_the_rating_link(live):
     assert all(link in body for body in bodies.values())
 
 
+def test_the_rating_link_skips_a_cancelled_last_day(live):
+    """The link opens the last day the customer actually rode, not a later day whose
+    trip was cancelled."""
+    lead = _order(days_ago=2)
+    ReservationFactory(
+        lead=lead,
+        pickup_date=timezone.localdate() - timedelta(days=1),
+        pickup_time=time(9, 0),
+        pickup_timezone="America/New_York",
+        trip_status=Reservation.TripStatus.CANCELLED,
+    )
+    events.emit("all_trips_done", lead)
+    _make_due(lead, _K.THANK_YOU)
+
+    with patch(SEND, return_value={"uid": "m-1"}) as send:
+        sender.run_touchpoints()
+
+    ridden = timezone.localdate() - timedelta(days=2)
+    link = "https://apc.example" + reverse(
+        "trip_confirm", args=[ack.make_trip_day_ack_token(lead.contact, ridden)]
+    )
+    assert link in _bodies(send)["phone"]
+
+
 def test_a_wedding_gets_the_wedding_wording(live):
     lead = _order(wedding=True)
     events.emit("all_trips_done", lead)
