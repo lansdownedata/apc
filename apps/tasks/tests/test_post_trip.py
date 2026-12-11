@@ -151,6 +151,21 @@ def test_an_untimed_trip_has_not_ended_until_its_day_is_over():
     assert post_trip.has_ended(trip, now=next_day, grace=grace)
 
 
+def test_billed_hours_across_spring_forward_end_in_real_time():
+    """00:30 EST + 3 h on 2027-03-14 ends at 04:30 EDT, not 03:30: 02:00-03:00 never ran."""
+    from datetime import UTC, date, datetime, time
+
+    from apps.tasks import post_trip
+
+    trip = ReservationFactory(
+        pickup_date=date(2027, 3, 14),
+        pickup_time=time(0, 30),
+        pickup_timezone="America/New_York",
+        hours=Decimal("3"),
+    )
+    assert post_trip.scheduled_end(trip) == datetime(2027, 3, 14, 8, 30, tzinfo=UTC)
+
+
 def test_an_untimed_trip_with_a_later_drop_off_day_runs_to_that_day():
     from datetime import date, datetime
 

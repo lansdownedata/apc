@@ -1,5 +1,5 @@
 import re
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_UP, Decimal
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -1578,9 +1578,12 @@ class TripReview(TimeStampedModel):
 
     @property
     def actual_minutes(self) -> int | None:
+        """Real minutes on the job. Subtracted in UTC: two values sharing one zone would
+        subtract as wall clocks, an hour off across a DST change."""
         if not (self.actual_pickup_at and self.actual_dropoff_at):
             return None
-        return int((self.actual_dropoff_at - self.actual_pickup_at).total_seconds() // 60)
+        span = self.actual_dropoff_at.astimezone(UTC) - self.actual_pickup_at.astimezone(UTC)
+        return int(span.total_seconds() // 60)
 
     @property
     def is_complete(self) -> bool:

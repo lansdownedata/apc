@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from zoneinfo import ZoneInfo
@@ -36,8 +36,28 @@ class ReviewError(Exception):
 
 
 def from_local(trip: Reservation, day: date, clock: time) -> datetime:
-    """A date + clock read in the trip's zone, as an aware instant."""
+    """A date + clock read in the trip's zone, as an aware instant.
+
+    Kept in the trip's zone so `_save_review` can still tell the two readings of a clock
+    in the repeated fall-back hour apart; every duration is taken in UTC (`_utc`).
+    """
     return datetime.combine(day, clock, tzinfo=ZoneInfo(trip.pickup_timezone or settings.TIME_ZONE))
+
+
+def _utc(value: datetime | None) -> datetime | None:
+    """`value` in UTC. Two aware datetimes sharing one tzinfo subtract and compare as wall
+    clocks, which is an hour off across a DST change; in UTC they never are."""
+    return value.astimezone(UTC) if value is not None else None
+
+
+def _after_pickup(pickup: datetime, dropoff: datetime) -> datetime:
+    """The drop-off, read as the second pass through the repeated fall-back hour when the
+    first reading would land before the pickup and the second does not (01:40 EDT, then
+    01:10 EST thirty minutes later). Anything else comes back as given."""
+    if _utc(dropoff) > _utc(pickup) or dropoff.tzinfo is None:
+        return dropoff
+    second = dropoff.replace(fold=1)
+    return second if _utc(second) > _utc(pickup) else dropoff
 
 
 class OvertimeBasis(StrEnum):
@@ -124,7 +144,7 @@ def _over_minutes(review: TripReview, basis: OvertimeBasis, flight: Flight | Non
     start = _flight_time(flight) if basis is OvertimeBasis.AIRPORT_ARRIVAL else trip.pickup_at
     if start is None:
         return None
-    return max(0, int((review.actual_pickup_at - start).total_seconds() // 60))
+    return max(0, int((_utc(review.actual_pickup_at) - _utc(start)).total_seconds() // 60))
 
 
 def suggest_overtime(over_minutes: int | None, *, grace_minutes: int, block_minutes: int) -> int:
@@ -319,12 +339,12 @@ def _save_review(
         review.actual_pickup_at = actual_pickup_at
     if actual_dropoff_at is not _UNSET:
         review.actual_dropoff_at = actual_dropoff_at
-    if (
-        review.actual_pickup_at
-        and review.actual_dropoff_at
-        and review.actual_dropoff_at <= review.actual_pickup_at
-    ):
-        raise ReviewError("The drop-off has to be after the pickup.")
+    if review.actual_pickup_at and review.actual_dropoff_at:
+        review.actual_dropoff_at = _after_pickup(review.actual_pickup_at, review.actual_dropoff_at)
+        if _utc(review.actual_dropoff_at) <= _utc(review.actual_pickup_at):
+            raise ReviewError("The drop-off has to be after the pickup.")
+    review.actual_pickup_at = _utc(review.actual_pickup_at)
+    review.actual_dropoff_at = _utc(review.actual_dropoff_at)
 
     if affiliate_rating is not _UNSET:
         if affiliate_rating is not None:

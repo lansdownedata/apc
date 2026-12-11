@@ -15,7 +15,7 @@ status. Entering creates a Stage 1 `ops_review` task; the later stages chain off
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -45,7 +45,10 @@ def scheduled_end(trip: Reservation) -> datetime | None:
         if trip.dropoff_date is None and end < start:
             end += timedelta(days=1)
     else:
-        end = start + timedelta(hours=float(trip.billed_hours))
+        # In UTC: hours added on the wall clock are an hour off across a DST change.
+        end = (start.astimezone(UTC) + timedelta(hours=float(trip.billed_hours))).astimezone(
+            start.tzinfo
+        )
     if trip.pickup_time is None:
         end = max(end, trip.last_day_ends_at)
     return end
