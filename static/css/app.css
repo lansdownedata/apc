@@ -487,6 +487,8 @@ header, aside, main, .wash-gold {
    the control's, so the in-flow `min-width: 100%` (of the page, here) and the 17rem cap
    both go: the list is exactly as wide as its control. */
 body > .ts-dropdown { z-index: 65; min-width: 0; max-width: none; }
+/* Opened above its control (`placeBodyDropdown` in app.js): the gap is in its `top`. */
+body > .ts-dropdown.ts-dropdown-up { margin-top: 0; }
 .ts-dropdown .option {
   padding: .5rem .85rem;
   color: rgb(var(--text));

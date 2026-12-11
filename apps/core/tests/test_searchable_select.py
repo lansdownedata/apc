@@ -305,3 +305,73 @@ def test_enter_on_a_closed_select_does_not_submit_the_form():
 
 def test_other_keys_pass_through():
     assert _press("a", is_open=True, active=False) == []
+
+
+# --- a list opened on <body> stays on screen ------------------------------------------
+
+_PLACE_HARNESS = """
+const vm = require("vm");
+const fs = require("fs");
+const [controlTop, controlHeight, listHeight, viewport] = JSON.parse(process.argv[1]);
+const style = {};
+const content = { style: {} };
+const ts = {
+  control: { offsetHeight: controlHeight,
+             getBoundingClientRect: () => ({ top: controlTop, bottom: controlTop + controlHeight,
+                                             left: 10, width: 200 }) },
+  dropdown: { style, offsetHeight: listHeight, classList: { on: false, toggle(c, v) { this.on = v; } },
+              querySelector: () => content },
+};
+const ctx = { window: { innerHeight: viewport, scrollY: 100, scrollX: 0 } };
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(0, "utf8") + "; this.place = placeBodyDropdown;", ctx);
+ctx.place(ts);
+process.stdout.write(JSON.stringify({ top: style.top || null, up: ts.dropdown.classList.on,
+                                      maxHeight: content.style.maxHeight || "" }));
+"""
+
+
+def _place(control_top, control_height, list_height, viewport):
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    start = APP_JS.index("function placeBodyDropdown(")
+    source = APP_JS[start : APP_JS.index("\n}\n", start) + 3]
+    result = subprocess.run(
+        [
+            "node",
+            "-e",
+            _PLACE_HARNESS,
+            json.dumps([control_top, control_height, list_height, viewport]),
+        ],
+        input=source,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_a_body_list_near_the_bottom_opens_upward():
+    """The trip editor's Service list ran off the bottom of a phone screen: the control
+    sits low in the bottom sheet, and Tom Select always opens downward."""
+    out = _place(control_top=560, control_height=40, list_height=210, viewport=640)
+    assert out["up"] is True
+    # Above the control (page coordinates: viewport top + scrollY), 6px clear of it.
+    assert out["top"] == f"{560 + 100 - 210 - 6}px"
+
+
+def test_a_body_list_with_room_below_opens_downward_as_before():
+    out = _place(control_top=100, control_height=40, list_height=210, viewport=800)
+    assert out["up"] is False
+    assert out["top"] is None  # Tom Select's own placement stands
+
+
+def test_a_list_too_tall_for_either_side_is_cut_to_fit():
+    out = _place(control_top=300, control_height=40, list_height=400, viewport=640)
+    assert out["maxHeight"] != ""
+
+
+def test_only_body_lists_are_repositioned():
+    assert "placeBodyDropdown(ts)" in APP_JS
+    assert 'if (options.dropdownParent === "body")' in APP_JS

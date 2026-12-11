@@ -5069,6 +5069,26 @@ function dispatchGrid(opts = {}) {
 window.dispatchGrid = dispatchGrid;
 
 /* -------------------------------------------------- Tom Select auto-init */
+/* Tom Select puts a list opened on <body> under its control, always: in the trip editor's
+   bottom sheet on a phone that ran the Service list off the bottom of the screen. This
+   runs after its own placement (open, window scroll): when the list doesn't fit below and
+   there is more room above, it opens above instead, and when it fits neither it is cut to
+   the room there is (it scrolls inside). In page coordinates, as Tom Select's are. */
+function placeBodyDropdown(ts) {
+  const dd = ts.dropdown;
+  const content = dd.querySelector(".ts-dropdown-content");
+  if (content) content.style.maxHeight = "";
+  const rect = ts.control.getBoundingClientRect();
+  const gap = 6;  // .ts-dropdown's margin-top in app.css
+  const below = window.innerHeight - rect.bottom - gap;
+  const above = rect.top - gap;
+  const up = dd.offsetHeight > below && above > below;
+  dd.classList.toggle("ts-dropdown-up", up);
+  const room = up ? above : below;
+  if (content && dd.offsetHeight > room) content.style.maxHeight = `${Math.max(96, room - 12)}px`;
+  if (up) dd.style.top = `${rect.top + window.scrollY - dd.offsetHeight - gap}px`;
+}
+
 function initTomSelects(root = document) {
   if (typeof TomSelect === "undefined") return;
   root.querySelectorAll("select[data-tom]").forEach((el) => {
@@ -5146,6 +5166,13 @@ function initTomSelects(root = document) {
     }
     new TomSelect(el, options);
     const ts = el.tomselect;
+    if (options.dropdownParent === "body") {
+      const stock = ts.positionDropdown.bind(ts);
+      ts.positionDropdown = () => {
+        stock();
+        placeBodyDropdown(ts);
+      };
+    }
     /* Enter in the search box picks or closes; it never submits the form around it. Tom
        Select handles Enter itself when an option is highlighted (this listener runs after
        its own); with nothing highlighted the keydown reached the browser's implicit
