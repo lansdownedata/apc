@@ -480,6 +480,10 @@ def _la_run(request: HttpRequest, run: ImportRun) -> HttpResponse:
         o | {"first": date.fromisoformat(o["first"]), "last": date.fromisoformat(o["last"])}
         for o in (counts or {}).get("largest", [])
     ]
+    trip_lists = {
+        key: [t | {"date": date.fromisoformat(t["date"])} for t in (counts or {}).get(key, [])]
+        for key in ("payment_needed", "unpaid_past", "pay_no_vendor")
+    }
     return render(
         request,
         "imports/la_run.html",
@@ -487,6 +491,7 @@ def _la_run(request: HttpRequest, run: ImportRun) -> HttpResponse:
             "run": run,
             "counts": counts,
             "largest": largest,
+            **trip_lists,
             "errors": [r for r in run.rows if r["outcome"] == "error"] if not failed else [],
             "sections": sections,
             "matched_customers": matched_customers,

@@ -148,6 +148,28 @@ def test_the_upload_page_uses_the_styled_drop_zone(client, admin):
     assert page.count("Drop a .csv file") == 2
 
 
+@pytest.mark.parametrize(
+    ("section", "offset", "cells"),
+    [
+        ("payment-needed", 30, {"Payment Status": "UNPAID", "Total Payments": "0.00"}),
+        ("unpaid-past", -30, {"Payment Status": "UNPAID", "Total Payments": "0.00"}),
+        ("pay-no-vendor", -30, {"Affiliate Name": ""}),
+    ],
+)
+def test_trip_lists_read_in_the_staff_date_style(client, admin, section, offset, cells):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    run = preview([trip_pair("50001", offset, **cells)], user=admin)
+    page = client.get(reverse("import_run", args=[run.pk])).content.decode()
+    day = timezone.localdate() + timedelta(days=offset)
+    found = page[page.index(f'data-section="{section}"') :]
+    found = found[: found.index("</details>")]
+    assert f">{day:%b} {day.day}, {day.year}</td>" in found
+    assert day.isoformat() not in found
+
+
 def test_an_imported_trip_shows_no_zero_rate_and_its_la_hours(client, admin):
     from .la_helpers import apply_all
 
