@@ -621,3 +621,79 @@ def _apply_order(ctx: _Context, order: dict, trips: list[dict]) -> None:
     order["lead"] = lead.pk
     for trip in trips:
         trip["outcome"] = "added"
+
+
+# ---- undo ------------------------------------------------------------------------------
+
+UNDO_NOT_APPLIED = "Only an import that ran can be undone."
+UNDO_PAID = "An order from this import has a payment, so it can't be undone."
+UNDO_INVOICED = "A trip from this import is on an invoice, so it can't be undone."
+UNDO_PROCESSED = "A trip from this import has been processed, so it can't be undone."
+UNDO_MESSAGED = "A message went out for an order from this import, so it can't be undone."
+UNDO_CHANGED = "An order from this import was changed since, so it can't be undone."
+
+
+def _undo_refusal(run: ImportRun, lead_ids: list[int], trip_ids: list[int]) -> str:
+    from apps.audit.models import AuditEntry
+    from apps.billing.models import InvoiceLine
+    from apps.messaging.models import TouchPoint
+    from apps.payments.models import Charge, PaymentPlan
+    from apps.reservations.models import TripReview
+
+    if (
+        PaymentPlan.objects.filter(lead_id__in=lead_ids).exists()
+        or Charge.objects.filter(reservation_id__in=trip_ids).exists()
+    ):
+        return UNDO_PAID
+    if InvoiceLine.objects.filter(reservation_id__in=trip_ids).exists():
+        return UNDO_INVOICED
+    if TripReview.objects.filter(reservation_id__in=trip_ids, processed_at__isnull=False).exists():
+        return UNDO_PROCESSED
+    if TouchPoint.objects.filter(
+        lead_id__in=lead_ids, status__in=(TouchPoint.Status.SENT, TouchPoint.Status.FAILED)
+    ).exists():
+        return UNDO_MESSAGED
+    added = Reservation.objects.filter(lead_id__in=lead_ids).exclude(imported_run=run)
+    outside = AuditEntry.objects.filter(order_id__in=lead_ids).exclude(cid=f"import-{run.pk}")
+    if added.exists() or outside.exists():
+        return UNDO_CHANGED
+    return ""
+
+
+def undo(run_pk: int, *, user) -> None:
+    """Delete the orders, trips, coverage and vendor payables the run created, and the
+    contacts and vendors it created that nothing else uses, in one audit context. Refused
+    (ApplyRefused, with the reason) once any of it took a payment, an invoice, processing,
+    a message, or a change made outside the import."""
+    with transaction.atomic():
+        run = ImportRun.objects.select_for_update().get(pk=run_pk)
+        if run.screen != ImportRun.Screen.LA_TRIPS or run.status not in (
+            ImportRun.Status.APPLIED,
+            ImportRun.Status.APPLYING,
+        ):
+            raise ApplyRefused(UNDO_NOT_APPLIED)
+        leads = Lead.objects.filter(imported_run=run)
+        lead_ids = list(leads.values_list("pk", flat=True))
+        trip_ids = list(
+            Reservation.objects.filter(lead_id__in=lead_ids).values_list("pk", flat=True)
+        )
+        refusal = _undo_refusal(run, lead_ids, trip_ids)
+        if refusal:
+            raise ApplyRefused(refusal)
+        created = run.lookups.get("created", {})
+        with audit_context(
+            actor=user, source=f"undo import: {run.filename}", cid=f"import-{run.pk}"
+        ):
+            # Queryset deletes send each row's delete signal, so every one is logged.
+            AffiliatePayable.objects.filter(assignment__reservation_id__in=trip_ids).delete()
+            Assignment.objects.filter(reservation_id__in=trip_ids).delete()
+            leads.delete()
+            Contact.objects.filter(pk__in=created.get("customers", {}).values()).exclude(
+                leads__isnull=False
+            ).delete()
+            Vendor.objects.filter(pk__in=created.get("vendors", {}).values()).exclude(
+                assignments__isnull=False
+            ).delete()
+        run.status = ImportRun.Status.UNDONE
+        run.counts = run.counts | {"undone_at": timezone.now().isoformat(), "undone_by": user.pk}
+        run.save(update_fields=["status", "counts", "updated_at"])
