@@ -338,6 +338,53 @@ def refundable_total(plan, *, trip=None) -> Decimal:
     return max(on_card - _paid_back_off_card(plan), Decimal("0.00"))
 
 
+@dataclass(frozen=True)
+class MoneyBack:
+    """Where an order's money stands for its cancellation notice: what was ever taken, what
+    went back to the card, what was paid back another way, and whether a card hold was let
+    go without being taken."""
+
+    collected: Decimal
+    to_card: Decimal
+    off_card: Decimal
+    hold_released: bool
+
+    @property
+    def kept(self) -> Decimal:
+        return max(self.collected - self.to_card - self.off_card, Decimal("0.00"))
+
+
+def money_back(plan, *, if_cancelled_now: bool = False) -> MoneyBack:
+    """The order's money as its charges record it (`plan` may be None: nothing ever moved).
+
+    Only a SUCCEEDED charge took money; a refund with no method is an older card refund. A
+    hold counts as released once we let it go (RELEASED), not while it is still on the card
+    or after the bank let it lapse. ``if_cancelled_now`` reads a live order as its whole
+    cancellation would leave it (the editor's preview): everything refundable back on the
+    card, and a hold still on the card released."""
+    zero = Decimal("0.00")
+    if plan is None:
+        return MoneyBack(zero, zero, zero, hold_released=False)
+    collected = to_card = off_card = zero
+    released = [Charge.Status.RELEASED]
+    if if_cancelled_now:
+        released.append(Charge.Status.AUTHORIZED)
+    hold_released = False
+    for charge in plan.charges.all():
+        if charge.kind != Charge.Kind.REFUND:
+            if charge.status == Charge.Status.SUCCEEDED:
+                collected += charge.amount
+            hold_released = hold_released or charge.status in released
+        elif charge.status == Charge.Status.SUCCEEDED:
+            if charge.refund_method in ("", Charge.RefundMethod.CARD):
+                to_card += charge.amount
+            else:
+                off_card += charge.amount
+    if if_cancelled_now:
+        to_card += refundable_total(plan)
+    return MoneyBack(collected, to_card, off_card, hold_released=hold_released)
+
+
 def record_manual_refund(
     plan,
     amount,

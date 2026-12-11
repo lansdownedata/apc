@@ -135,7 +135,14 @@ _ALL: tuple[Trigger, ...] = (
     _t("quote_sent", "Quote sent", "event", "order", _PEOPLE, _ORDER_FIELDS),
     _t("quote_viewed", "Quote viewed", "event", "order", _PEOPLE, _ORDER_FIELDS),
     _t("order_confirmed", "Order confirmed", "event", "order", _PEOPLE, _ORDER_FIELDS),
-    _t("order_cancelled", "Order cancelled", "event", "order", _PEOPLE, _ORDER_FIELDS),
+    _t(
+        "order_cancelled",
+        "Order cancelled",
+        "event",
+        "order",
+        _PEOPLE,
+        _ORDER_FIELDS | {"Order cancellation"},
+    ),
     _t(
         "deposit_hold_released",
         "Deposit hold released",

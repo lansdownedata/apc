@@ -478,8 +478,9 @@ TEMPLATES: dict[str, TouchPointTemplate] = {
         ),
     ),
     # CLIENT COPY PENDING (APC-27). Built from the confirmation, as the client asked. The
-    # hard part is the money: they authorized days ago, so the first thing to say is that
-    # nothing was taken — before they go looking for a charge to dispute.
+    # hard part is the money: `{payment_status}` says what became of it (a released hold,
+    # a refund, nothing ever taken), from the order's own charges, before they go looking
+    # for a charge to dispute.
     "order_cancelled": TouchPointTemplate(
         kind="order_cancelled",
         anchor="triggered",
@@ -490,17 +491,15 @@ TEMPLATES: dict[str, TouchPointTemplate] = {
             "{first_name},\n\n"
             "I'm sorry — after checking availability we aren't able to cover your trip on "
             "{pickup_date}, so we've had to release your booking.\n\n"
-            "**You have not been charged.** The hold placed on your card has been released "
-            "and nothing was taken; there's nothing for you to cancel or dispute.\n\n"
+            "{payment_status}\n\n"
             "If your plans are flexible on timing or vehicle, we'd genuinely like another "
             "go at it — call us at {company_phone} and we'll see what we can do.\n\n"
             "With apologies,\n{company_name}"
         ),
         sms_body=(
             "{first_name}, it's {company_name}. We're sorry — we couldn't cover your trip "
-            "on {pickup_date} and have released the booking. You have NOT been charged; "
-            "the hold on your card is gone. Call {company_phone} if you'd like us to look "
-            "at other options."
+            "on {pickup_date} and have released the booking. {payment_status} "
+            "Call {company_phone} if you'd like us to look at other options."
         ),
     ),
 }
@@ -718,6 +717,7 @@ def build_context(lead, reservation=None) -> dict[str, str]:
         "balance_amount": f"${plan.balance_amount:,.2f}" if plan else "",
         "balance_due_date": f"{balance_due:%b %-d, %Y}" if balance_due else "",
         "card_last4": plan.card_last4 if plan else "",
+        "payment_status": "",  # filled for a message that uses it (`rules.fill_payment_status`)
         **_trip_context(reservation),
         # Filled by a staff click's caller (`sender.send_now`), on its own trigger only.
         **dict.fromkeys(_CLICK_KEYS, ""),
@@ -774,6 +774,17 @@ _CLICK_KEYS = (
     "critical_note",
     "report_table",
 )
+
+
+# The context's values that read differently by channel: {channel: {field: value}}, laid
+# over the context for that channel's wording (`for_channel`); never a placeholder.
+BY_CHANNEL = "_by_channel"
+
+
+def for_channel(ctx: dict, channel: str) -> dict:
+    """The context as one channel's wording reads it."""
+    own = ctx.get(BY_CHANNEL, {}).get(channel)
+    return {**ctx, **own} if own else ctx
 
 
 def render(text: str, ctx: dict[str, str]) -> str:

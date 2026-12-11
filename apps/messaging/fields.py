@@ -34,6 +34,9 @@ _GROUPS: dict[str, list[tuple[str, str]]] = {
         ("balance_due_date", "Balance due date"),
         ("card_last4", "Card last four"),
     ],
+    # What became of the customer's money when the order was cancelled, worked out from its
+    # charges and refunds as the message goes (`rules.payment_status`).
+    "Order cancellation": [("payment_status", "Charged or refunded sentence")],
     "Trip": [
         ("trip_ref", "Trip number"),
         ("trip_pickup_date", "Pickup date"),
@@ -260,6 +263,8 @@ def _keys_for(kind: str) -> set[str]:
         keys.add("confirm_link")
     if kind == "review_request":
         keys.add("review_link")
+    if kind == "order_cancelled":
+        keys |= group("Order cancellation")
     return keys
 
 
