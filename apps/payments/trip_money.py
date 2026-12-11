@@ -104,10 +104,11 @@ def order_prepaid(lead) -> Decimal:
     return _prepaid([lead.pk]).get(lead.pk, ZERO)
 
 
-def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
+def allocations(leads: Iterable, *, as_live: Collection[int] = ()) -> dict[int, dict[int, Decimal]]:
     """`allocation` for many orders at once: {lead pk: {reservation pk: prepaid share}}, in
     three queries however many orders there are (a customer's whole history in one export).
-    The rule lives here; `allocation` is this for one order."""
+    The rule lives here; `allocation` is this for one order. A cancelled trip named in
+    ``as_live`` is allocated as if it were live again (what restoring it would owe)."""
     from apps.reservations.models import Reservation
 
     lead_ids = {lead.pk for lead in leads}
@@ -151,7 +152,7 @@ def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
             # Money paid in LimoAnywhere stays on its trip, even a cancelled one: it goes
             # back through LimoAnywhere, never to a sibling.
             own = min(outside.get(trip.pk, ZERO), booked)
-            if trip.trip_status in nothing:
+            if trip.trip_status in nothing and trip.pk not in as_live:
                 shares[trip.pk] = own.quantize(_CENTS)
                 continue
             take = min(pool, booked - own)
@@ -163,7 +164,7 @@ def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
         for trip in trips:
             if pool <= ZERO:
                 break
-            if trip.pk in frozen or trip.trip_status in nothing:
+            if trip.pk in frozen or (trip.trip_status in nothing and trip.pk not in as_live):
                 continue
             paid = shares[trip.pk] + own_money.get(trip.pk, ZERO)
             take = min(pool, trip.line_total - paid)
@@ -174,23 +175,24 @@ def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
     return out
 
 
-def allocation(lead) -> dict[int, Decimal]:
+def allocation(lead, *, as_live: Collection[int] = ()) -> dict[int, Decimal]:
     """The prepaid share of each trip, by reservation pk: trips in pickup order, each taking
     up to its `booked_total` (0 when it was added after booking or never frozen), then what
     is left topping each up to its live total. A plain cancellation takes nothing — its
     money is the next trip's, or a refund's. A no-show, a late cancel or a trip the
     affiliate dropped keeps its share: that is exactly the money processing settles (spec
     §4.1)."""
-    return allocations([lead])[lead.pk]
+    return allocations([lead], as_live=as_live)[lead.pk]
 
 
-def money_for(trip) -> TripMoney:
+def money_for(trip, *, restored: bool = False) -> TripMoney:
     """The trip's live total against everything already paid for it: its own trip charges
-    and a cleaning hold captured for it (APC-95) count alike."""
+    and a cleaning hold captured for it (APC-95) count alike. ``restored`` reads a
+    cancelled trip as if it were live again: what it would owe once restored."""
     own = Charge.objects.filter(reservation=trip, status=Charge.Status.SUCCEEDED)
     return TripMoney(
         line_total=trip.line_total,
-        prepaid=allocation(trip.lead).get(trip.pk, ZERO),
+        prepaid=allocation(trip.lead, as_live=(trip.pk,) if restored else ()).get(trip.pk, ZERO),
         charged=_sum(own.filter(kind__in=services.TRIP_MONEY_KINDS)),
         refunded=_sum(own.filter(kind=Charge.Kind.REFUND)),
     )

@@ -1243,6 +1243,55 @@ function cancelRefund(opts) {
 }
 window.cancelRefund = cancelRefund;
 
+/* Restore trip — the reverse of Cancel & refund, on a cancelled trip's line and in the
+   dispatch drawer (templates/components/restore_trip.html). States what the cancellation
+   refunded and, when the order's saved card can take it, asks whether to charge it back
+   now or leave it owed. The charge comes first server-side: on a decline nothing is
+   restored and the dialog stays open with the reason. The page reloads with the result. */
+function restoreTrip(opts) {
+  const amount = Number(opts.amount || 0);
+  const money = `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const choice = (value, checked, title, detail) =>
+    `<label class="flex items-start gap-2.5 rounded-lg px-3 py-2.5 ring-1 ring-line hover:bg-surface2 cursor-pointer">
+       <input type="radio" name="restore-charge" value="${value}" class="mt-1" ${checked ? "checked" : ""}>
+       <span><span class="block text-[13px] font-semibold text-ink">${title}</span>
+       <span class="block text-[11.5px] text-muted">${detail}</span></span></label>`;
+  let body = "";
+  if (amount > 0 && opts.can_charge) {
+    body =
+      choice("1", true, `Charge the ${escapeHtml(opts.card)} now`, "The trip is restored only if the charge goes through.") +
+      choice("0", false, "Don't charge now: add it to what the order owes", "Collect it with Charge card or a payment link, or the balance run takes it on the balance date.");
+  } else if (amount > 0) {
+    body = `<p class="text-[12.5px] text-ink">It is added to what the order owes. ${escapeHtml(opts.note || "")}</p>`;
+  }
+  const facts = amount > 0
+    ? `${money} was refunded when this trip was cancelled.`
+    : "Nothing refunded for this trip is owed, so nothing is charged.";
+  Alpine.store("modal").show({
+    title: "Restore this trip?",
+    message: `${opts.reference}: ${facts}${opts.rebooks ? " Restoring it books the order again." : ""}`,
+    html: `<div class="mt-3 grid gap-2 text-left">${body}<p id="restore-error" role="alert" class="hidden text-[12.5px] text-rose-600"></p></div>`,
+    variant: "gold",
+    confirmText: "Restore trip",
+    onConfirm: async () => {
+      const picked = document.querySelector('input[name="restore-charge"]:checked');
+      try {
+        await postForm(opts.url, { charge: picked ? picked.value : "0" });
+      } catch (e) {
+        // Rejecting keeps the dialog open: the reason sits under the choices.
+        const line = document.getElementById("restore-error");
+        if (line) {
+          line.textContent = e.message || "That didn't go through.";
+          line.classList.remove("hidden");
+        }
+        throw e;
+      }
+      window.location.reload();
+    },
+  });
+}
+window.restoreTrip = restoreTrip;
+
 /* Late Cancel / No Show — from the dispatch drawer's status select and the processing
    pane. Both are chargeable, so they say why; who and when are recorded server-side. */
 function tripCancelStatus(url, status, opts = {}) {

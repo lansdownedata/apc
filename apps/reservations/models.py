@@ -268,6 +268,22 @@ class Reservation(TimeStampedModel):
         blank=True,
         on_delete=models.SET_NULL,
     )
+    # What went back to the customer for this trip when it was cancelled, stamped by
+    # `payments.services.cancel_trips`: Restore trip charges it back. `cancel_refund_whole`
+    # says it was this trip's share of one order-level refund (the whole order was
+    # cancelled) rather than refunds made against the trip itself; the charge-back goes in
+    # where the refund came out.
+    cancel_refund = MoneyField()
+    cancel_refund_whole = models.BooleanField(default=False)
+    # The last time a cancelled trip was brought back (`services.record_restoration`).
+    restored_at = models.DateTimeField(null=True, blank=True)
+    restored_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="+",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
     # Stamped when the customer acknowledges the T-72h trip confirmation on the public
     # trip-sheet page (APC-19). Null until they do.
     customer_confirmed_at = models.DateTimeField(null=True, blank=True)

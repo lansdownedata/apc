@@ -97,6 +97,10 @@ _PER_COPY_FIELDS = frozenset(
         "cancel_covid",
         "cancelled_at",
         "cancelled_by",
+        "cancel_refund",
+        "cancel_refund_whole",
+        "restored_at",
+        "restored_by",
         # The driver link's cached route and no-show report belong to the one trip.
         "route_geometry",
         "route_signature",
@@ -206,6 +210,11 @@ def clone_reservation(
     clone.cancel_covid = False
     clone.cancelled_at = None
     clone.cancelled_by = None
+    # Nor refunded or restored: a copy of a cancelled trip has no refund to charge back.
+    clone.cancel_refund = 0
+    clone.cancel_refund_whole = False
+    clone.restored_at = None
+    clone.restored_by = None
     clone.driver_no_show_at = None
     clone.driver_no_show_note = ""
     clone.route_geometry = ""

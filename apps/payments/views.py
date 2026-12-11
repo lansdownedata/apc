@@ -88,6 +88,8 @@ def order_detail(request, lead_id):
     reservations = task_selectors.attach_green_lit(
         dispatch_selectors.attach_coverage(lead.reservations.all())
     )
+    # A cancelled trip's Restore button and what its dialog says (no query without one).
+    services.attach_restore(lead, reservations, request.user)
     plan = getattr(lead, "payment", None)
     # The totals, journal, charges and cards: empty without payments access.
     money = reports.money_context(lead, request.user)
@@ -293,6 +295,46 @@ def order_cancel_refund(request, lead_id):
             }
         )
     return redirect("lead_detail", pk=lead_id)
+
+
+@login_required
+@payment_access_required
+@require_POST
+def order_restore_trip(request, lead_id, trip_id):
+    """Restore one cancelled trip; ``charge=1`` first charges the saved card what its
+    cancellation refunded (`services.restore_trip`). JSON for the page's dialog: 409 for a
+    trip that is not, or is no longer, cancelled; 400 with the reason for anything else
+    refused, a decline included (nothing was restored). The flash is the toast the page
+    shows after it reloads."""
+    lead = get_object_or_404(Lead, pk=lead_id)
+    trip = get_object_or_404(lead.reservations, pk=trip_id)
+    try:
+        result = services.restore_trip(
+            lead, trip, user=request.user, charge=request.POST.get("charge") in ("1", "on", "true")
+        )
+    except services.TripNotCancelled as exc:
+        return _json_error(str(exc), status=409)
+    except services.PaymentError as exc:
+        return _json_error(str(exc))
+    if result.charged:
+        card = result.card[:1].upper() + result.card[1:]
+        said = f"Trip restored and ${result.charged:,.2f} charged to {card}."
+    elif result.owed:
+        said = f"Trip restored. ${result.owed:,.2f} was added to what the order owes."
+    else:
+        said = "Trip restored."
+    if result.order_rebooked:
+        said += " The order is booked again."
+    messages.success(request, said, extra_tags="toast")
+    return JsonResponse(
+        {
+            "ok": True,
+            "charged": f"{result.charged:.2f}",
+            "owed": f"{result.owed:.2f}",
+            "order_rebooked": result.order_rebooked,
+            "message": said,
+        }
+    )
 
 
 @login_required

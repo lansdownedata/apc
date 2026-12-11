@@ -1,0 +1,17 @@
+{% load json_filters %}
+{% comment %}
+  components/restore_trip.html — "Restore trip" on a cancelled trip, beside its cancel line
+  (trip line on the quote workspace and order page, and the dispatch drawer). Opens the
+  restoreTrip() dialog (static/js/app.js): what the cancellation refunded, and whether to
+  charge it back to the saved card now.
+  Requires: trip, with `restore_json` from payments.services.attach_restore: blank (so
+  nothing renders) for a live trip, a no-show or late cancel, and a user who may not
+  restore it.
+{% endcomment %}
+{% if trip.restore_json %}
+<button type="button" data-restore-trip
+        class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full chip-ring hover:text-ink focus-gold"
+        @click="restoreTrip({ url: '{% url 'order_restore_trip' trip.lead_id trip.pk %}', ...JSON.parse({{ trip.restore_json|json_string }}) })">
+  <i class="ti ti-restore text-[13px]"></i> Restore trip
+</button>
+{% endif %}

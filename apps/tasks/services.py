@@ -16,6 +16,7 @@ import logging
 from datetime import datetime, timedelta
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.leads.models import Lead
@@ -411,6 +412,35 @@ def cancel_for_trips(reservations) -> int:
             Task.objects.filter(lead_id__in=dead, reservation__isnull=True)
         )
     return count
+
+
+def reopen_for_trips(reservations, *, order_too: bool = False) -> int:
+    """Cancelled trips came back (Restore trip): the tasks `cancel_for_trips` closed apply
+    again. The trips' own, and with ``order_too`` the order-level ones it closed because the
+    order had no live trip left. One a person closed stays closed. Re-dated, then opened if
+    their time has come; the caller's `ensure_tasks` closes again whatever no longer
+    applies. Returns how many reopened."""
+    reservations = list(reservations)
+    if not reservations:
+        return 0
+    mine = Q(reservation_id__in=[r.pk for r in reservations])
+    lead_ids = {r.lead_id for r in reservations}
+    if order_too:
+        mine |= Q(lead_id__in=lead_ids, reservation__isnull=True)
+    closed = Task.objects.filter(mine, status=Task.Status.NOT_APPLICABLE, completed_by__isnull=True)
+    ids = list(closed.values_list("pk", flat=True))
+    if not ids:
+        return 0
+    now = timezone.now()
+    Task.objects.filter(pk__in=ids).update(
+        status=Task.Status.SCHEDULED, completed_at=None, updated_at=now
+    )
+    for lead in Lead.objects.filter(pk__in=lead_ids):
+        reschedule(lead, fresh=True)
+    Task.objects.filter(pk__in=ids, status=Task.Status.SCHEDULED, opens_at__lte=now).update(
+        status=Task.Status.OPEN
+    )
+    return len(ids)
 
 
 def complete(task: Task, user=None, note: str = "") -> Task:
