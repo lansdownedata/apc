@@ -580,3 +580,13 @@ def test_existing_reports_keep_their_forward_presets_and_sales_reports_look_back
 def test_the_header_bar_names_the_report(client, admin):
     """The shell's header reads `page_title`; without it a report said "Lead Manager"."""
     assert client.get(_url("unpaid-balances")).context["page_title"] == "Unpaid balances"
+
+
+def test_the_first_column_keeps_room_for_its_name():
+    """Every cell is `max-w-0` so long text truncates instead of widening the table; the
+    first column (the affiliate, customer or order a row is about) also gets a floor, else
+    it shrinks to its heading and reads "Chesapeake Executiv..." beside empty space."""
+    from django.conf import settings
+
+    src = (settings.BASE_DIR / "templates" / "reports" / "_table.html").read_text()
+    assert '{% if forloop.first %} min-w-[13rem]{% endif %}' in src

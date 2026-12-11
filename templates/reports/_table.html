@@ -25,7 +25,7 @@ report turns that off (Report.status_pill). A row opens the detail panel
       <tr tabindex="0" aria-label="Open details for {{ item.cells.0.0 }}" @click="openRow({{ forloop.counter0 }})" @keydown.enter.prevent="openRow({{ forloop.counter0 }})"
           class="border-t border-line/60 align-top cursor-pointer hover:bg-surface2 focus-visible:outline-none focus-visible:bg-surface2">
         {% for primary, rest, numeric in item.cells %}
-        <td class="px-5 py-3 max-w-0{% if numeric %} text-right{% endif %}"{% if numeric %} data-numeric="1"{% endif %}>
+        <td class="px-5 py-3 max-w-0{% if forloop.first %} min-w-[13rem]{% endif %}{% if numeric %} text-right{% endif %}"{% if numeric %} data-numeric="1"{% endif %}>
           {% if forloop.last and report.status_pill %}
           <span class="inline-block rounded-full px-2.5 py-1 text-[12px] font-semibold {% if item.row.tone == 'danger' %}chip-danger{% elif item.row.tone == 'warn' %}chip-warn{% else %}bg-surface2 text-muted{% endif %}">{{ primary }}</span>
           {% if rest %}<div class="mt-1 text-[12px] text-muted truncate">{{ rest }}</div>{% endif %}
