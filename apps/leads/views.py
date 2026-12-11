@@ -611,6 +611,11 @@ def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
             "named_passengers",
         ),
         "billing_contact": lead.effective_billing_contact,
+        # The trip the expiry is counted from (`compute_quote_expiry`): "valid until" reads
+        # in its pickup zone.
+        "expiry_trip": lead.reservations.order_by(
+            F("pickup_date").asc(nulls_last=True), "pickup_time", "pk"
+        ).first(),
         "plan": plan,
         "deposit_pct": plan.deposit_pct if plan else None,
         "deposit_amount": plan.deposit_amount if plan else None,

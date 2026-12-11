@@ -198,12 +198,12 @@
           <button type="submit" class="btn-gold">Book</button>
         </form>
         {% if lead.quote_expires_at %}
-        <div class="expiry">This quote is valid until {{ lead.quote_expires_at|date:"M j, Y g:i A" }}.</div>
+        <div class="expiry">This quote is valid until {{ lead.quote_expires_at|customer_datetime_tz:expiry_trip }}.</div>
         {% endif %}
       {% elif is_active %}
         <a href="{% url 'quote_pay' token %}" class="btn-gold">Book Now</a>
         {% if lead.quote_expires_at %}
-        <div class="expiry">This quote is valid until {{ lead.quote_expires_at|date:"M j, Y g:i A" }}.</div>
+        <div class="expiry">This quote is valid until {{ lead.quote_expires_at|customer_datetime_tz:expiry_trip }}.</div>
         {% endif %}
       {% endif %}
     </div>
