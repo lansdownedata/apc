@@ -47,6 +47,8 @@ CANCELLED = frozenset(CANCELLED_STATUSES) - {_S.NO_SHOW}
 NAMED_PASSENGERS = 5
 ON_ACCOUNT = "Billed to your account"
 CANCELLATION = "Cancellation charge"
+# Money an imported trip was paid in LimoAnywhere (APC-146, `Reservation.paid_outside_amount`).
+PAID_IN_LIMOANYWHERE = "Paid in LimoAnywhere"
 # How a refund paid back outside Stripe reads (`Charge.RefundMethod`).
 _REFUND_BY = {
     Charge.RefundMethod.CHECK: "Refund by check",
@@ -87,10 +89,16 @@ def _processed(trip: Reservation) -> bool:
     return review is not None and review.is_processed
 
 
+def _settled(trip: Reservation) -> bool:
+    """Its price is final: processed here, or a LimoAnywhere history trip (APC-146), closed
+    and paid there and never processed here."""
+    return _processed(trip) or trip.lead.imported_history
+
+
 def awaiting_processing(trip: Reservation) -> bool:
     """A trip processing settles (completed, late cancel, no-show) that billing has not
     processed yet: its price can still change, so its receipt waits."""
-    return trip.trip_status in processing.SETTLE_STATUSES and not _processed(trip)
+    return trip.trip_status in processing.SETTLE_STATUSES and not _settled(trip)
 
 
 def shows_kept(trip: Reservation) -> bool:
@@ -125,7 +133,7 @@ def has_receipt(trip: Reservation, allocated: Decimal | None = None) -> bool:
     review through `visible_trips`' `select_related`, so a row costs no query."""
     status = trip.trip_status
     if status in processing.SETTLE_STATUSES:
-        if not _processed(trip):
+        if not _settled(trip):
             return False
     elif status not in processing.NEVER:
         return False
@@ -321,15 +329,18 @@ def _payments(
 ) -> list[tuple[str, str, Decimal]]:
     """`(date, method, amount)` for the trip's own money, oldest first: its share of what
     the order prepaid (`_prepaid_rows`), then the charges and refunds made for the trip
-    (`_own_rows`). Those rows add up to `money.allocated`. An on-account order then has
+    (`_own_rows`). Those rows add up to `money.allocated`. Money paid in LimoAnywhere
+    (APC-146) is the first, undated row: it is the trip's own share of the prepaid money
+    before any pooled card money (`trip_money.allocations`). An on-account order then has
     one more, undated: "Billed to your account" for what the card rows leave of `total`
     (all of it when there are none, nothing when a card paid it all), so its rows add up
     to the total."""
     lead = trip.lead
     plan = getattr(lead, "payment", None)
+    outside = min(Decimal(trip.paid_outside_amount), money.prepaid).quantize(_CENTS)
     moved: list[tuple[Charge, str, Decimal]] = []
     if plan is not None:
-        moved = [*_prepaid_rows(plan, money.prepaid), *_own_rows(trip)]
+        moved = [*_prepaid_rows(plan, money.prepaid - outside), *_own_rows(trip)]
     undated = [c.pk for c, _, _ in moved if not (c.captured_at or c.receipt_due_at)]
     posted = posted_at(undated) if undated else {}
     dated = sorted(
@@ -337,6 +348,8 @@ def _payments(
         key=lambda row: row[0],
     )
     rows = [(_day(at, zone), method, amount.quantize(_CENTS)) for at, method, amount in dated]
+    if outside > 0:
+        rows.insert(0, ("", PAID_IN_LIMOANYWHERE, outside))
     if lead.on_account:
         rest = (total - sum((amount for _, _, amount in rows), ZERO)).quantize(_CENTS)
         if rest > 0:

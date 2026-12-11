@@ -449,7 +449,10 @@ def customer(history):
     from apps.customers import auth
     from apps.customers.factories import CustomerAccountFactory
 
-    account = CustomerAccountFactory(contact=history.contact)
+    contact = history.contact
+    contact.email = "jordan@example.com"  # the export carries none; a sign-in needs one
+    contact.save(update_fields=["email"])
+    account = CustomerAccountFactory(contact=contact)
     request = HttpRequest()
     request.session = import_module(settings.SESSION_ENGINE).SessionStore()
     auth.sign_in(request, account)
@@ -461,7 +464,9 @@ def customer(history):
 
 def test_the_customer_portal_trip_offers_no_pay_or_change(customer, history):
     trip = history.reservations.get()
-    page = customer.get(reverse("customers:trip", args=[trip.pk])).content.decode()
+    response = customer.get(reverse("customers:trip", args=[trip.pk]))
+    assert response.status_code == 200
+    page = response.content.decode()
     token = lead_services.make_deposit_token(history)
     for gone in (
         reverse("quote_pay", args=[token]),
@@ -470,3 +475,19 @@ def test_the_customer_portal_trip_offers_no_pay_or_change(customer, history):
         reverse("customers:ask_cancel", args=[trip.pk]),
     ):
         assert gone not in page, gone
+
+
+def test_the_customer_downloads_a_receipt_paid_in_limoanywhere(customer, history):
+    from apps.customers import receipts, selectors
+
+    trip = history.reservations.get()
+    response = customer.get(reverse("customers:trip", args=[trip.pk]))
+    assert response.status_code == 200
+    assert reverse("customers:receipt", args=[trip.pk]) in response.content.decode()
+    response = customer.get(reverse("customers:receipt", args=[trip.pk]))
+    assert response.status_code == 200
+    assert response["Content-Type"] == "application/pdf"
+    account = history.contact.customer_account
+    ctx = receipts.receipt_context(selectors.trip_or_404(account, trip.pk))
+    assert ctx["payments"] == [("", "Paid in LimoAnywhere", history.paid_outside_amount)]
+    assert ctx["balance_due"] == 0
