@@ -189,7 +189,7 @@ def request_trip(account: CustomerAccount, data: dict) -> Lead:
             customer_reference=data.get("customer_reference") or "",
         )
         stops = _with_directions(data.get("stops") or [])
-        link_flights(stops, reservation.pickup_date)
+        link_flights(stops, reservation.pickup_date, dropoff_date=reservation.dropoff_day)
         _keep_my_mobile(account, data)
         name, mobile = _rider(account, data)
         with track_children(reservation, route=True, passengers=True):

@@ -253,6 +253,40 @@ def test_resuming_updates_the_same_lead_rather_than_making_a_second(client):
     assert lead.intake_payload["guest_count"] == 140
 
 
+def test_a_wedding_with_a_known_email_leaks_and_rewrites_nothing(client):
+    """The thanks redirect hands the submitter a 180-day resume link. Typed with someone
+    else's email, it must neither rename that contact nor show their stored number."""
+    from apps.contacts.factories import ContactFactory
+
+    jane = ContactFactory(name="Jane Doe", email="jane@example.com", phone="+16175550207")
+    resp = client.post(PLAN_URL, _post(name="Mallory", phone="+12025550134"))
+    jane.refresh_from_db()
+    assert jane.name == "Jane Doe"
+    assert set(jane.phones.values_list("number", flat=True)) == {"+16175550207"}
+    lead = Lead.objects.get()
+    assert lead.contact == jane
+    assert "Mallory" in lead.notes and "+12025550134" in lead.notes
+
+    token = resp["Location"].split("w=", 1)[1]
+    html = client.get(f"/weddings/plan/{token}/").content.decode()
+    assert "6175550207" not in html and "Jane Doe" not in html
+    assert "Mallory" in html and "+12025550134" in html
+
+
+def test_resuming_keeps_what_the_visitor_typed_not_the_stored_contact(client):
+    from apps.contacts.factories import ContactFactory
+
+    ContactFactory(name="Jane Doe", email="jane@example.com", phone="+16175550207")
+    client.post(PLAN_URL, _post(name="Mallory", phone=""))
+    lead = Lead.objects.get()
+    client.post(_resume_url(lead), _post(name="Mallory", phone="", guest_count="140"))
+    lead.refresh_from_db()
+    assert lead.intake_payload["guest_count"] == 140
+    assert (lead.intake_payload["name"], lead.intake_payload["phone"]) == ("Mallory", "")
+    html = client.get(_resume_url(lead)).content.decode()
+    assert "6175550207" not in html and "Jane Doe" not in html
+
+
 def test_a_lead_with_no_saved_answers_still_resumes(client):
     """An older wedding lead whose payload is gone must not 500 the emailed link."""
     client.post(PLAN_URL, _post())

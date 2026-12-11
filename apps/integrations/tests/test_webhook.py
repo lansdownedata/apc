@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 from unittest.mock import patch
 
@@ -263,20 +265,27 @@ def test_received_records_contact_name_as_sender():
     assert msg.podium_sender_uid == ""
 
 
-def test_webhook_view_accepts_post(client, settings):
-    settings.PODIUM_WEBHOOK_SECRET = ""
-    resp = client.post(
+def _signed_podium_post(client, body: bytes, secret: str = "whsec"):
+    sig = hmac.new(secret.encode(), b"1." + body, hashlib.sha256).hexdigest()
+    return client.post(
         "/webhooks/podium/",
-        data=json.dumps(_received(uid="v1")),
+        data=body,
         content_type="application/json",
+        HTTP_PODIUM_TIMESTAMP="1",
+        HTTP_PODIUM_SIGNATURE=sig,
     )
+
+
+def test_webhook_view_accepts_post(client, settings):
+    settings.PODIUM_WEBHOOK_SECRET = "whsec"
+    resp = _signed_podium_post(client, json.dumps(_received(uid="v1")).encode())
     assert resp.status_code == 200
     assert PodiumEvent.objects.filter(event_type="message.received").exists()
 
 
 def test_webhook_view_rejects_bad_json(client, settings):
-    settings.PODIUM_WEBHOOK_SECRET = ""
-    resp = client.post("/webhooks/podium/", data="not-json", content_type="application/json")
+    settings.PODIUM_WEBHOOK_SECRET = "whsec"
+    resp = _signed_podium_post(client, b"not-json")
     assert resp.status_code == 400
 
 

@@ -52,9 +52,17 @@ def test_tampered_body_403(client, settings):
     assert resp.status_code == 403
 
 
-def test_blank_secret_accepts_unsigned(client, settings):
+def test_blank_secret_refuses_every_delivery(client, settings):
+    """A blank secret is not "dev mode": anyone could post a fake inbound message. Refuse
+    every request until the secret is set, like the cron endpoint does."""
     settings.PODIUM_WEBHOOK_SECRET = ""
-    assert _post(client).status_code == 200
+    assert _post(client).status_code == 403
+    assert (
+        _post(
+            client, HTTP_PODIUM_TIMESTAMP="1", HTTP_PODIUM_SIGNATURE=_sig("", "1", BODY)
+        ).status_code
+        == 403
+    )
 
 
 def test_non_ascii_signature_header_is_rejected_not_a_500(client, settings):

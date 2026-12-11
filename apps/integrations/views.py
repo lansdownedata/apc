@@ -59,11 +59,12 @@ def _digests_equal(expected: str, received: str) -> bool:
 def _podium_signature_ok(request: HttpRequest) -> bool:
     """HMAC-SHA256 over '{podium-timestamp}.{raw_body}' with PODIUM_WEBHOOK_SECRET.
 
-    Blank secret => accept (dev); set secret => fail closed.
+    Fail closed: a blank secret refuses every delivery, as a blank CRON_SECRET does.
     """
     secret = settings.PODIUM_WEBHOOK_SECRET
     if not secret:
-        return True
+        logger.warning("Podium webhook refused: PODIUM_WEBHOOK_SECRET is unset")
+        return False
     timestamp = request.headers.get("Podium-Timestamp", "")
     signature = request.headers.get("Podium-Signature", "")
     if not timestamp or not signature:
@@ -79,15 +80,16 @@ def _gnet_signature_ok(request: HttpRequest) -> bool:
     `Authorization: Bearer <GNET_CALLBACK_SECRET>` and an HMAC-SHA256 of the RAW
     body, also keyed with GNET_CALLBACK_SECRET, in `X-Lansdowne-Signature`.
 
-    Blank secret => accept (dev); set => fail closed on either check. Mirrors
-    _podium_signature_ok. The HMAC is the cryptographically stronger check — the
+    Fail closed: a blank secret refuses every request, and a set one refuses on either
+    check. Mirrors _podium_signature_ok. The HMAC is the cryptographically stronger check — the
     Bearer comparison is defence in depth, not a substitute for it. The signature
     covers raw bytes: re-serialising the JSON changes key order and whitespace and
     will never match.
     """
     secret = settings.GNET_CALLBACK_SECRET
     if not secret:
-        return True
+        logger.warning("GNet request refused: GNET_CALLBACK_SECRET is unset")
+        return False
     auth_header = request.headers.get("Authorization", "")
     if not _digests_equal(f"Bearer {secret}", auth_header):
         return False
@@ -102,8 +104,8 @@ def _calendly_signature_ok(request: HttpRequest) -> bool:
     """HMAC-SHA256 over '{t}.{raw_body}' with CALENDLY_WEBHOOK_SIGNING_KEY.
 
     Calendly sends `Calendly-Webhook-Signature: t=<unix seconds>,v1=<hex digest>`
-    (confirmed against its webhook-signatures docs, 2026-08-31). Blank key => accept
-    (dev); set => fail closed, as for Podium and GNet. The HMAC covers the RAW bytes:
+    (confirmed against its webhook-signatures docs, 2026-08-31). Fail closed: a blank key
+    refuses every delivery, as for Podium and GNet. The HMAC covers the RAW bytes:
     re-serialising the JSON changes key order and whitespace and will never match.
 
     No timestamp-tolerance check, deliberately. Calendly suggests one, but a valid
@@ -114,7 +116,8 @@ def _calendly_signature_ok(request: HttpRequest) -> bool:
     """
     key = settings.CALENDLY_WEBHOOK_SIGNING_KEY
     if not key:
-        return True
+        logger.warning("Calendly webhook refused: CALENDLY_WEBHOOK_SIGNING_KEY is unset")
+        return False
     header = request.headers.get("Calendly-Webhook-Signature", "")
     parts = dict(piece.split("=", 1) for piece in header.split(",") if "=" in piece)
     timestamp, signature = parts.get("t", ""), parts.get("v1", "")

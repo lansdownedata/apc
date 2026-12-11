@@ -3,6 +3,7 @@
 import importlib
 from datetime import UTC, date, datetime, time, timedelta
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from django.core import mail
@@ -167,6 +168,27 @@ def test_an_arrived_trip_raises_no_arrival_exception():
     trip = _trip(timedelta(minutes=-50), covered=True, status=TS.ARRIVED)
 
     assert K.NOT_ARRIVED not in monitoring.evaluate(trip, cfg, timezone.now())
+
+
+def test_an_untimed_trip_is_never_late_by_the_clock():
+    """No pickup time is not a midnight pickup: nobody is overdue at 00:30 or at noon."""
+    cfg = _cfg()
+    trip = _trip(timedelta(0), covered=True, pickup_timezone="America/New_York")
+    Reservation.objects.filter(pk=trip.pk).update(pickup_date=date(2027, 3, 10), pickup_time=None)
+    trip.refresh_from_db()
+    for hour in (0, 1, 12, 23):
+        now = datetime(2027, 3, 10, hour, 30, tzinfo=ZoneInfo("America/New_York"))
+        out = monitoring.evaluate(trip, cfg, now)
+        assert K.NOT_ARRIVED not in out and K.NOT_ON_THE_WAY not in out
+
+
+def test_an_untimed_uncovered_trip_still_raises_no_coverage():
+    cfg = _cfg()
+    trip = _trip(timedelta(0), pickup_timezone="America/New_York")
+    Reservation.objects.filter(pk=trip.pk).update(pickup_date=date(2027, 3, 10), pickup_time=None)
+    trip.refresh_from_db()
+    now = datetime(2027, 3, 9, 20, 0, tzinfo=ZoneInfo("America/New_York"))
+    assert monitoring.evaluate(trip, cfg, now) == {K.UNASSIGNED: T.CRITICAL}
 
 
 # --- driver info missing (APC-21) ------------------------------------------------------

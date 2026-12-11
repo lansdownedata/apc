@@ -73,3 +73,27 @@ def test_a_missing_pickup_yields_nothing():
     assert (
         derive_dropoff(date(2027, 9, 4), None, billed_hours=Decimal("2"), drive_seconds=0) is None
     )
+
+
+def test_a_derived_drop_off_across_spring_forward_is_real_hours():
+    """00:30 + 3 h on 2027-03-14 in New York lands at 04:30 EDT: 02:00-03:00 never
+    happens, so wall-clock arithmetic (03:30) would end the trip an hour early."""
+    end = derive_dropoff(
+        date(2027, 3, 14),
+        time(0, 30),
+        billed_hours=Decimal("3"),
+        drive_seconds=None,
+        zone="America/New_York",
+    )
+    assert end == (date(2027, 3, 14), time(4, 30))
+
+
+def test_a_derived_drop_off_across_fall_back_is_real_hours():
+    end = derive_dropoff(
+        date(2027, 11, 7),
+        time(0, 30),
+        billed_hours=Decimal("3"),
+        drive_seconds=None,
+        zone="America/New_York",
+    )
+    assert end == (date(2027, 11, 7), time(2, 30))

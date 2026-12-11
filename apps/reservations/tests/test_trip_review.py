@@ -199,6 +199,74 @@ def test_times_round_trip_in_the_trip_zone_across_midnight():
     assert review.actual_minutes == 210
 
 
+def _dst_trip(day: date, clock: time, hours: str = "3"):
+    trip = _finished_trip(hours=hours)
+    Reservation.objects.filter(pk=trip.pk).update(pickup_date=day, pickup_time=clock)
+    trip.refresh_from_db()
+    return trip
+
+
+def test_a_trip_across_spring_forward_is_timed_in_real_minutes():
+    """00:30 EST to 04:30 EDT on 2027-03-14 is three hours on the job, not four: the
+    wall clock skips 02:00-03:00. A three-hour booking owes no overtime."""
+    trip = _dst_trip(date(2027, 3, 14), time(0, 30))
+    review = reviews.save_review(
+        reviews.review_for(trip),
+        user=UserFactory(),
+        actual_pickup_at=reviews.from_local(trip, date(2027, 3, 14), time(0, 30)),
+        actual_dropoff_at=reviews.from_local(trip, date(2027, 3, 14), time(4, 30)),
+    )
+    assert review.actual_minutes == 180
+    assert review.suggested_overtime_minutes == 0
+    assert review.billable_overtime_minutes == 0
+
+
+def test_a_transfer_wait_across_spring_forward_is_real_minutes():
+    """Scheduled 01:50 EST, boarded 03:05 EDT: a 15-minute wait, not 75."""
+    trip = _dst_trip(date(2027, 3, 14), time(1, 50))
+    Reservation.objects.filter(pk=trip.pk).update(trip_type=Reservation.TripType.TRANSFER)
+    trip.refresh_from_db()
+    review = reviews.save_review(
+        reviews.review_for(trip),
+        user=UserFactory(),
+        actual_pickup_at=reviews.from_local(trip, date(2027, 3, 14), time(3, 5)),
+        actual_dropoff_at=reviews.from_local(trip, date(2027, 3, 14), time(4, 0)),
+    )
+    assert reviews.figures(review, None).over_minutes == 15
+
+
+def test_a_drop_off_in_the_repeated_fall_back_hour_is_accepted():
+    """On 2027-11-07 01:00-02:00 happens twice. Picked up at 01:40 EDT and dropped at
+    01:10 EST is thirty minutes later, not a drop-off before the pickup."""
+    trip = _dst_trip(date(2027, 11, 7), time(1, 30), hours="1")
+    review = reviews.save_review(
+        reviews.review_for(trip),
+        user=UserFactory(),
+        actual_pickup_at=reviews.from_local(trip, date(2027, 11, 7), time(1, 40)),
+        actual_dropoff_at=reviews.from_local(trip, date(2027, 11, 7), time(1, 10)),
+    )
+    assert review.actual_minutes == 30
+    review.refresh_from_db()
+    assert review.actual_dropoff_at == datetime(2027, 11, 7, 6, 10, tzinfo=ZoneInfo("UTC"))
+
+
+def test_a_drop_off_really_before_the_pickup_is_still_refused_on_fall_back_night():
+    trip = _dst_trip(date(2027, 11, 7), time(0, 30), hours="1")
+    with pytest.raises(reviews.ReviewError):
+        reviews.save_review(
+            reviews.review_for(trip),
+            user=UserFactory(),
+            actual_pickup_at=reviews.from_local(trip, date(2027, 11, 7), time(0, 40)),
+            actual_dropoff_at=reviews.from_local(trip, date(2027, 11, 7), time(0, 20)),
+        )
+
+
+def test_actual_minutes_reads_real_time_whatever_zone_the_values_carry():
+    pickup = datetime(2027, 3, 14, 0, 30, tzinfo=NY)
+    dropoff = datetime(2027, 3, 14, 4, 30, tzinfo=NY)
+    assert TripReview(actual_pickup_at=pickup, actual_dropoff_at=dropoff).actual_minutes == 180
+
+
 # --- the overtime suggestion ---------------------------------------------------------
 
 

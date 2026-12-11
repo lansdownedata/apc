@@ -267,8 +267,8 @@ PODIUM_WIDGET_TOKEN = env("PODIUM_WIDGET_TOKEN", default="")
 # quick-chat event type (Integrations -> API & Webhooks). Only needed to register and
 # inspect webhook subscriptions; the inbound webhook itself needs no token.
 CALENDLY_API_TOKEN = env("CALENDLY_API_TOKEN", default="")
-# The HMAC key WE choose and hand Calendly at subscription time. Blank => accept
-# unsigned deliveries (dev); set => fail closed. Same rule as PODIUM_WEBHOOK_SECRET.
+# The HMAC key WE choose and hand Calendly at subscription time. Blank => every delivery
+# is refused (fail closed). Same rule as PODIUM_WEBHOOK_SECRET and GNET_CALLBACK_SECRET.
 CALENDLY_WEBHOOK_SIGNING_KEY = env("CALENDLY_WEBHOOK_SIGNING_KEY", default="")
 # A webhook subscription is account-wide: it fires for EVERY meeting booked on the
 # Calendly account, not just the quick-chat event type. Pin the event type URI here

@@ -61,9 +61,12 @@ def test_timestamp_is_part_of_the_signed_payload(client, settings):
     assert _post(client, HTTP_CALENDLY_WEBHOOK_SIGNATURE=header).status_code == 403
 
 
-def test_blank_key_accepts_unsigned(client, settings):
+def test_blank_key_refuses_every_delivery(client, settings):
+    """A blank key is not "dev mode": anyone could book a fake chat into the pipeline."""
     settings.CALENDLY_WEBHOOK_SIGNING_KEY = ""
-    assert _post(client).status_code == 200
+    assert _post(client).status_code == 403
+    header = f"t=1,v1={_sig('', '1', BODY)}"
+    assert _post(client, HTTP_CALENDLY_WEBHOOK_SIGNATURE=header).status_code == 403
 
 
 def test_non_ascii_signature_header_is_rejected_not_a_500(client, settings):
@@ -77,16 +80,20 @@ def test_get_is_rejected(client, settings):
     assert client.get(URL).status_code == 400
 
 
+def _signed(body: bytes, key: str = "cwk") -> dict:
+    return {"HTTP_CALENDLY_WEBHOOK_SIGNATURE": f"t=1,v1={_sig(key, '1', body)}"}
+
+
 def test_invalid_json_is_rejected(client, settings):
-    settings.CALENDLY_WEBHOOK_SIGNING_KEY = ""
-    assert client.post(URL, data=b"{oops", content_type="application/json").status_code == 400
+    settings.CALENDLY_WEBHOOK_SIGNING_KEY = "cwk"
+    assert _post(client, b"{oops", **_signed(b"{oops")).status_code == 400
 
 
 def test_valid_json_that_is_not_an_object_is_answered_200(client, settings):
     """A list parses fine but has no .get — reject before it reaches processing, and
     answer 200 so Calendly doesn't retry a request that can never succeed."""
-    settings.CALENDLY_WEBHOOK_SIGNING_KEY = ""
-    assert client.post(URL, data=b"[1,2]", content_type="application/json").status_code == 200
+    settings.CALENDLY_WEBHOOK_SIGNING_KEY = "cwk"
+    assert _post(client, b"[1,2]", **_signed(b"[1,2]")).status_code == 200
 
 
 def test_failed_verification_logs_the_header_it_saw(client, settings, caplog):
