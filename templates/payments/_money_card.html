@@ -77,6 +77,21 @@
       </div>
     </div>
 
+    {% if lead.paid_outside_source or lead.outside_invoice_number %}
+    <div class="px-5 py-3 border-b border-line flex flex-wrap items-center gap-x-4 gap-y-2 text-[12.5px]" data-paid-outside>
+      {% if lead.paid_outside_source %}<span class="text-ink">Paid in LimoAnywhere <span class="num font-semibold">${{ lead.paid_outside_amount|floatformat:2|intcomma }}</span></span>{% endif %}
+      {% if lead.outside_invoice_number %}<span class="text-muted">Invoiced in LimoAnywhere #{{ lead.outside_invoice_number }}</span>{% endif %}
+      {% if user.is_owner_admin %}
+      <form method="post" action="{% url 'la_paid_outside' lead.pk %}" class="ml-auto flex items-center gap-2">
+        {% csrf_token %}
+        <label for="paid-outside-{{ lead.pk }}" class="text-muted">Paid in LimoAnywhere</label>
+        <input id="paid-outside-{{ lead.pk }}" name="amount" inputmode="decimal" value="{{ lead.paid_outside_amount|floatformat:2 }}" class="field num !w-28 text-[12.5px]">
+        <button type="submit" class="text-[12px] font-semibold rounded-full px-3 py-1.5 ring-1 ring-line bg-surface hover:bg-surface2 text-ink focus-gold">Save</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+
     <!-- Payment plan -->
     <div class="px-5 py-4 border-b border-line">
       <div class="font-display text-[12.5px] font-semibold text-ink mb-3 flex items-center gap-1.5">

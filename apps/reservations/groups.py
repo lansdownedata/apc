@@ -101,6 +101,9 @@ _PER_COPY_FIELDS = frozenset(
         "revenue_status",
         "recognized_at",
         "recognized_amount",
+        # Lineage: which LimoAnywhere import made the trip (APC-146).
+        "imported_run",
+        "paid_outside_amount",
         # Each copy runs its own clock and its own bill (spec 2026-10-25 §3): overtime,
         # extras and the total frozen at booking are never shared across a set.
         "overtime_hours",
@@ -186,6 +189,8 @@ def clone_reservation(
     clone.source_leg_id = ""
     clone.la_reservation_id = ""
     clone.la_confirmation = ""
+    clone.imported_run = None
+    clone.paid_outside_amount = 0
     clone.trip_status = initial_status(source.lead)
     # Per-trip state is the source's own: the copy needs no farm-out yet, nobody is
     # circling it, and it has not been cancelled.

@@ -70,7 +70,8 @@ def priced(trip: Reservation) -> bool:
     to New after it booked is priced afresh too, except for its trips that already ended
     (completed, cancelled, no-show): their money was real, so their figures and receipts
     stay."""
-    if Decimal(trip.rate or 0) <= 0:
+    if Decimal(trip.rate or 0) <= 0 and trip.imported_run_id is None:
+        # An imported trip carries LimoAnywhere's total as an extra, with no rate (APC-146).
         return False
     lead = trip.lead
     if lead.status in _QUOTED_STAGES:

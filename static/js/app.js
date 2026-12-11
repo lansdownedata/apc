@@ -1130,10 +1130,10 @@ function tripImport(opts) {
     },
     confirm() {
       Alpine.store("modal").confirm({
-        variant: "gold",
+        variant: opts.variant || "gold",
         title: opts.title,
         message: opts.message,
-        confirmText: "Add trips",
+        confirmText: opts.confirmText || "Add trips",
         onConfirm: () => this.apply(),
       });
     },
@@ -1148,7 +1148,7 @@ function tripImport(opts) {
         }
       } catch (e) {
         setTimeout(() => Alpine.store("modal").alert({
-          variant: "danger", title: "Couldn't add the trips", message: e.message,
+          variant: "danger", title: opts.failTitle || "Couldn't add the trips", message: e.message,
         }), 0);
       }
     },

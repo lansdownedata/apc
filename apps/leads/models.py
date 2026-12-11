@@ -136,6 +136,11 @@ class LeadQuerySet(models.QuerySet):
         """Everything except drafts: a draft is a staff-started booking with no trip yet."""
         return self.exclude(status=Lead.Status.DRAFT)
 
+    def actionable(self):
+        """Everything a job, queue, message or push may act on: not an order imported from
+        LimoAnywhere as history (APC-146). History still counts wherever history shows."""
+        return self.exclude(imported_history=True)
+
     def open(self):
         """Leads still in play (new or quoted)."""
         return self.filter(status__in=[Lead.Status.NEW, Lead.Status.QUOTED])
@@ -231,6 +236,25 @@ class Lead(TimeStampedModel):
         on_delete=models.PROTECT,
     )
     po_number = models.CharField(max_length=64, blank=True)
+    # APC-146: an order the LimoAnywhere backfill created, and whether it came in as history
+    # (every trip before the import day). History never acts: every job, queue, message and
+    # push reads `Lead.objects.actionable()` or excludes `imported_history`.
+    imported_run = models.ForeignKey(
+        "imports.ImportRun",
+        related_name="imported_orders",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    imported_history = models.BooleanField(default=False, db_index=True)
+    # Money the customer paid outside the portal (in LimoAnywhere). Not a ledger entry and
+    # never pushed to QuickBooks; every "what is still owed" subtracts it.
+    paid_outside_amount = MoneyField()
+    paid_outside_source = models.CharField(max_length=40, blank=True)
+    paid_outside_at = models.DateTimeField(null=True, blank=True)
+    # LimoAnywhere's own invoice number for an order it already invoiced, shown beside the
+    # balance so staff collect against it instead of invoicing again.
+    outside_invoice_number = models.CharField(max_length=64, blank=True)
 
     objects = LeadQuerySet.as_manager()
 
@@ -332,7 +356,9 @@ class Lead(TimeStampedModel):
             return "On account"  # invoiced, not a card plan (APC-105)
         plan = getattr(self, "payment", None)
         if plan is None:
-            return ""
+            # An order imported from LimoAnywhere and paid there (APC-146).
+            paid_outside = self.paid_outside_amount > 0 and not self.awaiting_billing_account
+            return "Paid in LimoAnywhere" if paid_outside else ""
         deposit_paid = plan.deposit_status == plan.DepositStatus.PAID
         balance_paid = plan.balance_status == plan.BalanceStatus.PAID
         if plan.balance_status == plan.BalanceStatus.FAILED:

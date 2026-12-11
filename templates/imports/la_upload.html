@@ -1,0 +1,60 @@
+{% extends "settings/base.html" %}
+{% load time_filters %}
+{% comment %}
+Settings > LimoAnywhere import (APC-146): upload LimoAnywhere's two trip exports, exported the
+same day, and open the preview. Earlier runs are listed below, newest first.
+{% endcomment %}
+{% block content %}
+<div class="max-w-[720px] mx-auto px-4 sm:px-6 py-6">
+  <header>
+    <h1 class="font-display text-[22px] font-semibold text-ink tracking-tight">LimoAnywhere import</h1>
+    <p class="text-[12.5px] text-muted mt-0.5">Bring LimoAnywhere's trips in as orders. Past trips arrive as history, future ones as live booked orders. Nothing is saved until you import the preview.</p>
+  </header>
+
+  <form method="post" enctype="multipart/form-data" class="mt-6 grid gap-3" x-data="{ busy: false }" @submit="busy = true">
+    {% csrf_token %}
+    <label class="grid gap-1 text-[12.5px]">
+      <span class="font-semibold text-ink">Trip report</span>
+      <span class="text-muted">The 28-column export with Status, Trip Total and Affiliate Total Net Pay.</span>
+      <input type="file" name="trip_report" accept=".csv" required
+             class="mt-1 text-[12.5px] text-ink file:mr-3 file:rounded-full file:border-0 file:bg-surface2 file:px-3.5 file:py-1.5 file:text-[12px] file:font-semibold file:text-ink hover:file:bg-goldl focus-gold rounded">
+    </label>
+    <label class="grid gap-1 text-[12.5px]">
+      <span class="font-semibold text-ink">Address report</span>
+      <span class="text-muted">The 53-column export with the split addresses, flights, payment status and Affiliate Name.</span>
+      <input type="file" name="address_report" accept=".csv" required
+             class="mt-1 text-[12.5px] text-ink file:mr-3 file:rounded-full file:border-0 file:bg-surface2 file:px-3.5 file:py-1.5 file:text-[12px] file:font-semibold file:text-ink hover:file:bg-goldl focus-gold rounded">
+    </label>
+    <div>
+      <button type="submit" :disabled="busy"
+              class="btn-gold text-[12.5px] font-semibold rounded-full px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold focus-visible:ring-offset-2">
+        <span x-show="!busy">Upload and preview</span><span x-show="busy" x-cloak>Reading the files…</span>
+      </button>
+    </div>
+  </form>
+
+  <h2 class="font-display text-[15px] font-semibold text-ink mt-9 mb-1">Earlier imports</h2>
+  {% if runs %}
+  <table class="w-full text-[12.5px]">
+    <thead class="sticky top-0 z-10 bg-paper">
+      <tr class="text-left text-muted">
+        <th scope="col" class="font-medium py-2 pr-4">When</th>
+        <th scope="col" class="font-medium py-2 pr-4">Who</th>
+        <th scope="col" class="font-medium py-2">Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in runs %}
+      <tr class="border-t border-line/60 align-top">
+        <td class="py-2.5 pr-4 text-muted num whitespace-nowrap"><a href="{% url 'import_run' r.pk %}" class="font-medium text-ink hover:text-goldd hover:underline focus-gold rounded">{{ r.created_at|staff_datetime:"M j, Y" }} {{ r.created_at|date:"T" }}</a></td>
+        <td class="py-2.5 pr-4 text-ink">{% if r.user %}{{ r.user.get_full_name|default:r.user.email }}{% else %}—{% endif %}</td>
+        <td class="py-2.5 text-ink">{{ r.result }}{% if r.chip %}<span class="ml-1.5 inline-flex items-center text-[10.5px] font-semibold px-1.5 py-0.5 rounded ring-1 ring-inset ring-line text-muted whitespace-nowrap">{{ r.chip }}</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="text-[12.5px] text-muted">No LimoAnywhere imports yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

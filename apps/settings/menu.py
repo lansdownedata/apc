@@ -149,6 +149,19 @@ _ACCOUNT = Section(
     ),
 )
 
+_DATA = Section(
+    "Data",
+    (
+        Item(
+            "LimoAnywhere import",
+            "la_import",
+            "ti-file-import",
+            "limoanywhere backfill trips history csv export import",
+            ("la_import",),
+        ),
+    ),
+)
+
 _QUICKBOOKS = Item(
     "QuickBooks",
     "quickbooks_settings",
@@ -179,6 +192,7 @@ def sections() -> list[Section]:
         _AFFILIATES,
         _MESSAGING,
         Section("Integrations", integrations),
+        _DATA,
         _ACCOUNT,
     ]
 

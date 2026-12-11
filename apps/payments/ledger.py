@@ -242,6 +242,8 @@ def recognize_reservation(reservation):
     # A historical final bill (APC-60) credited this trip's overtime to revenue at capture;
     # the back-fill then put the hours on the trip. Don't book that part twice.
     amount = reservation.line_total - _final_overtime_booked_for(reservation)
+    # Money paid in LimoAnywhere before the trip came in (APC-146) never reached these books.
+    amount -= reservation.paid_outside_amount
     if amount <= ZERO:
         return None  # nothing to recognize (e.g. a comped $0 trip) — post no entry
     deferred = order_balances(lead)["deferred"]

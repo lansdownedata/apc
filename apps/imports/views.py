@@ -20,7 +20,7 @@ from apps.core.clock import staff_clock
 from apps.leads.models import Lead
 from apps.reports import registry
 
-from . import services, trips
+from . import la_import, la_match, la_parse, services, trips
 from .models import ImportRun
 from .screens import SCREENS, get_screen
 from .xlsx import NOT_XLSX
@@ -70,6 +70,8 @@ def _result(run: ImportRun) -> str:
         return run.error
     if run.screen == ImportRun.Screen.TRIPS:
         return _trips_result(run)
+    if run.screen == ImportRun.Screen.LA_TRIPS:
+        return _la_result(run)
     counts = run.counts if run.status == ImportRun.Status.APPLIED else run.preview_counts
     parts = [f"{counts.get(k, 0):,} {k}" for k in ("new", "updated") if counts.get(k)]
     if counts.get("errors"):
@@ -86,6 +88,24 @@ def _trips_result(run: ImportRun) -> str:
     else:
         text = f"{_plural(run.preview_counts.get('ready', 0), 'trip')} ready{order}"
         errors = run.preview_counts.get("errors", 0)
+    return f"{text} · {_plural(errors, 'error')}" if errors else text
+
+
+def _la_result(run: ImportRun) -> str:
+    """ "2,712 trips in 1,250 orders imported · 3 errors", or what the preview found."""
+    if run.status == ImportRun.Status.UNDONE:
+        return "Undone"
+    if run.status == ImportRun.Status.UNDOING:
+        return "Undo started, not finished"
+    applied = run.status in (ImportRun.Status.APPLIED, ImportRun.Status.APPLYING)
+    counts = run.counts if run.status == ImportRun.Status.APPLIED else run.preview_counts
+    if run.status == ImportRun.Status.APPLYING:
+        added = sum(1 for r in run.rows if r["outcome"] == "added")
+        return f"{_plural(added, 'trip')} imported so far"
+    verb = "imported" if applied else "ready"
+    trips_text = _plural(counts.get("trips", 0), "trip")
+    text = f"{trips_text} in {_plural(counts.get('orders', 0), 'order')} {verb}"
+    errors = counts.get("error", 0)
     return f"{text} · {_plural(errors, 'error')}" if errors else text
 
 
@@ -113,6 +133,7 @@ def history(request: HttpRequest) -> HttpResponse:
     screens = [(slug, screen.noun.title()) for slug, screen in SCREENS.items()]
     screens.append((ImportRun.Screen.REPORTS.value, ImportRun.Screen.REPORTS.label))
     screens.append((ImportRun.Screen.TRIPS.value, ImportRun.Screen.TRIPS.label))
+    screens.append((ImportRun.Screen.LA_TRIPS.value, ImportRun.Screen.LA_TRIPS.label))
     screen_filter = request.GET.get("screen", "")
     # The Result reads counts, never rows or the lookups a trip import stores.
     runs = ImportRun.objects.select_related("user", "lead").defer("rows", "lookups")
@@ -208,6 +229,8 @@ def run_detail(request: HttpRequest, pk: int) -> HttpResponse:
     _only_owner_admins_unless_trips(request, run)
     if run.screen == ImportRun.Screen.TRIPS:
         return _trip_run(request, run)
+    if run.screen == ImportRun.Screen.LA_TRIPS:
+        return _la_run(request, run)
     # A run that failed (even during apply, after a preview) shows its error alone.
     rows = [] if run.status == ImportRun.Status.FAILED else run.rows
     new = [
@@ -241,7 +264,7 @@ def run_detail(request: HttpRequest, pk: int) -> HttpResponse:
 @owner_admin_required
 @require_POST
 def confirm(request: HttpRequest, pk: int) -> HttpResponse:
-    if _import_run_or_404(pk).screen == ImportRun.Screen.TRIPS:
+    if _import_run_or_404(pk).screen in (ImportRun.Screen.TRIPS, ImportRun.Screen.LA_TRIPS):
         raise Http404("Trip imports apply from their own page")
     try:
         run = services.apply(pk, user=request.user)
@@ -262,6 +285,8 @@ def confirm(request: HttpRequest, pk: int) -> HttpResponse:
 def errors(request: HttpRequest, pk: int) -> HttpResponse:
     run = _import_run_or_404(pk)
     _only_owner_admins_unless_trips(request, run)
+    if run.screen == ImportRun.Screen.LA_TRIPS:
+        raise Http404("The LimoAnywhere import lists its errors on its page")
     if not any(row["outcome"] == "error" for row in run.rows):
         raise Http404("No error rows")
     stem = run.filename.rsplit(".", 1)[0] if "." in run.filename else run.filename
@@ -370,3 +395,178 @@ def _trip_run(request: HttpRequest, run: ImportRun) -> HttpResponse:
             "page_title": "Import trips",
         },
     )
+
+
+# ---- LimoAnywhere trip backfill (APC-146) --------------------------------------------------
+
+LA_NEED_CSV = "{name} isn't a .csv file. Export the report from LimoAnywhere as CSV."
+LA_TOO_BIG = "{name} is over 5 MB. Export at most 10,000 trips at a time."
+LA_RUNS = 20
+
+
+@login_required
+@owner_admin_required
+def la_upload(request: HttpRequest) -> HttpResponse:
+    """Settings > LimoAnywhere import: upload both exports (owner-admin only), or open an
+    earlier run. Every upload with both files is a run, previewed straight away."""
+    if request.method == "POST":
+        trip_report = request.FILES.get("trip_report")
+        address_report = request.FILES.get("address_report")
+        if trip_report is None or address_report is None:
+            messages.error(request, la_import.NEED_BOTH)
+            return redirect("la_import")
+        run = ImportRun.objects.create(
+            kind=ImportRun.Kind.IMPORT,
+            screen=ImportRun.Screen.LA_TRIPS,
+            user=request.user,
+            filename=f"{trip_report.name} + {address_report.name}"[:255],
+            status=ImportRun.Status.PREVIEWED,
+        )
+        refused = ""
+        for file in (trip_report, address_report):
+            if not file.name.lower().endswith(".csv"):
+                refused = LA_NEED_CSV.format(name=file.name)
+            elif file.size > la_parse.MAX_BYTES:
+                refused = LA_TOO_BIG.format(name=file.name)
+        if refused:
+            la_import._fail(run, refused)
+        else:
+            la_import.start_preview(run, trip_report.read(), address_report.read())
+        return redirect("import_run", pk=run.pk)
+    runs = (
+        ImportRun.objects.filter(kind=ImportRun.Kind.IMPORT, screen=ImportRun.Screen.LA_TRIPS)
+        .select_related("user")
+        .defer("rows", "lookups")[:LA_RUNS]
+    )
+    for run in runs:
+        run.result, run.chip = _result(run), _chip(run)
+    return render(
+        request,
+        "imports/la_upload.html",
+        {"runs": runs, "nav": "settings", "page_title": "LimoAnywhere import"},
+    )
+
+
+def _la_entries(mapping: dict, kind: str, *, all_rows: bool = True) -> list[dict]:
+    rows = sorted(mapping[kind].values(), key=lambda e: e["id"])
+    if not all_rows:
+        rows = [e for e in rows if e["state"] != "matched"]
+    return [e | {"field": f"{kind}-{e['id']}"} for e in rows]
+
+
+def _la_run(request: HttpRequest, run: ImportRun) -> HttpResponse:
+    failed = run.status == ImportRun.Status.FAILED
+    mapping = run.filters.get("mapping") if not failed else None
+    counts = run.counts if run.status == ImportRun.Status.APPLIED else run.preview_counts
+    previewed = run.status == ImportRun.Status.PREVIEWED
+    unresolved = la_match.unresolved(mapping) if mapping else []
+    sections = []
+    if mapping and previewed:
+        customers = _la_entries(mapping, "customers", all_rows=False)
+        sections = [
+            ("customers", "Customers", customers),
+            ("vendors", "Affiliates", _la_entries(mapping, "vendors")),
+            ("vehicles", "Vehicle types", _la_entries(mapping, "vehicles")),
+            ("services", "Service types", _la_entries(mapping, "services")),
+        ]
+    matched_customers = (
+        sum(1 for e in mapping["customers"].values() if e["state"] == "matched") if mapping else 0
+    )
+    orders = run.lookups.get("orders", []) if not failed else []
+    made = sum(1 for o in orders if o.get("lead"))
+    trips_to_go = sum(1 for r in run.rows if r["outcome"] == "new") if not failed else 0
+    return render(
+        request,
+        "imports/la_run.html",
+        {
+            "run": run,
+            "counts": counts,
+            "errors": [r for r in run.rows if r["outcome"] == "error"] if not failed else [],
+            "sections": sections,
+            "matched_customers": matched_customers,
+            "unresolved": unresolved,
+            "expired": run.is_expired,
+            "can_apply": run.status == ImportRun.Status.APPLYING
+            or (previewed and not unresolved and not run.is_expired and trips_to_go),
+            "can_undo": run.status
+            in (ImportRun.Status.APPLIED, ImportRun.Status.APPLYING, ImportRun.Status.UNDOING),
+            "orders_made": made,
+            "trips_to_go": trips_to_go,
+            "confirm_title": f"Import {_plural(trips_to_go, 'trip')}?",
+            "confirm_message": (
+                f"Creates {_plural(len([o for o in orders if not o.get('lead')]), 'order')}. "
+                "Past orders come in as history; future ones become live booked orders."
+            ),
+            "nav": "settings",
+            "page_title": "LimoAnywhere import",
+        },
+    )
+
+
+def _la_run_or_404(pk: int) -> ImportRun:
+    return get_object_or_404(
+        ImportRun, pk=pk, kind=ImportRun.Kind.IMPORT, screen=ImportRun.Screen.LA_TRIPS
+    )
+
+
+@login_required
+@owner_admin_required
+@require_POST
+def la_mapping(request: HttpRequest, pk: int) -> HttpResponse:
+    """Save the preview's decisions; they stay until the run is imported."""
+    run = _la_run_or_404(pk)
+    if run.status != ImportRun.Status.PREVIEWED or run.is_expired:
+        messages.error(request, services.EXPIRED if run.is_expired else services.ALREADY_APPLIED)
+        return redirect("import_run", pk=pk)
+    run.filters = {"mapping": la_match.apply_choices(run.filters["mapping"], request.POST)}
+    run.save(update_fields=["filters", "updated_at"])
+    messages.success(request, "Choices saved.")
+    return redirect("import_run", pk=pk)
+
+
+@login_required
+@owner_admin_required
+@require_POST
+def la_apply(request: HttpRequest, pk: int) -> JsonResponse:
+    """One batch of orders; the run page calls it until done."""
+    run = _la_run_or_404(pk)
+    try:
+        return JsonResponse(la_import.apply_batch(run.pk, user=request.user))
+    except services.ApplyRefused as refused:
+        return JsonResponse({"error": str(refused)}, status=400)
+
+
+@login_required
+@owner_admin_required
+@require_POST
+def la_undo(request: HttpRequest, pk: int) -> JsonResponse:
+    """One step of an undo; the run page calls it until done."""
+    run = _la_run_or_404(pk)
+    try:
+        return JsonResponse(la_import.undo_batch(run.pk, user=request.user))
+    except services.ApplyRefused as refused:
+        return JsonResponse({"error": str(refused)}, status=400)
+
+
+LA_PAID_BAD = "Enter an amount from $0 up to the order's total."
+
+
+@login_required
+@owner_admin_required
+@require_POST
+def la_paid_outside(request: HttpRequest, lead_pk: int) -> HttpResponse:
+    """Correct what an imported order paid in LimoAnywhere. Lead is audited, so the change
+    is logged as this person's, with the old and new amounts."""
+    from decimal import InvalidOperation
+
+    lead = get_object_or_404(Lead.objects.real(), pk=lead_pk, imported_run__isnull=False)
+    try:
+        amount = Decimal((request.POST.get("amount") or "").replace(",", "").strip())
+    except InvalidOperation:
+        amount = None
+    if amount is None or not amount.is_finite() or amount < 0 or amount > lead.quote_total:
+        messages.error(request, LA_PAID_BAD)
+    else:
+        la_import.set_paid_outside(lead, amount.quantize(Decimal("0.01")))
+        messages.success(request, "Saved.")
+    return redirect("lead_detail", pk=lead.pk)

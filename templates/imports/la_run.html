@@ -1,0 +1,183 @@
+{% extends "settings/base.html" %}
+{% load humanize time_filters %}
+{% block content %}
+{% comment %}
+One LimoAnywhere import (APC-146): the preview, then what was imported. Exceptions first (errors,
+then the names that still need a decision), then the numbers and the lists to know about. Import
+runs in batches (tripImport() in static/js/app.js) and reloads when done. Undo asks first.
+{% endcomment %}
+<div class="max-w-[1100px] mx-auto px-4 sm:px-6 pt-6"
+     x-data="tripImport({ pending: 0, applyUrl: '{% url 'la_apply' run.pk %}', title: '{{ confirm_title|escapejs }}', message: '{{ confirm_message|escapejs }}', confirmText: 'Import', failTitle: 'The import stopped' })">
+
+  <a href="{% url 'la_import' %}" class="inline-flex items-center gap-1.5 text-[12.5px] text-muted hover:text-ink focus-visible:text-ink focus-visible:outline-none mb-4 transition-colors"><i class="ti ti-arrow-left text-[15px]"></i> LimoAnywhere import</a>
+
+  {% if run.status == "failed" %}
+  <h1 class="font-display text-[22px] font-semibold text-ink tracking-tight">These files couldn't be imported</h1>
+  <p class="text-[13.5px] text-danger mt-2">{{ run.error }}</p>
+  <p class="text-[13.5px] text-ink mt-1">Nothing was saved.</p>
+  {% else %}
+  <h1 class="font-display text-[22px] font-semibold text-ink tracking-tight num">
+    {% if errors %}<span class="text-danger">{{ errors|length }} error{{ errors|length|pluralize }}</span><span class="text-muted font-normal"> · </span>{% endif %}
+    {{ counts.trips|intcomma }} trip{{ counts.trips|pluralize }} in {{ counts.orders|intcomma }} order{{ counts.orders|pluralize }}
+    <span class="text-muted font-normal">{% if run.status == "applied" %}imported{% elif run.status == "undone" %}undone{% elif run.status == "applying" %}· {{ orders_made|intcomma }} imported so far{% else %}ready{% endif %}</span>
+  </h1>
+  {% endif %}
+  <p class="text-[12.5px] text-muted mt-1.5">
+    {{ run.filename }} · {% if run.user %}{{ run.user.get_full_name|default:run.user.email }} · {% endif %}{{ run.created_at|staff_datetime:"M j, Y" }} {{ run.created_at|date:"T" }}{% if run.status == "previewed" and not expired %} · <span class="text-ink font-medium">Nothing has been saved yet.</span>{% endif %}
+  </p>
+
+  {% if run.status != "failed" %}
+  <dl class="mt-6 grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-4">
+    <div><dt class="text-[12px] text-muted">History orders</dt><dd class="font-display text-[20px] font-semibold text-ink num">{{ counts.history_orders|intcomma }}</dd></div>
+    <div><dt class="text-[12px] text-muted">Live orders</dt><dd class="font-display text-[20px] font-semibold text-ink num">{{ counts.live_orders|intcomma }}</dd></div>
+    <div><dt class="text-[12px] text-muted">Cancelled, not imported</dt><dd class="font-display text-[20px] font-semibold text-ink num">{{ counts.cancelled|intcomma }}</dd></div>
+    <div><dt class="text-[12px] text-muted">Already imported</dt><dd class="font-display text-[20px] font-semibold text-ink num">{{ counts.already|intcomma }}</dd></div>
+  </dl>
+  <p class="text-[12.5px] text-muted mt-3 num">{{ counts.single|intcomma }} single-trip orders · {{ counts.two_to_five|intcomma }} with 2–5 trips · {{ counts.six_plus|intcomma }} with 6 or more · {{ counts.past_trips|intcomma }} past trips, {{ counts.future_trips|intcomma }} future</p>
+  {% endif %}
+
+  {% if errors %}
+  <section class="mt-8" data-section="errors">
+    <h2 class="text-[13px] font-semibold text-ink mb-1">Errors <span class="text-muted font-normal num">{{ errors|length }}</span></h2>
+    <p class="text-[12px] text-muted mb-1">These trips are left out. Fix them in LimoAnywhere and upload both files again; trips already imported are skipped.</p>
+    <table class="w-full text-[12.5px]">
+      <thead class="sticky top-0 z-10 bg-paper">
+        <tr class="text-left text-muted">
+          <th scope="col" class="font-medium py-2 pr-4 w-14">Row</th>
+          <th scope="col" class="font-medium py-2 pr-4 w-24">Conf#</th>
+          <th scope="col" class="font-medium py-2 pr-4 w-1/4">Customer</th>
+          <th scope="col" class="font-medium py-2">Reason</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in errors %}
+        <tr class="border-t border-line/60 align-top">
+          <td class="py-2.5 pr-4 num text-muted">{{ row.row }}</td>
+          <td class="py-2.5 pr-4 num text-ink">{{ row.conf|default:"—" }}</td>
+          <td class="py-2.5 pr-4 text-ink break-words">{{ row.customer|default:"—" }}</td>
+          <td class="py-2.5 text-ink">{{ row.reason }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+
+  {% if sections %}
+  <form method="post" action="{% url 'la_mapping' run.pk %}" class="mt-8" data-section="mapping">
+    {% csrf_token %}
+    <h2 class="text-[13px] font-semibold text-ink">Names</h2>
+    {% if unresolved %}
+    <ul class="mt-1 text-[12.5px] text-danger">{% for problem in unresolved %}<li>{{ problem }}</li>{% endfor %}</ul>
+    {% else %}
+    <p class="mt-1 text-[12.5px] text-muted">Every name is decided. Change any choice below, then save.</p>
+    {% endif %}
+    {% for kind, title, entries in sections %}
+    <section class="mt-5" data-mapping="{{ kind }}">
+      <h3 class="text-[12.5px] font-semibold text-ink mb-1">{{ title }} <span class="text-muted font-normal num">{{ entries|length }}</span>
+        {% if kind == "customers" and matched_customers %}<span class="text-muted font-normal"> · {{ matched_customers|intcomma }} more matched one customer exactly</span>{% endif %}</h3>
+      {% if entries %}
+      <table class="w-full text-[12.5px]">
+        <thead class="sticky top-0 z-10 bg-paper">
+          <tr class="text-left text-muted">
+            <th scope="col" class="font-medium py-2 pr-4">In LimoAnywhere</th>
+            <th scope="col" class="font-medium py-2 pr-4 w-16 text-right">Trips</th>
+            <th scope="col" class="font-medium py-2 pr-4 w-28">Found</th>
+            <th scope="col" class="font-medium py-2 w-1/2">In the portal</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for entry in entries %}
+          <tr class="border-t border-line/60 align-middle">
+            <td class="py-2 pr-4 text-ink break-words">{{ entry.name }}</td>
+            <td class="py-2 pr-4 text-right num text-muted">{{ entry.trips|intcomma }}</td>
+            <td class="py-2 pr-4 text-[12px] {% if not entry.choice %}text-danger font-semibold{% elif entry.state == 'suggested' %}text-goldd font-semibold{% else %}text-muted{% endif %}">
+              {% if not entry.choice %}Choose{% elif entry.state == "matched" %}Exact match{% elif entry.state == "suggested" %}Suggested{% elif entry.state == "several" %}Several{% elif entry.state == "new" %}No match{% else %}Not found{% endif %}
+            </td>
+            <td class="py-2">{% include "components/searchable_select.html" with name=entry.field field_id=entry.field options=entry.options selected=entry.choice empty_label=entry.choice|yesno:",Choose…" aria_label=entry.name %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="text-[12.5px] text-muted">Nothing to decide.</p>
+      {% endif %}
+    </section>
+    {% endfor %}
+    <button type="submit"
+            class="mt-4 text-[12.5px] font-semibold rounded-full px-4 py-2 ring-1 ring-line bg-surface hover:bg-surface2 text-ink focus-gold">Save choices</button>
+  </form>
+  {% endif %}
+
+  {% if counts.largest %}
+  <section class="mt-8" data-section="largest">
+    <h2 class="text-[13px] font-semibold text-ink mb-1">Largest orders</h2>
+    <ul class="text-[12.5px] text-ink">
+      {% for order in counts.largest %}<li class="py-1 num">{{ order.customer }} · {{ order.trips }} trips · {{ order.first }} to {{ order.last }}</li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% if counts.payment_needed %}
+  <details class="mt-8" data-section="payment-needed">
+    <summary class="text-[13px] font-semibold text-ink cursor-pointer">Future trips that still need payment <span class="text-muted font-normal num">{{ counts.payment_needed|length }}</span></summary>
+    <p class="text-[12px] text-muted mt-1">Their orders are marked waiting on a billing account; nothing charges or invoices by itself.</p>
+    <table class="w-full text-[12.5px] mt-1">
+      <tbody>
+        {% for t in counts.payment_needed %}<tr class="border-t border-line/60"><td class="py-1.5 pr-4 num">{{ t.conf }}</td><td class="py-1.5 pr-4">{{ t.customer }}</td><td class="py-1.5 pr-4 num">{{ t.date }}</td><td class="py-1.5 pr-4">{{ t.status }}{% if t.invoice %} · LA invoice #{{ t.invoice }}{% endif %}</td><td class="py-1.5 text-right num">${{ t.owed|intcomma }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </details>
+  {% endif %}
+  {% if counts.unpaid_past %}
+  <details class="mt-4" data-section="unpaid-past">
+    <summary class="text-[13px] font-semibold text-ink cursor-pointer">Past trips LimoAnywhere lists as unpaid or billed <span class="text-muted font-normal num">{{ counts.unpaid_past|length }}</span></summary>
+    <p class="text-[12px] text-muted mt-1">For information: past trips are closed as paid in LimoAnywhere.</p>
+    <table class="w-full text-[12.5px] mt-1">
+      <tbody>
+        {% for t in counts.unpaid_past %}<tr class="border-t border-line/60"><td class="py-1.5 pr-4 num">{{ t.conf }}</td><td class="py-1.5 pr-4">{{ t.customer }}</td><td class="py-1.5 pr-4 num">{{ t.date }}</td><td class="py-1.5 pr-4">{{ t.status }}</td><td class="py-1.5 text-right num">${{ t.total|intcomma }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </details>
+  {% endif %}
+  {% if counts.pay_no_vendor %}
+  <details class="mt-4" data-section="pay-no-vendor">
+    <summary class="text-[13px] font-semibold text-ink cursor-pointer">Vendor pay with no affiliate named <span class="text-muted font-normal num">{{ counts.pay_no_vendor|length }}</span></summary>
+    <p class="text-[12px] text-muted mt-1">LimoAnywhere records a pay amount but no affiliate company, so these trips get no coverage.</p>
+    <table class="w-full text-[12.5px] mt-1">
+      <tbody>
+        {% for t in counts.pay_no_vendor %}<tr class="border-t border-line/60"><td class="py-1.5 pr-4 num">{{ t.conf }}</td><td class="py-1.5 pr-4">{{ t.customer }}</td><td class="py-1.5 pr-4 num">{{ t.date }}</td><td class="py-1.5 text-right num">${{ t.net_pay|intcomma }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </details>
+  {% endif %}
+
+  {% if run.status != "failed" %}
+  <div class="sticky bottom-0 z-20 mt-8 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 bg-paper/95 backdrop-blur border-t border-line flex flex-wrap items-center gap-x-4 gap-y-2">
+    {% if run.status == "previewed" or run.status == "applying" %}
+    <button type="button" data-apply @click="confirm()" {% if not can_apply %}disabled{% endif %}
+            class="btn-gold text-[12.5px] font-semibold rounded-full px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold focus-visible:ring-offset-2">
+      {% if run.status == "applying" %}Finish the import{% else %}Import {{ trips_to_go|intcomma }} trip{{ trips_to_go|pluralize }}{% endif %}
+    </button>
+    {% if expired and run.status == "previewed" %}<p class="text-[12.5px] text-ink">This preview has expired. Upload the files again.</p>
+    {% elif unresolved %}<p class="text-[12.5px] text-ink">Decide the names above first.</p>
+    {% else %}<p class="text-[12.5px] text-muted">{{ confirm_message }}</p>{% endif %}
+    {% elif run.status == "applied" %}
+    <p class="text-[12.5px] text-muted">Imported {{ run.applied_at|staff_datetime:"M j, Y" }} {{ run.applied_at|date:"T" }}{% if run.applied_by %} by {{ run.applied_by.get_full_name|default:run.applied_by.email }}{% endif %} · {{ counts.contacts_created|default:0|intcomma }} new customers · {{ counts.vendors_created|default:0|intcomma }} new vendors</p>
+    {% elif run.status == "undoing" %}
+    <p class="text-[12.5px] text-ink">The undo stopped part way. Finish it to remove the rest.</p>
+    {% elif run.status == "undone" %}
+    <p class="text-[12.5px] text-muted">This import was undone. Its orders, trips and the customers and vendors it created are gone.</p>
+    {% endif %}
+    {% if can_undo %}
+    <div class="ml-auto" x-data="tripImport({ pending: 0, applyUrl: '{% url 'la_undo' run.pk %}', variant: 'danger', title: 'Undo this import?', message: 'Deletes every order and trip it created, and the customers and vendors it created that nothing else uses. Refused if any of them has a payment, an invoice or a change since.', confirmText: 'Undo import', failTitle: 'The undo stopped' })">
+      <button type="button" @click="confirm()"
+              class="text-[12.5px] font-semibold rounded-full px-3.5 py-2 ring-1 ring-line bg-surface hover:bg-surface2 text-danger focus-gold">{% if run.status == "undoing" %}Finish undoing{% else %}Undo this import{% endif %}</button>
+    </div>
+    {% endif %}
+  </div>
+  {% else %}
+  <div class="pb-6"></div>
+  {% endif %}
+</div>
+{% endblock %}

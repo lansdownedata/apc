@@ -201,6 +201,8 @@ def emit(trigger_key: str, lead, reservation=None) -> list[TouchPoint]:
     trigger = catalog.get(trigger_key)
     if trigger.level == "trip" and reservation is None:
         raise ValueError(f"{trigger_key} is a trip event: pass the reservation")
+    if lead.imported_history:
+        return []  # closed in LimoAnywhere (APC-146): nothing is ever sent for it
     if trigger_key == "quote_sent":
         # Withdrawn even with the master switch off, as the old `schedule_quote_sent` did.
         cancel(lead, triggers=_QUOTE_PROGRAM)
@@ -366,7 +368,7 @@ def schedule_dates(
     limits it to that one row (the editor queueing the row it saved), and ``master`` is the
     master switch already read, so a loop over orders reads it once.
     """
-    if not (_master_on() if master is None else master):
+    if not (_master_on() if master is None else master) or lead.imported_history:
         return
     created = []
     if reservation is None:
@@ -395,6 +397,8 @@ def reschedule_trip(reservation) -> None:
     `reschedule_service_touchpoints`). A driver message not yet sent is re-dated by
     `sync_waiting`, not here."""
     lead = reservation.lead
+    if lead.imported_history:
+        return
     rows = MessageTemplate.objects.filter(trigger__in=_PICKUP_TRIGGERS)
     keys = list(rows.values_list("key", flat=True))
     TouchPoint.objects.filter(

@@ -625,6 +625,7 @@ def _candidates(now: datetime, lead_hours: int = 0):
     # that was once seen returning an order per matching trip.
     return _with_trips(
         Lead.objects.filter(status=Lead.Status.BOOKED, billing_group__isnull=True)
+        .exclude(imported_history=True)
         .filter(Exists(held.filter(pickup_date__lte=latest)))
         .exclude(Exists(held.filter(pickup_date__lt=earliest)))
         .exclude(Exists(Charge.objects.filter(plan__lead=OuterRef("pk"), kind=Charge.Kind.HOLD)))

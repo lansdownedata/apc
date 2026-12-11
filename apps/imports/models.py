@@ -18,6 +18,8 @@ class ImportRun(TimeStampedModel):
         VENDORS = "vendors", "Vendors"
         REPORTS = "reports", "Reports"
         TRIPS = "trips", "Trips"
+        # APC-146: LimoAnywhere's trip history, two CSV exports joined on Conf#.
+        LA_TRIPS = "la_trips", "LimoAnywhere trips"
 
     class Status(models.TextChoices):
         PREVIEWED = "previewed", "Preview"
@@ -25,6 +27,9 @@ class ImportRun(TimeStampedModel):
         # A trip import applies in batches (Heroku's 30 s limit); it resumes from here.
         APPLYING = "applying", "Applying"
         FAILED = "failed", "Failed"
+        # A LimoAnywhere import whose orders were deleted again by "Undo this import".
+        UNDOING = "undoing", "Undoing"
+        UNDONE = "undone", "Undone"
 
     kind = models.CharField(max_length=10, choices=Kind.choices)
     screen = models.CharField(max_length=10, choices=Screen.choices)

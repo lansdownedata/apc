@@ -131,6 +131,7 @@ def missing_po_rows(rng: DateRange, now: datetime) -> list[Row]:
         Lead.objects.filter(
             status=Lead.Status.BOOKED, billing_group__po_required=True, po_number=""
         )
+        .exclude(imported_history=True)
         .select_related("contact__company", "billing_group__account")
         .prefetch_related("reservations__review", "reservations__invoice_line")
     )

@@ -132,6 +132,17 @@ class AccountRow:
     total: Decimal = Decimal("0")
 
 
+def billable_amount(trip: Reservation) -> Decimal:
+    """What the invoice bills for the trip: its total, less its share of what the order paid
+    in LimoAnywhere before it came in (APC-146). Only such an order reads the share."""
+    if not trip.lead.paid_outside_amount:
+        return trip.line_total
+    from apps.payments import trip_money
+
+    share = trip_money.allocation(trip.lead).get(trip.pk, Decimal("0"))
+    return max(trip.line_total - share, Decimal("0"))
+
+
 def ready_queryset(filters: BillingFilters):
     """Trips ready to invoice: processed, on an account, on a booked order, on no invoice.
     A lost order's trips drop out; an invoice already made keeps its lines."""
@@ -143,6 +154,7 @@ def ready_queryset(filters: BillingFilters):
             invoice_line__isnull=True,
             pickup_date__isnull=False,
         )
+        .exclude(lead__imported_history=True)
         .select_related("lead__contact", "lead__billing_group__account", "vehicle", "review")
         .prefetch_related(Prefetch("stops", queryset=Stop.objects.order_by("sequence")))
         .order_by("pickup_date", "pickup_time", "pk")
@@ -177,7 +189,7 @@ def ready_accounts(filters: BillingFilters) -> list[AccountRow]:
             account = group.account
             accounts.setdefault(account.pk, AccountRow(account=account)).groups.append(row)
         row.trips.append(trip)
-        row.total += trip.line_total
+        row.total += billable_amount(trip)
     result = sorted(accounts.values(), key=lambda a: a.account.name.lower())
     for account in result:
         account.groups.sort(key=lambda g: g.group.name.lower())
@@ -279,7 +291,7 @@ def create_invoice(
             due_date=due_date(invoice_date, group.effective_terms),
             po_number=po,
             memo=(memo or "").strip()[:255],
-            total=sum((t.line_total for t in trips), Decimal("0")),
+            total=sum((billable_amount(t) for t in trips), Decimal("0")),
             created_by=user,
         )
         for trip in trips:
@@ -289,7 +301,7 @@ def create_invoice(
                         invoice=invoice,
                         reservation=trip,
                         description=line_description(trip),
-                        amount=trip.line_total,
+                        amount=billable_amount(trip),
                     )
             except IntegrityError:
                 existing = InvoiceLine.objects.select_related("invoice").get(reservation=trip)
