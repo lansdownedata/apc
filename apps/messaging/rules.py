@@ -43,6 +43,8 @@ SEND: Check = ("send", "")
 DISABLED = "message disabled"
 SERVICE_TYPE_MISMATCH = "service type no longer matches"
 HISTORY = "imported from LimoAnywhere as history"
+# Why the lead follow-up stood down: the customer already has a quote.
+QUOTE_SENT = "quote already sent"
 # The TouchPoint error when every person a combining send would reach already had that
 # day's message. Combining is the sender's step (it knows the addresses); this is the
 # string it writes.
@@ -102,6 +104,10 @@ _DESCRIPTIONS: dict[str, list[str]] = {
         ]
         for key in _DEPOSIT_STOPS
     },
+    "tp2_lead_followup": [
+        "Stops once the order is booked, waiting on confirmation or lost",
+        "Stops once a quote has been sent",
+    ],
     "payment_reminder": [
         "Skips orders billed to an account",
         "Skips orders with no card on file",
@@ -520,6 +526,8 @@ def _built_in_skip(tp: TouchPoint, row: MessageTemplate) -> str:
         if lead.status == lead.Status.ENGAGED:
             # They authorized and are waiting on us (APC-26): never chase them to book.
             return "lead ENGAGED"
+        if key == "tp2_lead_followup" and lead.quote_sent_at is not None:
+            return QUOTE_SENT
         plan = getattr(lead, "payment", None)
         if (
             key in _DEPOSIT_STOPS

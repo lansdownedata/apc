@@ -47,7 +47,7 @@ MAX_NOTES = 2000
 
 HOTELS_TBD_ANSWER = "Not booked yet"
 TIMES_TBD_ANSWER = "Not set yet"
-UNANSWERED = "—"
+UNANSWERED = "Not given"
 
 
 @dataclass(frozen=True)

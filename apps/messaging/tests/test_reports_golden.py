@@ -37,6 +37,7 @@ from apps.leads.factories import LeadFactory
 from apps.leads.models import CustomerFeedback, Lead
 from apps.messaging.factories import ReviewFactory, TouchPointFactory
 from apps.messaging.models import MessageTemplate, TouchPoint
+from apps.messaging.tests.golden.restyle import restyle
 from apps.payments.factories import PaymentPlanFactory
 from apps.payments.models import PaymentPlan
 from apps.payments.tasks import send_unpaid_deposit_report
@@ -426,7 +427,7 @@ def test_reports_golden(name):
             json.dumps(recorded, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         )
         return
-    assert got == recorded[name]
+    assert got == restyle(recorded[name])
 
 
 @pytest.mark.skipif(RECORD, reason="recording")

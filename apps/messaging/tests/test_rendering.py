@@ -4,14 +4,18 @@ layout, with the generated parts ("Report table", "Receipt lines", ...) as block
 Rendering only: nothing here sends.
 """
 
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from django.conf import settings
 from django.template.loader import render_to_string
 
-from apps.messaging import rendering
+from apps.messaging import editor, rendering, triggers
 from apps.messaging.factories import MessageRowFactory
 from apps.messaging.rendering import Block
+from apps.public import wedding
 
 pytestmark = pytest.mark.django_db
 
@@ -224,3 +228,31 @@ def test_report_table_partials_are_named_per_report():
 
     assert "Q-1 · Dana" in block.text
     assert 'href="https://apc.test/o/1"' in block.html
+
+
+def _generated_parts():
+    root = Path(settings.BASE_DIR) / "templates" / "email"
+    return sorted([*(root / "blocks").rglob("*.*"), *(root / "preheaders").rglob("*.*")])
+
+
+@pytest.mark.parametrize("path", _generated_parts(), ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_generated_parts_print_no_em_dash(path):
+    """Tarrick's style rule (2026-11-30). Template comments never reach a reader."""
+    text = re.sub(
+        r"{% comment.*?%}.*?{% endcomment %}|{#.*?#}", "", path.read_text(), flags=re.DOTALL
+    )
+    assert "\u2014" not in text
+
+
+@pytest.mark.parametrize("trigger", sorted(triggers.CATALOG))
+def test_sample_values_have_no_em_dash(trigger):
+    values = editor.sample_context("https://apc.example.com", trigger).values()
+    assert not [v for v in values if "\u2014" in str(v)]
+
+
+def test_an_unanswered_wedding_question_has_no_em_dash():
+    answers = wedding.wedding_answers({"wedding_date": "2027-06-05"})
+    block = rendering.block(
+        "wedding_details", {"lead": SimpleNamespace(quote_no="Q-1"), "answers": answers}
+    )
+    assert "\u2014" not in block.text + block.html

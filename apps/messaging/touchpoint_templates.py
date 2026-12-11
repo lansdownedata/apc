@@ -680,9 +680,9 @@ def build_context(lead, reservation=None) -> dict[str, str]:
         if r.pickup_date and r.pickup_time:
             date_fmt = f"{r.pickup_date:%b %-d}"
             time_fmt = f"{r.pickup_time:%-I:%M %p}"
-            head = f"{date_fmt} · {time_fmt} — {vehicle} · {passengers} — {total}"
+            head = f"{date_fmt} · {time_fmt} · {vehicle} · {passengers} · {total}"
         else:
-            head = f"{vehicle} · {passengers} — {total}"
+            head = f"{vehicle} · {passengers} · {total}"
         if not r.has_extras:
             return head
         extras = "\n".join(
