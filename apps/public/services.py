@@ -82,7 +82,7 @@ def create_lead_from_booking(data: dict) -> Lead:
             s["flight_direction"] = "departure"
         else:
             s.setdefault("flight_direction", "")
-    link_flights(stops, reservation.pickup_date)
+    link_flights(stops, reservation.pickup_date, dropoff_date=reservation.dropoff_day)
     if stops:
         with track_children(reservation, route=True):
             Stop.objects.bulk_create(

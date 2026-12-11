@@ -646,6 +646,27 @@ class Reservation(TimeStampedModel):
         return datetime.combine(self.pickup_date, clock, tzinfo=ZoneInfo(zone))
 
     @property
+    def dropoff_day(self) -> date | None:
+        """The local day the trip drops off: `dropoff_date` when set, else the pickup day,
+        moved on a day when the drop-off clock (or pickup + billed hours, without one)
+        crosses midnight. None without a pickup date.
+
+        What a departing flight at the drop-off is looked up on: an 11 PM run to the
+        airport flies the next morning.
+        """
+        if self.pickup_date is None:
+            return None
+        if self.dropoff_date is not None:
+            return self.dropoff_date
+        if self.pickup_time is None:
+            return self.pickup_date
+        if self.dropoff_time is not None:
+            wrapped = self.dropoff_time < self.pickup_time
+            return self.pickup_date + timedelta(days=1) if wrapped else self.pickup_date
+        start = datetime.combine(self.pickup_date, self.pickup_time)
+        return (start + timedelta(hours=float(self.billed_hours))).date()
+
+    @property
     def last_day_ends_at(self) -> datetime | None:
         """Midnight after the trip's last local day (the drop-off date, else the pickup
         date) in the trip's zone, or None without a date.
@@ -932,6 +953,19 @@ class Stop(TimeStampedModel):
         )
 
     @property
+    def flight_lookup_date(self) -> date | None:
+        """The day this stop's flight is looked up on: the drop-off's day for a departure
+        at the drop-off (`Reservation.dropoff_day`), else the trip's pickup date. The same
+        rule as `flights.link_flights` and the editor's `verifyDate`."""
+        res = self.reservation
+        if (
+            self.stop_type == self.StopType.DROPOFF
+            and self.flight_direction == FlightDirection.DEPARTURE
+        ):
+            return res.dropoff_day
+        return res.pickup_date
+
+    @property
     def flight_verify_payload(self) -> dict:
         """The body `POST reservations/flights/verify/` expects for this saved stop — what the
         drawer's Refresh sends. `self.reservation` is cached by the stops prefetch.
@@ -943,12 +977,13 @@ class Stop(TimeStampedModel):
         """
         res = self.reservation
         when = self.scheduled_time or res.pickup_time
+        day = self.flight_lookup_date
         return {
             "stop": self.pk,
             "airport": self.airport_id or "",
             "airline": self.airline_id or "",
             "flight": self.flight_number,
-            "date": res.pickup_date.isoformat() if res.pickup_date else "",
+            "date": day.isoformat() if day else "",
             "direction": self.flight_direction,
             "time": when.strftime("%H:%M") if when else "",
             # So a Refresh words a mismatch by this stop's place, as the first draw did.
