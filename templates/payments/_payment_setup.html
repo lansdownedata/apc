@@ -1,4 +1,4 @@
-{% load json_filters %}
+{% load card_filters json_filters %}
 {% comment %}
   payments/_payment_setup.html — how this order is paid: the card on the order and the pay
   link, billing to an account (with its invoice email, terms and PO), and the "Waiting on
@@ -29,7 +29,7 @@
     <ul class="divide-y divide-line/70">
       {% for card in profile_cards %}
       <li class="flex items-center gap-3 py-2">
-        <span class="w-10 h-7 rounded-md ring-1 ring-line grid place-items-center text-[10px] font-bold tracking-wide text-ink bg-surface2 shrink-0">{{ card.brand|upper|default:"CARD" }}</span>
+        <span class="w-10 h-7 rounded-md ring-1 ring-line grid place-items-center text-[10px] font-bold tracking-wide text-ink bg-surface2 shrink-0" title="{{ card.brand|title|default:'Card' }}">{{ card.brand|card_badge }}</span>
         <div class="min-w-0 flex-1">
           <div class="text-[13px] font-medium text-ink num">&bull;&bull;&bull;&bull; {{ card.last4 }}</div>
           <div class="text-[11.5px] text-muted num">Expires {{ card.exp_label }}</div>

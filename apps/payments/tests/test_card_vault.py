@@ -498,6 +498,16 @@ def test_the_cards_tab_shows_the_vault(cashier):
     assert "Add card" in html and "data-card-number" in html
 
 
+def test_a_long_brand_name_reads_as_its_short_badge(cashier):
+    contact = _contact_with_customer()
+    _card(contact, brand="mastercard", last4="4444")
+    html = _tab(cashier, contact)
+
+    assert ">MC</span>" in html
+    assert ">MASTERCARD</span>" not in html
+    assert 'title="Mastercard"' in html  # the full name is still a hover away
+
+
 def test_the_remove_confirm_names_the_orders_it_will_clear(cashier):
     contact = _contact_with_customer()
     _card(contact, stripe_payment_method_id="pm_x", is_default=True)
