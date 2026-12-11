@@ -763,6 +763,10 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
             </div>
 
             <div class="mt-3 pt-3 border-t border-line">
+              <div x-show="resTravel(draft) > 0 || resGarage(draft) > 0" x-cloak class="mb-1 flex items-center justify-between">
+                <span class="text-[12px] text-muted">Base fare</span>
+                <span class="text-[13px] font-medium text-ink num" x-text="money2(resServiceAmount(draft))"></span>
+              </div>
               <div x-show="resTravel(draft) > 0" x-cloak class="mb-1 flex items-center justify-between">
                 <span class="text-[12px] text-muted num" x-text="'Travel time ' + Number(draft.travelHours) + ' h'"></span>
                 <span class="text-[13px] font-medium text-ink num" x-text="money2(resTravel(draft))"></span>

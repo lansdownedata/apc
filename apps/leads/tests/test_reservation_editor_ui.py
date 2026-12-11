@@ -2136,6 +2136,18 @@ def test_the_price_step_has_travel_and_garage_boxes_and_lines():
     assert "resTravel(draft) > 0" in breakdown and "resGarage(draft) > 0" in breakdown
 
 
+def test_the_breakdown_names_the_base_fare_above_travel_and_garage():
+    """With travel or garage time the lines must add up to the subtotal on screen, so the
+    service hours get their own "Base fare" line (the quote page's label) above them."""
+    src = EDITOR.read_text()
+    step = src[src.index('data-step="4"') :]
+    breakdown = step[: step.index(">Subtotal<")]
+    assert ">Base fare<" in breakdown
+    assert "money2(resServiceAmount(draft))" in breakdown
+    assert breakdown.index(">Base fare<") < breakdown.index("'Travel time ' + ")
+    assert 'x-show="resTravel(draft) > 0 || resGarage(draft) > 0"' in breakdown
+
+
 def test_a_travel_time_error_opens_the_price_step():
     out = _run("""
       const ed = make({});
