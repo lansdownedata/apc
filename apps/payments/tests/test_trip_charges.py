@@ -905,3 +905,32 @@ def test_a_refund_before_recognition_stays_out_of_the_true_up():
     ledger.recognize_reservation(a)
     assert ledger.true_up_recognition(a) is None
     assert ledger.order_balances(lead)["recognized"] == Decimal("1232.00")
+
+
+@pytest.mark.parametrize("method", ["card", "check"])
+def test_a_courtesy_refund_on_a_processed_trip_leaves_revenue_at_its_new_price(method):
+    """The trip ran and its revenue is recognised; a $100 courtesy goes back. The books end
+    at the trip's new price ($620): $720 recognised less $100 of refunds, with no true-up
+    booking the refunded money as revenue (and A/R) a second time."""
+    lead, _plan, (a,) = _booked_order(("200", "3", "20"))  # 720
+    _collect(lead, "720.00", "full")
+    a.trip_status = "done"
+    a.save(update_fields=["trip_status"])
+    ledger.recognize_reservation(a)
+    a.refresh_from_db()
+
+    with _refunds("re_1"):
+        trip_money.refund_trip(a, Decimal("100.00"), reason="Courtesy", method=method)
+
+    a.refresh_from_db()
+    bals = ledger.order_balances(lead)
+    assert a.line_total == Decimal("620.00")
+    assert bals["recognized"] - bals["refunded"] == Decimal("620.00")
+    assert (bals["ar"], bals["deferred"], bals["collected"]) == (
+        Decimal("0.00"),
+        Decimal("0.00"),
+        Decimal("620.00"),
+    )
+    assert all(entry.is_balanced for entry in JournalEntry.objects.filter(lead=lead))
+    assert ledger.true_up_recognition(a) is None
+    assert trip_money.money_for(a).difference == Decimal("0.00")

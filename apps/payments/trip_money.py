@@ -436,7 +436,6 @@ def refund_trip(
             user=user,
             receipt=True,
         )
-    ledger.true_up_recognition(trip)  # a refund of earned money: the books follow the trip
     # The price may already say this money is owed back (a credit line or a lower rate
     # made `difference` negative): that part needs no second credit. Anything refunded
     # beyond it is a courtesy the price must show, so the trip owes nothing more or less.
@@ -450,4 +449,8 @@ def refund_trip(
             amount=credit,
             created_by=user,
         )
+    # A refund of earned money: the books follow the trip. After the credit line, so the
+    # true-up reads the price the refund left; before it, the refunded money would be
+    # booked back as revenue.
+    ledger.true_up_recognition(trip)
     return refunded
