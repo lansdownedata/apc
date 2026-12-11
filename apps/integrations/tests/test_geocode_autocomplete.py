@@ -147,26 +147,59 @@ def test_autocomplete_adds_soft_viewbox_when_biased(settings):
     # box built around the center: "<lon-R>,<lat+R>,<lon+R>,<lat-R>"
     assert p["viewbox"] == "-78.2,39.7,-76.7,38.2"
     assert p["limit"] == 20 and p["dedupe"] == 1 and p["normalizecity"] == 1
-    for forbidden in ("bounded", "importancesort"):
-        assert forbidden not in p
+    assert "bounded" not in p  # a bias, never a restriction
 
 
-def test_autocomplete_no_viewbox_without_coords(settings):
+def test_the_viewbox_ranks_nearby_results_first(settings):
+    """A viewbox on its own changes nothing in LocationIQ's order: probed 2026-12-11,
+    "Kennedy Center" listed Denver and Hiram, Ohio ahead of Washington with and without
+    it. `importancesort=0` is what ranks by nearness to the box, and it still does not
+    restrict: "Kennedy Center Denver" with the same box still answered Denver."""
     settings.LOCATIONIQ_API_KEY = "k"
+    settings.ADDRESS_BIAS_NEAR_FIRST = True
+    with mock.patch("apps.integrations.geocoding.requests.get") as g:
+        g.return_value.status_code = 200
+        g.return_value.json.return_value = [POI]
+        autocomplete("kennedy center", lat=38.95, lon=-77.45)
+    p = _params_of(g)
+    assert p["importancesort"] == 0
+    assert "viewbox" in p and "bounded" not in p
+
+
+def test_near_first_can_be_switched_off(settings):
+    settings.LOCATIONIQ_API_KEY = "k"
+    settings.ADDRESS_BIAS_NEAR_FIRST = False
+    with mock.patch("apps.integrations.geocoding.requests.get") as g:
+        g.return_value.status_code = 200
+        g.return_value.json.return_value = [POI]
+        autocomplete("kennedy center off", lat=38.95, lon=-77.45)
+    p = _params_of(g)
+    assert "importancesort" not in p
+    assert "viewbox" in p
+
+
+def test_without_coords_the_service_area_is_the_bias(settings):
+    """A caller that sends no position still searches from the service area, not from
+    nowhere: the box is built around ADDRESS_BIAS_CENTER."""
+    settings.LOCATIONIQ_API_KEY = "k"
+    settings.ADDRESS_BIAS_CENTER = (38.95, -77.45)
+    settings.ADDRESS_BIAS_RADIUS_DEG = 0.75
     with mock.patch("apps.integrations.geocoding.requests.get") as g:
         g.return_value.status_code = 200
         g.return_value.json.return_value = [POI]
         autocomplete("dulles")
-    assert "viewbox" not in _params_of(g)
+    assert _params_of(g)["viewbox"] == "-78.2,39.7,-76.7,38.2"
 
 
-def test_autocomplete_bad_coords_skip_viewbox(settings):
+def test_bad_coords_fall_back_to_the_service_area(settings):
     settings.LOCATIONIQ_API_KEY = "k"
+    settings.ADDRESS_BIAS_CENTER = (38.95, -77.45)
+    settings.ADDRESS_BIAS_RADIUS_DEG = 0.75
     with mock.patch("apps.integrations.geocoding.requests.get") as g:
         g.return_value.status_code = 200
         g.return_value.json.return_value = [POI]
-        autocomplete("dulles", lat="abc", lon="def")  # never raises, no viewbox
-    assert "viewbox" not in _params_of(g)
+        autocomplete("dulles", lat="abc", lon="def")  # never raises
+    assert _params_of(g)["viewbox"] == "-78.2,39.7,-76.7,38.2"
 
 
 def test_view_forwards_coords(client, settings):
@@ -259,6 +292,7 @@ def test_international_search_is_worldwide_and_unbiased(settings):
     p = _search(lat=38.95, lon=-77.45, international=True)
     assert "countrycodes" not in p
     assert "viewbox" not in p
+    assert "importancesort" not in p
 
 
 def test_us_only_and_worldwide_results_cache_separately(settings):

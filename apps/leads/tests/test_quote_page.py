@@ -294,3 +294,17 @@ def test_quote_page_stop_time_carries_the_zone_for_an_eastern_trip(client):
     Stop.objects.filter(reservation=reservation).update(scheduled_time=time(7, 30))
     resp = client.get(reverse("quote_page", args=[services.make_deposit_token(lead)]))
     assert "7:30 AM EDT" in resp.content.decode()
+
+
+def test_quote_page_expiry_reads_in_the_first_trips_zone_with_its_abbreviation(client):
+    """The "valid until" time is an instant like every other time on the page, so it is shown in the
+    trip's pickup zone and says which zone — never the server's, never unlabelled."""
+    from datetime import UTC, date, datetime
+
+    lead = _quoted_lead(quote_expires_at=datetime(2027, 1, 23, 3, 0, tzinfo=UTC))
+    reservation = lead.reservations.first()
+    reservation.pickup_timezone = "America/Los_Angeles"
+    reservation.pickup_date = date(2027, 2, 6)
+    reservation.save()
+    html = client.get(reverse("quote_page", args=[services.make_deposit_token(lead)]))
+    assert "This quote is valid until Jan 22, 2027 7:00 PM PST." in html.content.decode()

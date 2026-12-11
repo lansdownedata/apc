@@ -118,35 +118,35 @@ runs in batches (tripImport() in static/js/app.js) and reloads when done. Undo a
   </section>
   {% endif %}
 
-  {% if counts.payment_needed %}
+  {% if payment_needed %}
   <details class="mt-8" data-section="payment-needed">
-    <summary class="text-[13px] font-semibold text-ink cursor-pointer">Future trips that still need payment <span class="text-muted font-normal num">{{ counts.payment_needed|length }}</span></summary>
+    <summary class="text-[13px] font-semibold text-ink cursor-pointer">Future trips that still need payment <span class="text-muted font-normal num">{{ payment_needed|length }}</span></summary>
     <p class="text-[12px] text-muted mt-1">Their orders are marked waiting on a billing account; nothing charges or invoices by itself.</p>
     <table class="w-full text-[12.5px] mt-1">
       <tbody>
-        {% for t in counts.payment_needed %}<tr class="border-t border-line/60"><td class="py-1.5 pr-4 num">{{ t.conf }}</td><td class="py-1.5 pr-4">{{ t.customer }}</td><td class="py-1.5 pr-4 num">{{ t.date }}</td><td class="py-1.5 pr-4">{{ t.status }}{% if t.invoice %} · LA invoice #{{ t.invoice }}{% endif %}</td><td class="py-1.5 text-right num">${{ t.owed|intcomma }}</td></tr>{% endfor %}
+        {% for t in payment_needed %}<tr class="border-t border-line/60"><td class="py-1.5 pr-4 num">{{ t.conf }}</td><td class="py-1.5 pr-4">{{ t.customer }}</td><td class="py-1.5 pr-4 num">{{ t.date|date:"M j, Y" }}</td><td class="py-1.5 pr-4">{{ t.status }}{% if t.invoice %} · LA invoice #{{ t.invoice }}{% endif %}</td><td class="py-1.5 text-right num">${{ t.owed|intcomma }}</td></tr>{% endfor %}
       </tbody>
     </table>
   </details>
   {% endif %}
-  {% if counts.unpaid_past %}
+  {% if unpaid_past %}
   <details class="mt-4" data-section="unpaid-past">
-    <summary class="text-[13px] font-semibold text-ink cursor-pointer">Past trips LimoAnywhere lists as unpaid or billed <span class="text-muted font-normal num">{{ counts.unpaid_past|length }}</span></summary>
+    <summary class="text-[13px] font-semibold text-ink cursor-pointer">Past trips LimoAnywhere lists as unpaid or billed <span class="text-muted font-normal num">{{ unpaid_past|length }}</span></summary>
     <p class="text-[12px] text-muted mt-1">For information: past trips are closed as paid in LimoAnywhere.</p>
     <table class="w-full text-[12.5px] mt-1">
       <tbody>
-        {% for t in counts.unpaid_past %}<tr class="border-t border-line/60"><td class="py-1.5 pr-4 num">{{ t.conf }}</td><td class="py-1.5 pr-4">{{ t.customer }}</td><td class="py-1.5 pr-4 num">{{ t.date }}</td><td class="py-1.5 pr-4">{{ t.status }}</td><td class="py-1.5 text-right num">${{ t.total|intcomma }}</td></tr>{% endfor %}
+        {% for t in unpaid_past %}<tr class="border-t border-line/60"><td class="py-1.5 pr-4 num">{{ t.conf }}</td><td class="py-1.5 pr-4">{{ t.customer }}</td><td class="py-1.5 pr-4 num">{{ t.date|date:"M j, Y" }}</td><td class="py-1.5 pr-4">{{ t.status }}</td><td class="py-1.5 text-right num">${{ t.total|intcomma }}</td></tr>{% endfor %}
       </tbody>
     </table>
   </details>
   {% endif %}
-  {% if counts.pay_no_vendor %}
+  {% if pay_no_vendor %}
   <details class="mt-4" data-section="pay-no-vendor">
-    <summary class="text-[13px] font-semibold text-ink cursor-pointer">Vendor pay with no affiliate named <span class="text-muted font-normal num">{{ counts.pay_no_vendor|length }}</span></summary>
+    <summary class="text-[13px] font-semibold text-ink cursor-pointer">Vendor pay with no affiliate named <span class="text-muted font-normal num">{{ pay_no_vendor|length }}</span></summary>
     <p class="text-[12px] text-muted mt-1">LimoAnywhere records a pay amount but no affiliate company, so these trips get no coverage.</p>
     <table class="w-full text-[12.5px] mt-1">
       <tbody>
-        {% for t in counts.pay_no_vendor %}<tr class="border-t border-line/60"><td class="py-1.5 pr-4 num">{{ t.conf }}</td><td class="py-1.5 pr-4">{{ t.customer }}</td><td class="py-1.5 pr-4 num">{{ t.date }}</td><td class="py-1.5 text-right num">${{ t.net_pay|intcomma }}</td></tr>{% endfor %}
+        {% for t in pay_no_vendor %}<tr class="border-t border-line/60"><td class="py-1.5 pr-4 num">{{ t.conf }}</td><td class="py-1.5 pr-4">{{ t.customer }}</td><td class="py-1.5 pr-4 num">{{ t.date|date:"M j, Y" }}</td><td class="py-1.5 text-right num">${{ t.net_pay|intcomma }}</td></tr>{% endfor %}
       </tbody>
     </table>
   </details>

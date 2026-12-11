@@ -58,6 +58,18 @@ def test_send_message_posts_to_messages(settings):
     assert kwargs["json"]["locationUid"] == "loc-1"
 
 
+def test_the_api_host_comes_from_the_podium_api_base_setting(settings):
+    """`PODIUM_API_BASE` is read on every call, so pointing it elsewhere (a stub, a dead
+    port in a local test) keeps the client off the real Podium API."""
+    settings.PODIUM_API_BASE = "http://127.0.0.1:9/"
+    _fresh_credential()
+    fake = MagicMock(content=b"{}")
+    fake.json.return_value = {}
+    with patch.object(podium.requests, "request", return_value=fake) as req:
+        podium.list_locations()
+    assert req.call_args.args[1] == "http://127.0.0.1:9/v4/locations"
+
+
 # --- list_locations --------------------------------------------------------
 def test_list_locations_gets_locations():
     _fresh_credential()

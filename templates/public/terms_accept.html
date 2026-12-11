@@ -6,7 +6,10 @@ CLIENT COPY PENDING (APC-27).
 {% endcomment %}
 {% block title %}Accept the terms · All Pro Charter{% endblock %}
 {% block body %}
-  {% if accepted %}
+  {% if closed %}
+    <h1>Nothing to accept</h1>
+    <p class="cancelled">{{ closed }}</p>
+  {% elif accepted %}
     <div class="done">
       <span class="mark">✓</span>
       <h1>Thank you</h1>

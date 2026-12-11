@@ -2215,13 +2215,9 @@ function adminCardPay(opts) {
       this.error = "";
       const amount = this.parseAmount();
       if (amount == null) return;
+      if (this.hasCard && !this.replacing) return this.confirmSavedCharge(amount);
       this.busy = true;
       try {
-        if (this.hasCard && !this.replacing) {
-          await postForm(opts.chargeSavedUrl, { amount });
-          window.location.reload();
-          return;
-        }
         if (!this.card) throw new Error("Card fields are not ready.");
         const method = this.card.paymentMethod();  // throws when the name is blank
         const created = await postForm(opts.intentUrl, { amount });
@@ -2237,6 +2233,31 @@ function adminCardPay(opts) {
       } finally {
         this.busy = false;
       }
+    },
+
+    /* The card on file is charged off-session the moment this posts, so it asks first,
+       naming the money and the card, as Refund and Cancel & refund do. What happened comes
+       back as a toast on the reloaded page (`_charge_toast` in payments/views.py). */
+    confirmSavedCharge(amount) {
+      const money = "$" + Number(amount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const brand = this.cardBrand ? this.cardBrand.charAt(0).toUpperCase() + this.cardBrand.slice(1) : "Card";
+      const card = this.cardLast4 ? `${brand} ••••${this.cardLast4}` : "the card on file";
+      Alpine.store("modal").confirm({
+        title: `Charge ${money}?`,
+        message: `This charges ${money} to ${card} now. Only a refund can undo it.`,
+        variant: "gold",
+        confirmText: `Charge ${money}`,
+        onConfirm: async () => {
+          this.busy = true;
+          try {
+            await postForm(opts.chargeSavedUrl, { amount });
+            window.location.reload();
+          } catch (err) {
+            this.error = err.message || "Could not charge the card.";
+            this.busy = false;
+          }
+        },
+      });
     },
 
     async saveCard() {
@@ -5048,6 +5069,26 @@ function dispatchGrid(opts = {}) {
 window.dispatchGrid = dispatchGrid;
 
 /* -------------------------------------------------- Tom Select auto-init */
+/* Tom Select puts a list opened on <body> under its control, always: in the trip editor's
+   bottom sheet on a phone that ran the Service list off the bottom of the screen. This
+   runs after its own placement (open, window scroll): when the list doesn't fit below and
+   there is more room above, it opens above instead, and when it fits neither it is cut to
+   the room there is (it scrolls inside). In page coordinates, as Tom Select's are. */
+function placeBodyDropdown(ts) {
+  const dd = ts.dropdown;
+  const content = dd.querySelector(".ts-dropdown-content");
+  if (content) content.style.maxHeight = "";
+  const rect = ts.control.getBoundingClientRect();
+  const gap = 6;  // .ts-dropdown's margin-top in app.css
+  const below = window.innerHeight - rect.bottom - gap;
+  const above = rect.top - gap;
+  const up = dd.offsetHeight > below && above > below;
+  dd.classList.toggle("ts-dropdown-up", up);
+  const room = up ? above : below;
+  if (content && dd.offsetHeight > room) content.style.maxHeight = `${Math.max(96, room - 12)}px`;
+  if (up) dd.style.top = `${rect.top + window.scrollY - dd.offsetHeight - gap}px`;
+}
+
 function initTomSelects(root = document) {
   if (typeof TomSelect === "undefined") return;
   root.querySelectorAll("select[data-tom]").forEach((el) => {
@@ -5125,6 +5166,13 @@ function initTomSelects(root = document) {
     }
     new TomSelect(el, options);
     const ts = el.tomselect;
+    if (options.dropdownParent === "body" && ts?.positionDropdown) {
+      const stock = ts.positionDropdown.bind(ts);
+      ts.positionDropdown = () => {
+        stock();
+        placeBodyDropdown(ts);
+      };
+    }
     /* Enter in the search box picks or closes; it never submits the form around it. Tom
        Select handles Enter itself when an option is highlighted (this listener runs after
        its own); with nothing highlighted the keydown reached the browser's implicit

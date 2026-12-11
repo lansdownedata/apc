@@ -151,8 +151,13 @@ def autocomplete(q: str, lat=None, lon=None, *, international: bool = False) -> 
 
     US-only by default (`countrycodes=us`): All Pro Charter runs no trips abroad, and
     worldwide matches pushed the US ones down the list. Within the US a soft viewbox
-    around (lat, lon) biases nearby results without restricting — never `bounded`.
-    `international` searches the whole world and drops the viewbox too, so "Hilton Paris"
+    around (lat, lon) — the service area (`ADDRESS_BIAS_CENTER`) when the caller sends no
+    usable position — biases nearby results without restricting, never `bounded`. The box
+    alone does not reorder anything (probed 2026-12-11: "Kennedy Center" put Denver and
+    Hiram, Ohio ahead of Washington either way); `importancesort=0` is what ranks by
+    nearness to it, and still answers "Kennedy Center Denver" with Denver.
+    `ADDRESS_BIAS_NEAR_FIRST` turns that ranking off.
+    `international` searches the whole world and drops the bias too, so "Hilton Paris"
     finds France rather than Paris, VA. Returns [] when key/query missing or the API
     errors — never raises."""
     q = (q or "").strip()
@@ -170,13 +175,15 @@ def autocomplete(q: str, lat=None, lon=None, *, international: bool = False) -> 
     try:
         clat, clon = float(lat), float(lon)
     except (TypeError, ValueError):
-        clat = clon = None
-    if not international and clat is not None and clon is not None:
+        clat, clon = settings.ADDRESS_BIAS_CENTER
+    if not international:
         r = settings.ADDRESS_BIAS_RADIUS_DEG
         # corners: (min_lon, max_lat, max_lon, min_lat) — a soft bias (no `bounded`)
         params["viewbox"] = (
             f"{round(clon - r, 4)},{round(clat + r, 4)},{round(clon + r, 4)},{round(clat - r, 4)}"
         )
+        if settings.ADDRESS_BIAS_NEAR_FIRST:
+            params["importancesort"] = 0
     key = _autocomplete_cache_key(params)
     hit = cache.get(key)
     if hit is not None:

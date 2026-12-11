@@ -1295,3 +1295,42 @@ def test_a_reopened_order_put_back_to_work_is_a_draft_again(account, make_trip):
 
     assert trip.booked_total is not None
     assert _shown(account, trip) == (None, "")
+
+
+# --- paid in LimoAnywhere (APC-146) ----------------------------------------------------------
+
+
+def _paid_in_la(account, make_trip, *, history: bool) -> Reservation:
+    """A completed trip imported from LimoAnywhere and paid there in full: no plan, no
+    charge, its money on `paid_outside_amount`. A history order is never processed here."""
+    trip = _booked(account, make_trip, pickup_date=date(2025, 3, 14))
+    PaymentPlan.objects.filter(lead=trip.lead).delete()
+    total = trip.line_total
+    Lead.objects.filter(pk=trip.lead_id).update(
+        imported_history=history, paid_outside_amount=total, paid_outside_source="LimoAnywhere"
+    )
+    Reservation.objects.filter(pk=trip.pk).update(paid_outside_amount=total)
+    trip.refresh_from_db()
+    return _finish(trip, processed=not history)
+
+
+def test_a_history_trip_has_its_receipt_without_processing(account, client_as, make_trip):
+    trip = _paid_in_la(account, make_trip, history=True)
+    scoped = _scoped(account, trip)
+    assert receipts.awaiting_processing(scoped) is False
+    assert receipts.has_receipt(scoped) is True
+    page = client_as(account).get(reverse("customers:trip", args=[trip.pk])).content.decode()
+    assert _url(trip) in page
+
+
+@pytest.mark.parametrize("history", [True, False])
+def test_a_receipt_shows_what_was_paid_in_limoanywhere(account, client_as, make_trip, history):
+    trip = _paid_in_la(account, make_trip, history=history)
+    total = trip.line_total
+    ctx = receipts.receipt_context(_scoped(account, trip))
+    assert ctx["payments"] == [("", receipts.PAID_IN_LIMOANYWHERE, total)]
+    assert ctx["balance_due"] == Decimal("0.00")
+
+    text = _text(client_as(account).get(_url(trip)).content)
+    assert "Paid in LimoAnywhere" in text
+    assert "Balance due" in text and "$0.00" in text

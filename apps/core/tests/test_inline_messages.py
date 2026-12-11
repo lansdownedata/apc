@@ -44,3 +44,47 @@ def test_lead_and_order_pages_use_the_shared_messages():
 def test_the_success_tone_is_styled():
     css = (ROOT / "static" / "css" / "app.css").read_text()
     assert ".tone-ok " in css
+
+
+# --- a message that must be seen wherever the page is scrolled: always a toast ----------
+
+
+class _Storage(list):
+    """Iterating marks the queue used, as Django's message storage does."""
+
+    used = False
+
+    def __iter__(self):
+        self.used = True
+        return super().__iter__()
+
+
+def test_a_toast_message_is_not_drawn_as_a_banner():
+    """A charge or an offer reloads the page where the user was, often far below the
+    banners: the confirmation goes to a toast instead (extra tag `toast`)."""
+    html = render_to_string(
+        "components/inline_messages.html",
+        {"messages": [Message(constants.SUCCESS, "Charged $150.00.", extra_tags="toast")]},
+    )
+    assert "Charged $150.00." not in html
+
+
+def test_a_toast_message_still_toasts_on_a_page_that_drew_its_banners():
+    store = _Storage(
+        [
+            Message(constants.SUCCESS, "Order booked."),
+            Message(constants.SUCCESS, "Charged $150.00.", extra_tags="toast"),
+        ]
+    )
+    banners = render_to_string("components/inline_messages.html", {"messages": store})
+    toasts = render_to_string("components/flash_messages.html", {"messages": store})
+
+    assert "Order booked." in banners and "Order booked." not in toasts
+    assert '<p data-level="success">Charged $150.00.</p>' in toasts
+
+
+def test_every_message_toasts_on_a_page_without_banners():
+    store = _Storage([Message(constants.SUCCESS, "Saved."), Message(constants.ERROR, "No.")])
+    toasts = render_to_string("components/flash_messages.html", {"messages": store})
+    assert '<p data-level="success">Saved.</p>' in toasts
+    assert '<p data-level="error">No.</p>' in toasts

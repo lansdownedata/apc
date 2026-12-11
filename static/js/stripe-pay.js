@@ -157,6 +157,9 @@
     return m ? decodeURIComponent(m.pop()) : "";
   }
 
+  /* A request that never reached us rejects with the browser's own words ("Failed to
+     fetch", "Load failed"). It is marked `network` instead, so the caller can say what that
+     means at its step: before Stripe confirms, nothing was charged; after, the card was. */
   function postForm(url, data) {
     var body = new URLSearchParams(data || {});
     return fetch(url, {
@@ -167,6 +170,10 @@
         "Content-Type": "application/x-www-form-urlencoded",
       },
       body: body.toString(),
+    }).catch(function () {
+      var err = new Error("We couldn't reach our server.");
+      err.network = true;
+      throw err;
     }).then(function (r) {
       return r.json().then(function (j) {
         if (!r.ok || j.ok === false) {
@@ -224,6 +231,7 @@
       if (busy || blocked()) return;
       if (errorEl) errorEl.textContent = "";
       setBusy(true);
+      var confirmed = false;  // Stripe accepted the card: from here a retry would pay twice
 
       Promise.resolve()
         .then(function () {
@@ -238,6 +246,7 @@
         })
         .then(function (result) {
           if (result.error) throw new Error(result.error.message);
+          confirmed = true;
           // No redirect was needed — reconcile now. (A 3-D Secure redirect never
           // reaches here; quote_deposit_success reconciles that path on return.)
           return postForm(opts.completeUrl, {
@@ -249,6 +258,22 @@
           else window.location.assign(opts.returnUrl);
         })
         .catch(function (err) {
+          if (err && err.network && confirmed) {
+            // Only our own record was lost: the webhook and the reconcile cron book the
+            // payment without this page. Pay stays disabled so it can't be paid twice.
+            if (errorEl) {
+              errorEl.textContent =
+                "Your card was accepted, but we couldn't reach our server to confirm it. " +
+                "Please don't pay again; it will show on your quote shortly.";
+            }
+            button.classList.toggle("is-busy", false);
+            return;
+          }
+          if (err && err.network) {
+            fail("We couldn't reach our server. Check your connection and try again. " +
+                 "Your card was not charged.");
+            return;
+          }
           fail(err.message || "Could not process the payment.");
         });
     });

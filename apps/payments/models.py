@@ -420,10 +420,12 @@ class AffiliatePayable(QboSyncedModel, TimeStampedModel):
 class SavedCard(TimeStampedModel):
     """A card on the customer's own Stripe customer (APC-47).
 
-    Brand, last four and expiry — nothing else, ever. Stripe holds the card; the
-    PaymentMethod id is how we charge it. One per PaymentMethod. "Exactly one default per
-    contact" is enforced in `payments.cards` under a row lock, not by a constraint: MySQL
-    (local and test) has no partial unique index.
+    Brand, last four, expiry and Stripe's card fingerprint — nothing else, ever. Stripe
+    holds the card; the PaymentMethod id is how we charge it. One row per card per contact:
+    the same card entered again is a new PaymentMethod with the same fingerprint, and
+    `payments.cards._record` folds it into this row. "Exactly one default per contact" is
+    enforced there too, under a row lock, not by a constraint: MySQL (local and test) has no
+    partial unique index.
     """
 
     contact = models.ForeignKey(
@@ -434,6 +436,9 @@ class SavedCard(TimeStampedModel):
     last4 = models.CharField(max_length=4)
     exp_month = models.PositiveSmallIntegerField()
     exp_year = models.PositiveSmallIntegerField()
+    # Stripe's `card.fingerprint`: the same for every PaymentMethod made from one card number
+    # on our Stripe account, and not reversible to it. Blank on rows saved before it was kept.
+    fingerprint = models.CharField(max_length=64, blank=True, default="")
     is_default = models.BooleanField(default=False)
     last_used_at = models.DateTimeField(null=True, blank=True)
 

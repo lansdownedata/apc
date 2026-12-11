@@ -16,6 +16,7 @@ from django.db.models import Prefetch, Q
 from django.utils import timezone
 
 from apps.dispatch.selectors import coverage_prefetch
+from apps.leads.models import HISTORY_CLOSED
 
 from .models import Reservation, Stop, TripReview
 
@@ -412,6 +413,8 @@ def process(
     from .models import ProcessingEvent
 
     trip = _fresh(trip)
+    if trip.lead.imported_history:
+        raise ProcessingError(HISTORY_CLOSED)
     if not workable(trip):
         raise ProcessingError("This trip can't be processed.")
     if trip.trip_status not in SETTLE_STATUSES:
@@ -762,6 +765,8 @@ def add_charge(
     from .models import ProcessingEvent, TripExtra
 
     trip = _fresh(trip)
+    if trip.lead.imported_history:
+        raise ProcessingError(HISTORY_CLOSED)
     if trip.lead.status != "booked":
         raise ProcessingError("Only a booked order's trips can be charged.")
     review = review_of(trip)

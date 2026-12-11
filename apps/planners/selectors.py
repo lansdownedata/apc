@@ -83,7 +83,9 @@ def _summary(lead: Lead, *, now, grace) -> dict:
         "date": day,
         "date_label": format_long_date(day) if day else "Date to be confirmed",
         "roles": sorted({r.get_role_display() for r in lead.planner_roles}),
-        "archived": services.is_archived(lead.reservations.all(), now=now, grace=grace),
+        # LimoAnywhere history (APC-146) is closed: a record, never a channel for changes.
+        "archived": lead.imported_history
+        or services.is_archived(lead.reservations.all(), now=now, grace=grace),
         "days_to_go": (day - today_at(_home_zone(trips))).days if day else None,
     }
 

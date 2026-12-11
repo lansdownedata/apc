@@ -74,7 +74,12 @@
   <div class="card">
     <img class="logo" src="{% static 'brand/apc-logo-color.svg' %}" alt="All Pro Charter">
 
-    {% if is_lost or is_expired %}
+    {% if closed %}
+      <div class="badge">{% icon "check" attrs='width="28" height="28"' %}</div>
+      <h1>You're all set</h1>
+      <p>{{ closed }}</p>
+
+    {% elif is_lost or is_expired %}
       <div class="badge">{% icon "clock-x" attrs='width="26" height="26"' %}</div>
       <h1>This quote is no longer active</h1>
       <p>Please contact us for an updated quote for reservation {{ quote_no }}.</p>

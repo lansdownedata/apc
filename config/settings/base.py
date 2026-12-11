@@ -292,6 +292,9 @@ ADDRESS_BIAS_CENTER = parse_latlon(
     env("ADDRESS_BIAS_CENTER", default="38.9531,-77.4565"), (38.9531, -77.4565)
 )  # (lat, lon); default = IAD / DMV service area
 ADDRESS_BIAS_RADIUS_DEG = env.float("ADDRESS_BIAS_RADIUS_DEG", default=0.75)
+# Rank address matches by nearness to that box (LocationIQ `importancesort=0`). Matches
+# outside it still appear, after the nearby ones; False leaves LocationIQ's own order.
+ADDRESS_BIAS_NEAR_FIRST = env.bool("ADDRESS_BIAS_NEAR_FIRST", default=True)
 
 # Cron — HTTP-triggered scheduled jobs (cron-job.org)
 CRON_SECRET = env("CRON_SECRET", default="")  # X-Cron-Key header for /cron/<job>/ endpoints

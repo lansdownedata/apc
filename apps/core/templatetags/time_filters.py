@@ -2,8 +2,8 @@
 
 Split by audience: `pickup_clock`, `trip_clock`, `zone_clock` and `trip_clock_tz` are read
 only on staff screens and in staff mail, so they show the 24-hour staff clock
-(`apps.core.clock`). `pickup_clock_tz` is what customers and affiliates read and keeps
-`7:30 AM EDT`.
+(`apps.core.clock`). `pickup_clock_tz` and `customer_datetime_tz` are what customers and
+affiliates read and keep `7:30 AM EDT`.
 """
 
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -99,3 +99,18 @@ def trip_clock_tz(dt, reservation) -> str:
     except (ZoneInfoNotFoundError, ValueError):
         local = dt.astimezone(ZoneInfo(settings.TIME_ZONE))
     return f"{staff_datetime(local)} {local.tzname()}"
+
+
+@register.filter
+def customer_datetime_tz(dt, reservation) -> str:
+    """Customer-facing: an aware datetime in the trip's pickup zone with the zone always
+    named, on the 12-hour clock — `Jan 22, 2027 7:00 PM EST`. A blank or unknown zone uses
+    TIME_ZONE, so one bad row never breaks the page."""
+    if not dt:
+        return ""
+    zone = (reservation.pickup_timezone if reservation is not None else "") or settings.TIME_ZONE
+    try:
+        local = dt.astimezone(ZoneInfo(zone))
+    except (ZoneInfoNotFoundError, ValueError):
+        local = dt.astimezone(ZoneInfo(settings.TIME_ZONE))
+    return f"{dateformat.format(local, 'M j, Y g:i A')} {local.tzname()}"
