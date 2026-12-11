@@ -158,3 +158,69 @@ def test_copy_view_requires_login(client):
     assert resp.status_code == 302
     assert "/login" in resp.url
     assert res.lead.reservations.count() == 1
+
+
+def _verified_airport_run():
+    """A shuttle whose pickup meets UA 55 into IAD, verified for its own date."""
+    from apps.reservations.factories import FlightFactory
+    from apps.reservations.models import FlightDirection
+
+    res = _shuttle()
+    iad, ua = AirportFactory(iata="IAD"), AirlineFactory(iata="UA")
+    flight = FlightFactory(airline=ua, flight_number="55", airport=iad, flight_date=res.pickup_date)
+    res.stops.all().delete()
+    Stop.objects.create(
+        reservation=res,
+        sequence=0,
+        stop_type=Stop.StopType.PICKUP,
+        address="IAD",
+        airport=iad,
+        airline=ua,
+        flight_number="55",
+        flight_direction=FlightDirection.ARRIVAL,
+        flight=flight,
+    )
+    Stop.objects.create(
+        reservation=res, sequence=1, stop_type=Stop.StopType.DROPOFF, address="Hotel"
+    )
+    return res, flight
+
+
+def test_a_copy_does_not_carry_the_source_days_flight_verification():
+    """The cached flight answers "UA 55 into IAD on Sep 8". On Sep 9 it is a different
+    flight, so the copy must read unverified, not "Flight verified" with Sep 8's times."""
+    res, flight = _verified_airport_run()
+
+    (copy,) = groups.copy_to_dates(res, [date(2026, 9, 9)])
+
+    pickup = copy.stops.get(sequence=0)
+    assert pickup.flight_number == "55"
+    assert pickup.flight_id is None
+    assert res.stops.get(sequence=0).flight_id == flight.pk
+
+
+def test_a_copy_links_the_flight_already_verified_for_its_own_date():
+    from apps.reservations.factories import FlightFactory
+
+    res, flight = _verified_airport_run()
+    theirs = FlightFactory(
+        airline=flight.airline,
+        flight_number="55",
+        airport=flight.airport,
+        flight_date=date(2026, 9, 9),
+    )
+
+    (copy,) = groups.copy_to_dates(res, [date(2026, 9, 9)])
+
+    assert copy.stops.get(sequence=0).flight_id == theirs.pk
+
+
+def test_copies_on_a_booked_order_get_their_tasks():
+    from unittest.mock import patch
+
+    from apps.leads.models import Lead
+
+    res = _shuttle(lead__status=Lead.Status.BOOKED)
+    with patch("apps.tasks.services.ensure_tasks") as ensure:
+        groups.copy_to_dates(res, [date(2026, 9, 9)])
+    ensure.assert_called_once()

@@ -11,6 +11,7 @@ Every write to `group_key` lives here.
 
 from __future__ import annotations
 
+import copy
 import uuid
 from dataclasses import dataclass, field
 from datetime import date
@@ -24,16 +25,19 @@ from .models import Reservation, Stop
 from .services import initial_status
 
 
-def _schedule_new_members(lead) -> None:
-    """New trips on a booked order need their service-date messages scheduled (APC-18-22).
+def schedule_new_trips(lead) -> None:
+    """New trips on a booked order need their service-date messages scheduled (APC-18-22)
+    and their tasks, as the editor's save gives a trip it creates.
 
     Idempotent — safe to call after any clone, whether or not this particular lead is
     booked or the new trips even have a pickup date yet.
     """
     if lead.status == lead.Status.BOOKED:
         from apps.messaging import events
+        from apps.tasks import services as tasks
 
         events.schedule_dates(lead)
+        tasks.ensure_tasks(lead)
 
 
 def _reschedule_if_changed(reservation, lead, prev_sheet: tuple | None) -> bool:
@@ -227,13 +231,41 @@ def clone_reservation(
     return clone
 
 
+def _route_on(route: list[Stop], day: date) -> list[Stop]:
+    """`route` with each stop's flight cache row re-linked for `day`.
+
+    The cache row answers "UA 55 into IAD on Sep 8"; on another day it is a different
+    flight, so a copy carrying it would read "Flight verified" with the wrong day's times
+    and suggest overtime from them. Same rule as the editor's save (`flights.link_flights`):
+    a stop links to the row already cached for its own date, else to nothing."""
+    from .flights import link_flights
+
+    keys = [
+        {
+            "airport_id": s.airport_id,
+            "airline_id": s.airline_id,
+            "flight_number": s.flight_number,
+            "flight_direction": s.flight_direction,
+        }
+        for s in route
+    ]
+    link_flights(keys, day)
+    moved = []
+    for stop, key in zip(route, keys, strict=True):
+        stop = copy.copy(stop)
+        stop.flight_id = key["flight_id"]
+        moved.append(stop)
+    return moved
+
+
 @transaction.atomic
 def copy_to_dates(source: Reservation, dates: list[date]) -> list[Reservation]:
     """One independent copy of `source` per date in `dates` (APC-17).
 
     For a recurring / multi-day programme — a corporate shuttle running Sep 8/9/10 built
     once. Everything travels except the date: vehicle, pricing, passenger count, the whole
-    route including flight info (`clone_reservation`). Pickup *time* is kept — the shuttle
+    route including flight info (`clone_reservation`), its verification re-linked for the
+    copy's own date (`_route_on`). Pickup *time* is kept — the shuttle
     leaves at the same hour each day — and `dropoff_date` moves with `pickup_date` so an
     overnight trip keeps its span.
 
@@ -260,7 +292,7 @@ def copy_to_dates(source: Reservation, dates: list[date]) -> list[Reservation]:
 
     made: list[Reservation] = []
     for offset, day in enumerate(wanted):
-        clone = clone_reservation(source, next_order + offset, stops=route)
+        clone = clone_reservation(source, next_order + offset, stops=_route_on(route, day))
         clone.pickup_date = day
         fields = ["pickup_date"]
         if span is not None:
@@ -268,7 +300,7 @@ def copy_to_dates(source: Reservation, dates: list[date]) -> list[Reservation]:
             fields.append("dropoff_date")
         clone.save(update_fields=fields)
         made.append(clone)
-    _schedule_new_members(source.lead)
+    schedule_new_trips(source.lead)
     return made
 
 
@@ -331,7 +363,7 @@ def set_group_size(reservation: Reservation, count: int) -> list[Reservation]:
             current.append(
                 clone_reservation(reservation, next_order + offset, group_key=key, stops=route)
             )
-        _schedule_new_members(reservation.lead)
+        schedule_new_trips(reservation.lead)
     elif count < len(current):
         doomed = [r for r in reversed(current) if r.pk != reservation.pk][: len(current) - count]
         _delete_members(doomed)
@@ -350,6 +382,22 @@ def set_group_size(reservation: Reservation, count: int) -> list[Reservation]:
 
 
 FARM_IN_TRIP_REFUSAL = "Decline the GNet request instead of removing the trip"
+PAID_ORDER_TRIP_REFUSAL = (
+    "This order has taken payment, so its trips can't be removed. "
+    "Cancel the trip instead: that refunds its share."
+)
+
+
+def order_took_money(lead) -> bool:
+    """Whether the order holds the customer's money: cash in the ledger net of refunds, or a
+    payment taken in LimoAnywhere. The deposit and balance are order-level, so deleting a
+    trip would strand its share of them; Cancel trip refunds that share instead."""
+    from apps.core.choices import Account
+    from apps.payments import ledger
+
+    if lead.paid_outside_amount > 0:
+        return True
+    return ledger.account_balance(lead, Account.CASH) > 0
 
 
 def has_farm_in(reservations: list[Reservation]) -> bool:
@@ -378,6 +426,8 @@ def _delete_members(doomed: list[Reservation]) -> None:
         raise DraftError(
             "A trip with charges or refunds on it can't be removed. Cancel it instead."
         )
+    if order_took_money(doomed[0].lead):
+        raise DraftError(PAID_ORDER_TRIP_REFUSAL)
     from . import processing
 
     if processing.any_processed(doomed):

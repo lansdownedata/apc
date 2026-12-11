@@ -24,17 +24,20 @@ from apps.leads.services import leave_draft
 from apps.notifications.models import Notification
 
 from . import editor, flights
-from .drafts import FLIGHT_RE, TAIL_RE, DraftError, save_reservation_from_draft
+from .drafts import FLIGHT_RE, TAIL_RE, DraftError, after_trip_saved, save_reservation_from_draft
 from .flights import FlightLookupError
 from .groups import (
     DUPLICATE_MAX,
     FARM_IN_TRIP_REFUSAL,
+    PAID_ORDER_TRIP_REFUSAL,
     apply_to_group,
     clone_reservation,
     copy_to_dates,
     delete_group,
     group_size,
     has_farm_in,
+    order_took_money,
+    schedule_new_trips,
     set_group_size,
 )
 from .models import PILL_POSITIONS, FlightDirection, Reservation, Stop
@@ -131,6 +134,10 @@ def reservation_save(request) -> HttpResponse:
                 return HttpResponseBadRequest(
                     "A trip in this set is processed; edit the trips one at a time."
                 )
+        quantity = _quantity(payload)
+        if quantity is not None and quantity < group_size(instance) and order_took_money(lead):
+            # Checked before the save: refused after it, the edit would half-apply.
+            return HttpResponseBadRequest(PAID_ORDER_TRIP_REFUSAL)
     try:
         saved = save_reservation_from_draft(lead, payload, instance=instance, user=request.user)
     except DraftError as exc:
@@ -206,6 +213,7 @@ def reservation_duplicate(request, pk) -> HttpResponse:
             # No `group_key`: a duplicate is an independent trip. Linking a set is what
             # the editor's quantity field does (APC-14).
             clone_reservation(res, next_order + offset, stops=stops)
+        schedule_new_trips(res.lead)
     return _back_to(request, res.lead_id)
 
 
@@ -217,7 +225,11 @@ def reservation_reverse(request, pk) -> HttpResponse:
     A linked set (APC-14) reverses as a whole so its members stay identical trips.
     """
     res = get_object_or_404(Reservation.objects.select_related("lead"), pk=pk)
+    if res.lead.imported_history:
+        messages.error(request, HISTORY_CLOSED)
+        return redirect("lead_detail", pk=res.lead_id)
     from . import processing
+    from .services import sheet_signature
 
     members = (
         [res]
@@ -227,7 +239,18 @@ def reservation_reverse(request, pk) -> HttpResponse:
     if processing.any_processed(members):
         messages.error(request, "A processed trip's route can't be changed. Unlock it first.")
         return redirect("lead_detail", pk=res.lead_id)
-    reverse_route(res, propagate=True)
+    lead = res.lead
+    prev_sheet = sheet_signature(res) if lead.status == lead.Status.BOOKED else None
+    with transaction.atomic():
+        reverse_route(res, propagate=True)
+        # The siblings went through `apply_to_group`'s own; this is the trip itself.
+        after_trip_saved(
+            lead,
+            res,
+            is_new=False,
+            prev_sheet=prev_sheet,
+            prev_pickup=(res.pickup_date, res.pickup_time),
+        )
     _alert_la_stale(res)
     if res.group_key is not None:
         for sibling in res.lead.reservations.exclude(pk=res.pk).filter(group_key=res.group_key):
@@ -315,6 +338,9 @@ def reservation_delete(request, pk) -> HttpResponse:
             request,
             "This trip has charges or refunds on it and can't be removed. Cancel it instead.",
         )
+        return redirect("lead_detail", pk=lead_id)
+    if order_took_money(res.lead):
+        messages.error(request, PAID_ORDER_TRIP_REFUSAL)
         return redirect("lead_detail", pk=lead_id)
     _alert_la_stale(res)
     # The trip is about to stop existing — pull any affiliate offer first, so coverage is

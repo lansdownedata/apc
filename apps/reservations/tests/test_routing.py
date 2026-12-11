@@ -200,3 +200,50 @@ def test_reverse_view_reverses_every_trip_in_a_linked_set(client):
 
     for member in res.lead.reservations.all():
         assert _route(member) == ["Airport", "Hotel", "Venue"]
+
+
+def _booked_trip():
+    from apps.leads.factories import LeadFactory
+    from apps.leads.models import Lead
+
+    return TransferReservationFactory(lead=LeadFactory(status=Lead.Status.BOOKED))
+
+
+def test_reversing_a_booked_trip_resends_its_messages_and_asks_to_confirm_again(client):
+    """MSG-05, as the editor's save: a reversed route is a different trip sheet, so the
+    customer's and the affiliate's confirmations no longer hold."""
+    from unittest.mock import patch
+
+    res = _booked_trip()
+    client.force_login(UserFactory())
+    with (
+        patch("apps.messaging.events.reschedule_trip") as reschedule,
+        patch("apps.messaging.events.sync_waiting") as waiting,
+        patch("apps.tasks.services.ensure_tasks") as ensure,
+    ):
+        client.post(urlreverse("reservation_reverse", args=[res.pk]))
+    assert _route(res) == ["Drop-off", "Pickup"]
+    reschedule.assert_called_once()
+    assert reschedule.call_args.args[0].pk == res.pk
+    waiting.assert_called_once()
+    ensure.assert_called_once()
+
+
+def test_reversing_an_unbooked_trip_sends_nothing(client):
+    from unittest.mock import patch
+
+    res = TransferReservationFactory()
+    client.force_login(UserFactory())
+    with patch("apps.messaging.events.reschedule_trip") as reschedule:
+        client.post(urlreverse("reservation_reverse", args=[res.pk]))
+    assert _route(res) == ["Drop-off", "Pickup"]
+    reschedule.assert_not_called()
+
+
+def test_reverse_refuses_an_order_imported_as_history(client):
+    from apps.leads.factories import LeadFactory
+
+    res = TransferReservationFactory(lead=LeadFactory(imported_history=True))
+    client.force_login(UserFactory())
+    client.post(urlreverse("reservation_reverse", args=[res.pk]))
+    assert _route(res) == ["Pickup", "Drop-off"]
