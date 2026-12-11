@@ -379,6 +379,19 @@ def order_admin_intent(request, lead_id):
     return JsonResponse({"ok": True, "client_secret": client_secret, "charge_id": charge.pk})
 
 
+def _charge_toast(request, charge) -> None:
+    """Say what a staff card charge did, on the page the browser reloads to: a toast,
+    because the reload keeps the user scrolled down at the money card, below the banners."""
+    if charge.status == charge.Status.FAILED:
+        reason = charge.failure_reason or "no reason given"
+        messages.error(request, f"The card was declined: {reason}", extra_tags="toast")
+        return
+    card = "the card on file"
+    if charge.card_last4:
+        card = f"{(charge.card_brand or 'card').title()} ••••{charge.card_last4}"
+    messages.success(request, f"Charged ${charge.amount:,.2f} to {card}.", extra_tags="toast")
+
+
 @login_required
 @payment_access_required
 @require_POST
@@ -392,9 +405,10 @@ def order_admin_complete(request, lead_id):
     if not pi_id:
         return _json_error("Missing payment intent.")
     try:
-        services.record_payment(plan, pi_id)
+        charge = services.record_payment(plan, pi_id)
     except services.PaymentError as exc:
         return _json_error(str(exc))
+    _charge_toast(request, charge)
     return JsonResponse({"ok": True, "remaining": str(services.remaining_balance(lead))})
 
 
@@ -427,9 +441,10 @@ def order_charge_saved(request, lead_id):
     if plan is None:
         return _json_error("No payment plan on this quote.")
     try:
-        services.charge_saved_card(plan, request.POST.get("amount"))
+        charge = services.charge_saved_card(plan, request.POST.get("amount"))
     except services.PaymentError as exc:
         return _json_error(str(exc))
+    _charge_toast(request, charge)
     lead.refresh_from_db()
     return JsonResponse(
         {
