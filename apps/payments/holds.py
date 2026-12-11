@@ -507,6 +507,27 @@ def release_hold(lead, *, reason: str = "") -> Charge | None:
     return hold
 
 
+RELEASED_BY_CANCEL = "Cleaning hold was released when the trip was cancelled"
+
+
+def after_restore(lead) -> None:
+    """A cancelled trip is back on the order (Restore trip). An order with no hold yet
+    needs nothing here: the hourly job places one when its moment comes, restored trip
+    included. An order holds one hold, ever, so a hold the cancellation let go is not
+    placed a second time: Customer Service is told instead (the hold task and its alert,
+    once per order), so a cleaning fee is not found uncovered after the trip."""
+    if not eligible(lead):
+        return
+    hold = current_hold(lead)
+    if hold is None or hold.status != Charge.Status.RELEASED or hold.captured_at:
+        return
+    _hold_failed(
+        lead,
+        RELEASED_BY_CANCEL,
+        "The trip was restored, and the order's one cleaning hold is not placed again.",
+    )
+
+
 def release_if_done(lead) -> Charge | None:
     """After a trip is processed (spec §4 "Releasing"): let an AUTHORIZED, uncaptured hold go
     once no held trip on the order is left unprocessed. A hold captured, released or expired

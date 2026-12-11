@@ -1334,24 +1334,49 @@ def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> Canc
     whole = len(chosen) == len(live) and not _earned_exits(lead)
     plan = getattr(lead, "payment", None)
     refunded = Decimal("0.00")
+    # What went back for each trip, kept on the trip so Restore trip can charge it back.
+    back: dict[int, Decimal] = {}
     if plan is not None:
+        shares = cancel_shares(lead)
         if whole:
             refunded = refund_payment(plan, refundable_total(plan))
+            # One order-level refund: each trip's part of it is its share, never more
+            # between them than actually went back.
+            left = refunded
+            for trip in chosen:
+                back[trip.pk] = min(shares[trip.pk], left)
+                left -= back[trip.pk]
         else:
-            shares = cancel_shares(lead)
             for trip in chosen:
                 if shares[trip.pk] > Decimal("0.00"):
-                    refunded += refund_payment(plan, shares[trip.pk], reservation=trip)
-    _cancel(lead, chosen, whole=whole, reason=reason, covid=covid, user=user)
+                    back[trip.pk] = refund_payment(plan, shares[trip.pk], reservation=trip)
+                    refunded += back[trip.pk]
+    _cancel(lead, chosen, whole=whole, reason=reason, covid=covid, user=user, refunded=back)
     return CancelResult(cancelled=chosen, refunded=refunded, order_cancelled=whole)
 
 
-def _cancel(lead, trips, *, whole: bool, reason: str, covid: bool = False, user=None) -> None:
+# The lost reason of an order lost by cancelling its every trip: what tells Restore trip
+# the order books again, rather than a lead someone marked lost.
+WHOLE_CANCEL_REASON = "Cancelled"
+
+
+def _cancel(
+    lead,
+    trips,
+    *,
+    whole: bool,
+    reason: str,
+    covid: bool = False,
+    user=None,
+    refunded: dict[int, Decimal] | None = None,
+) -> None:
     """Cancel these trips once their money is back: status Cancelled (with the reason, who
     and when, through `record_cancellation`) and revenue reversed, any coverage let go,
     their queued messages withdrawn, `trip_cancelled` each.
     ``whole`` (no live trip left) also loses the order, withdraws every queued message
     and emits `order_cancelled`, so the seeded Order cancelled message goes out.
+    ``refunded`` is what went back for each trip (by pk), stamped on it with whether it
+    was a share of the order's one refund (``whole``) or refunds against the trip.
 
     The events come last, after every write, because a message due now goes out on
     commit, which outside a transaction is right here."""
@@ -1373,7 +1398,11 @@ def _cancel(lead, trips, *, whole: bool, reason: str, covid: bool = False, user=
             emit=False,
         )
         trip.revenue_status = Reservation.RevenueStatus.REVERSED
-        trip.save(update_fields=["revenue_status", "updated_at"])
+        trip.cancel_refund = (refunded or {}).get(trip.pk, ZERO)
+        trip.cancel_refund_whole = whole and trip.cancel_refund > ZERO
+        trip.save(
+            update_fields=["revenue_status", "cancel_refund", "cancel_refund_whole", "updated_at"]
+        )
     # Cancelled trips drop off the dispatch board, so any affiliate offer still open on
     # them would be unreachable — pull it here while we still know the trip died.
     dispatch_services.release_trips(
@@ -1386,7 +1415,7 @@ def _cancel(lead, trips, *, whole: bool, reason: str, covid: bool = False, user=
         _release_cleaning_hold(lead)
     if whole:
         lead.status = Lead.Status.LOST
-        lead.lost_reason = "Cancelled"
+        lead.lost_reason = WHOLE_CANCEL_REASON
         lead.has_alert = False
         lead.save(update_fields=["status", "lost_reason", "has_alert", "updated_at"])
         _close_plan(lead)
@@ -1438,6 +1467,437 @@ def cancel_booked_order(lead, *, reason: str = "Order cancelled", user=None) -> 
     if live:
         _cancel(lead, live, whole=True, reason=reason, user=user)
     return live
+
+
+# --- restore a cancelled trip (the reverse of cancel & refund) ------------------------------
+
+
+class TripNotCancelled(PaymentError):
+    """The trip is not, or is no longer, plainly cancelled: there is nothing to restore."""
+
+
+@dataclass(frozen=True)
+class RestoreQuote:
+    """What restoring a cancelled trip charges back. ``refunded`` went back to the customer
+    when it was cancelled; ``amount`` is that, capped at what the restored trip and its
+    order would owe (``order_owes``); ``kind`` is the charge that puts the money back
+    where the refund took it out."""
+
+    refunded: Decimal
+    amount: Decimal
+    order_owes: Decimal
+    kind: str
+    can_charge: bool
+    card: str
+
+
+@dataclass
+class RestoreResult:
+    trip: Reservation
+    charged: Decimal
+    owed: Decimal
+    order_rebooked: bool
+    card: str = ""
+
+
+def _cancelled_whole(lead) -> bool:
+    """Lost by cancelling its every trip (`_cancel`), not a lead someone marked lost."""
+    return lead.status == lead.Status.LOST and lead.lost_reason == WHOLE_CANCEL_REASON
+
+
+def _restorable(lead, trip, user) -> None:
+    """Refuse, saying why, a trip this user may not restore. A trip that is simply not
+    cancelled raises `TripNotCancelled` (the second of two presses finds it restored)."""
+    from apps.dispatch.models import FarmInRequest
+    from apps.dispatch.selectors import CANCELLED_STATUSES
+
+    _live_order_only(lead)
+    if not user.has_payments_access:
+        raise PaymentError("Restoring a trip takes payments access.")
+    if trip is None or trip.lead_id != lead.pk or trip.trip_status not in CANCELLED_STATUSES:
+        raise TripNotCancelled("This trip is not cancelled.")
+    if trip.trip_status != Reservation.TripStatus.CANCELLED:
+        raise PaymentError(
+            "A no-show or late cancel is chargeable and keeps its money: it can't be restored."
+        )
+    if lead.status == lead.Status.LOST and not _cancelled_whole(lead):
+        raise PaymentError(
+            "This order is lost, not cancelled. Reopen it first, then restore the trip."
+        )
+    if lead.status in (lead.Status.DRAFT, lead.Status.ENGAGED):
+        raise PaymentError(
+            "A trip can't be restored while the order is a draft or its deposit is on hold."
+        )
+    if trip.recognized_at is not None:
+        # It ran and was earned before it was cancelled: its recognition is on the books
+        # and its coverage is gone, and Unassigned would say neither.
+        raise PaymentError(
+            "This trip's revenue was already booked before it was cancelled, so it can't be"
+            " restored. Add it as a new trip."
+        )
+    farm_in = (
+        FarmInRequest.objects.filter(reservation_id=trip.pk).values_list("status", flat=True)
+    ).first()
+    if farm_in == FarmInRequest.Status.CANCELED:
+        raise PaymentError(
+            "The requester cancelled this trip on GNet. It can only come back as a new"
+            " request from them."
+        )
+    if farm_in is not None:
+        raise PaymentError(
+            "GNet was told this trip is cancelled, and nothing takes that back. Ask the"
+            " requester to send it again."
+        )
+    passed = trip.pickup_passed_at
+    if not user.is_owner_admin and passed is not None and passed <= timezone.now():
+        raise PaymentError("Only an Admin can restore a trip whose pickup has passed.")
+
+
+def _saved_card(plan) -> bool:
+    return plan is not None and bool(plan.stripe_payment_method_id and plan.stripe_customer_id)
+
+
+def restore_quote(lead, trip) -> RestoreQuote:
+    """What restoring `trip` would charge back, for the dialog and for the charge itself.
+
+    What was refunded at its cancellation is what `cancel_trips` stamped on it
+    (`cancel_refund`): the refunds made against the trip, or its share of the one refund
+    of a whole-order cancellation. It is capped at what the trip would owe once live again
+    (`trip_money`, read as if restored) and at what the order would then owe in all, so a
+    repriced trip, or money that has come in since, is never charged a second time.
+
+    The charge-back goes in where the refund came out, which is what keeps the allocation
+    as it was: refunds against the trip left its own money short, so a trip charge fills
+    it; an order-level refund emptied the order's prepaid money, so order money (a
+    balance charge) refills it. Only a booked (or wholly cancelled) card order with a
+    saved card can be charged."""
+    from . import receipts, trip_money
+
+    plan = getattr(lead, "payment", None)
+    refunded = Decimal(trip.cancel_refund or 0)
+    kind = Charge.Kind.BALANCE if trip.cancel_refund_whole else Charge.Kind.TRIP
+    amount = order_owes = ZERO
+    if plan is not None and refunded > ZERO:
+        total = Decimal(lead.quote_total)
+        if trip.revenue_status == Reservation.RevenueStatus.REVERSED:
+            total += trip.line_total  # `quote_total` leaves a reversed trip out
+        paid = ledger.order_balances(lead)["collected"] + lead.paid_outside_amount
+        order_owes = max(total - paid, ZERO)
+        trip_owes = trip_money.money_for(trip, restored=True).difference
+        amount = max(min(refunded, trip_owes, order_owes), ZERO)
+    booked = lead.status == lead.Status.BOOKED or _cancelled_whole(lead)
+    card = ""
+    if _saved_card(plan):
+        card = "the card on file"
+        if plan.card_last4:
+            card = f"{receipts.card_brand(plan.card_brand)} ending {plan.card_last4}"
+    return RestoreQuote(
+        refunded=refunded,
+        amount=amount,
+        order_owes=order_owes,
+        kind=kind,
+        can_charge=amount > ZERO and booked and not lead.on_account and _saved_card(plan),
+        card=card,
+    )
+
+
+def _uncharged_note(lead, quote: RestoreQuote) -> str:
+    """Why the dialog offers no card charge for money the cancellation refunded, and how
+    it is collected instead. Blank when the card can be charged or nothing is owed."""
+    if quote.can_charge or quote.amount <= ZERO:
+        return ""
+    if lead.on_account:
+        return "This order is billed to an account, so it is invoiced, never charged."
+    if lead.status in (lead.Status.NEW, lead.Status.QUOTED):
+        return "This order is a quote again: nothing is charged until it books."
+    return "No card is saved on this order: send the payment link to collect it."
+
+
+def restore_options(lead, user, trips=None) -> dict[int, dict]:
+    """The Restore trip button's facts for each cancelled trip this user may restore, by
+    reservation pk: what its cancellation refunded (capped, `restore_quote`), whether the
+    saved card can take it now (else why not, `note`), and whether restoring books a
+    wholly cancelled order again. Empty for a user without payments access. ``trips``
+    narrows it to those (the page's own, already loaded)."""
+    if not user.has_payments_access or lead.imported_history:
+        return {}
+    rows = {}
+    for trip in lead.reservations.all() if trips is None else trips:
+        if trip.trip_status != Reservation.TripStatus.CANCELLED:
+            continue
+        try:
+            _restorable(lead, trip, user)
+        except PaymentError:
+            continue
+        quote = restore_quote(lead, trip)
+        rows[trip.pk] = {
+            "reference": trip.reference,
+            "amount": f"{quote.amount:.2f}",
+            "can_charge": quote.can_charge,
+            "card": quote.card if quote.can_charge else "",
+            "note": _uncharged_note(lead, quote),
+            "rebooks": lead.status == lead.Status.LOST,
+        }
+    return rows
+
+
+def attach_restore(lead, reservations, user) -> None:
+    """Hang `restore_json` on each of the page's trips: the Restore trip dialog's facts
+    (`restore_options`) as a JSON string for the button's attribute, blank where there is
+    no button. An order with no cancelled trip costs no query."""
+    import json
+
+    reservations = list(reservations)
+    options = restore_options(lead, user, reservations)
+    for trip in reservations:
+        row = options.get(trip.pk)
+        trip.restore_json = json.dumps(row) if row else ""
+
+
+def restore_trip(lead, trip, *, user, charge: bool) -> RestoreResult:
+    """Bring a cancelled trip back, and with ``charge`` take back what its cancellation
+    refunded (`restore_quote`) from the saved card first.
+
+    The charge comes first, as `cancel_trips` refunds first: a decline, or Stripe not
+    answering, raises `PaymentError` with nothing restored. Then the trip is restored
+    (`_restore`), the payment is reconciled through `record_payment` like every other
+    off-session charge, and the order's plan, tasks and messages follow
+    (`_after_restore`). Without ``charge`` nothing is sent to Stripe: the money simply
+    shows as owed again, for Charge card, a payment link or the balance run to collect.
+
+    Two presses at once charge once (the second re-sends the first one's attempt under
+    its idempotency key, chosen under the plan's row lock as `_balance_attempt` does)
+    and restore once (`record_restoration` locks the trip; the loser gets
+    `TripNotCancelled`). A charge that landed while the restore itself failed is
+    recorded on the order, so pressing Restore again finds nothing left to charge."""
+    from apps.leads.models import Lead
+
+    lead = Lead.objects.get(pk=lead.pk)
+    trip = lead.reservations.filter(pk=trip.pk).first()
+    _restorable(lead, trip, user)
+    plan = getattr(lead, "payment", None)
+    quote = restore_quote(lead, trip)
+    attempt = intent = None
+    if charge:
+        if not (lead.status == Lead.Status.BOOKED or _cancelled_whole(lead)):
+            raise PaymentError(
+                "Only a booked order's card is charged. Restore the trip without charging."
+            )
+        _card_order_only(lead)
+        if quote.amount <= ZERO:
+            raise PaymentError(
+                "Nothing refunded for this trip is owed now, so there is nothing to charge."
+            )
+        if not _saved_card(plan):
+            raise PaymentError("No card on file. Restore without charging and send a payment link.")
+        attempt, intent = _charge_back(plan, trip)
+    try:
+        rebooked, resync = _restore(lead, trip, user=user)
+    except TripNotCancelled:
+        if intent is not None:
+            # The other press restored it; the one charge they share is recorded either way.
+            record_payment(plan, intent.id, kind=attempt.kind, intent=intent)
+        raise
+    except Exception as exc:
+        if intent is None:
+            raise
+        logger.exception("restore: trip %s charged but not restored", trip.pk)
+        record_payment(plan, intent.id, kind=attempt.kind, intent=intent)
+        raise PaymentError(
+            f"The card was charged ${attempt.amount:,.2f} but the trip could not be restored."
+            " Press Restore again: the card is not charged twice."
+        ) from exc
+    charged = ZERO
+    if intent is not None:
+        charged = Decimal(record_payment(plan, intent.id, kind=attempt.kind, intent=intent).amount)
+    owed_again = max(quote.amount - charged, ZERO)
+    _after_restore(lead, trip, rebooked=rebooked, resync=resync, uncollected=owed_again)
+    return RestoreResult(
+        trip=trip, charged=charged, owed=owed_again, order_rebooked=rebooked, card=quote.card
+    )
+
+
+def _charge_back(plan: PaymentPlan, trip) -> tuple[Charge, object]:
+    """Charge the saved card off-session for what `trip`'s cancellation refunded, and
+    return (the attempt, Stripe's succeeded intent). Nothing is reconciled here: the
+    caller restores the trip first, so `record_payment` reads the order as restored.
+
+    The attempt is chosen under a lock on the plan (the `_balance_attempt` pattern), with
+    the amount worked out again under it: a second press, or a retry after a timeout,
+    finds the PENDING attempt and re-sends it under its own idempotency key, so Stripe
+    replays the first answer instead of charging again. Other off-session charges still
+    in flight count as collected. A decline marks the attempt FAILED and raises; it fails
+    no balance and raises no alert, since nothing was restored and the person who pressed
+    Restore is reading the reason."""
+    from . import trip_money
+
+    prefix = f"plan{plan.pk}-restore-res{trip.pk}-"
+    with transaction.atomic():
+        locked = PaymentPlan.objects.select_for_update().get(pk=plan.pk)
+        trip = Reservation.objects.get(pk=trip.pk)
+        if trip.trip_status != Reservation.TripStatus.CANCELLED:
+            raise TripNotCancelled("This trip was just restored.")
+        quote = restore_quote(locked.lead, trip)
+        in_flight = list(
+            locked.charges.filter(
+                kind__in=(Charge.Kind.BALANCE, Charge.Kind.TRIP, Charge.Kind.FINAL),
+                status=Charge.Status.PENDING,
+                stripe_client_secret="",
+            ).order_by("pk")
+        )
+        attempt = next(
+            (
+                c
+                for c in in_flight
+                if c.idempotency_key.startswith(prefix)
+                and c.kind == quote.kind
+                and Decimal(c.amount) == quote.amount
+            ),
+            None,
+        )
+        others = sum((Decimal(c.amount) for c in in_flight if c is not attempt), ZERO)
+        if quote.amount <= ZERO or quote.amount > quote.order_owes - others:
+            if others:
+                raise PaymentError(IN_FLIGHT)
+            raise PaymentError(
+                "Nothing refunded for this trip is owed now, so there is nothing to charge."
+            )
+        if not _saved_card(locked):
+            raise PaymentError("No card on file. Restore without charging and send a payment link.")
+        if attempt is None:
+            is_trip = quote.kind == Charge.Kind.TRIP
+            tries = locked.charges.filter(idempotency_key__startswith=prefix).count()
+            attempt = locked.record_charge(
+                kind=quote.kind,
+                amount=quote.amount,
+                reservation=trip if is_trip else None,
+                note=f"Trip restored ({trip.reference})"[:255],
+                idempotency_key=f"{prefix}{tries + 1}",
+                receipt_lines=trip_money.charge_lines(trip, quote.amount) if is_trip else [],
+            )
+    metadata = {
+        "lead_id": str(plan.lead_id),
+        "kind": Charge.Kind(attempt.kind).value,
+        "charge_id": str(attempt.pk),
+        # Tells the failed-payment webhook this is no balance failing (`_balance_failed`).
+        "restore_trip": str(trip.pk),
+    }
+    if attempt.reservation_id:
+        metadata["reservation_id"] = str(attempt.reservation_id)
+    try:
+        intent = _stripe().PaymentIntent.create(
+            amount=_cents(attempt.amount),
+            currency="usd",
+            customer=locked.stripe_customer_id,
+            payment_method=locked.stripe_payment_method_id,
+            allowed_payment_method_types=["card"],
+            off_session=True,
+            confirm=True,
+            metadata=metadata,
+            idempotency_key=attempt.idempotency_key,
+        )
+    except (stripe.error.CardError, stripe.error.InvalidRequestError) as exc:
+        # The card said no, or the saved card is gone: nothing moved, nothing is restored.
+        reason = (getattr(exc, "user_message", None) or str(exc))[:255]
+        attempt.status = Charge.Status.FAILED
+        attempt.failure_reason = reason
+        attempt.stripe_payment_intent_id = (
+            declined_intent_id(exc) or attempt.stripe_payment_intent_id
+        )
+        attempt.save(
+            update_fields=["status", "failure_reason", "stripe_payment_intent_id", "updated_at"]
+        )
+        raise PaymentError(f"{reason} The trip was not restored.") from exc
+    except stripe.error.StripeError as exc:
+        # No answer: the attempt stays PENDING, and the next press re-sends it under the
+        # same key, so a charge Stripe did make is found rather than made twice.
+        raise PaymentError(
+            "Stripe didn't answer, so the trip was not restored. Try again: the card is"
+            " never charged twice for one restore."
+        ) from exc
+    if attempt.stripe_payment_intent_id != intent.id:
+        attempt.stripe_payment_intent_id = intent.id
+        attempt.save(update_fields=["stripe_payment_intent_id", "updated_at"])
+    if intent.status != "succeeded":
+        # Left PENDING with its intent: `reconcile-payments` records it if it lands.
+        raise PaymentError(
+            f"The charge has not gone through ({intent.status}), so the trip was not restored."
+        )
+    return attempt, intent
+
+
+def _restore(lead, trip, *, user) -> tuple[bool, bool]:
+    """The restore itself, all or nothing: an order lost by cancelling every trip is
+    Booked again, the trip returns to its not-yet-dispatched status with its cancel
+    fields cleared (`record_restoration`, which raises for a trip no longer cancelled),
+    its revenue is deferred again and its refund stamp spent. `_cancel` wrote no ledger
+    entry of its own (the refund's entries are answered by the charge-back's capture),
+    so there is none to undo.
+
+    When the cancellation was the whole order's, the plan's total is snapshotted afresh
+    from the trips now live: the order books again as it stands, the way a reopened one
+    does, so its deposit and balance are measured against what it is now worth.
+
+    Returns (the order was rebooked, the plan's flags want syncing)."""
+    from apps.leads.models import Lead
+    from apps.reservations.services import record_restoration
+
+    with transaction.atomic():
+        rebooked = lead.status == Lead.Status.LOST
+        if rebooked:
+            lead.status = Lead.Status.BOOKED
+            lead.lost_reason = ""
+            lead.save(update_fields=["status", "lost_reason", "updated_at"])
+        whole = trip.cancel_refund_whole
+        try:
+            record_restoration(trip, user=user)
+        except ValueError as exc:
+            raise TripNotCancelled("This trip was just restored.") from exc
+        trip.revenue_status = Reservation.RevenueStatus.DEFERRED
+        trip.cancel_refund = ZERO
+        trip.cancel_refund_whole = False
+        trip.save(
+            update_fields=["revenue_status", "cancel_refund", "cancel_refund_whole", "updated_at"]
+        )
+        plan = getattr(lead, "payment", None)
+        if plan is not None and (rebooked or whole):
+            plan.snapshot_total()
+    return rebooked, rebooked or whole
+
+
+def _after_restore(lead, trip, *, rebooked: bool, resync: bool, uncollected: Decimal) -> None:
+    """What follows a restored trip on its order, once any charge-back is on the books.
+
+    The plan `_close_plan` closed is reopened by `sync_plan_from_collected`, from the
+    money the order holds. A balance that stood paid, and whose money went back at the
+    cancel without being charged back now, is scheduled again, so the balance run takes
+    it on its date and not before (never for an order billed to an account). The trip's
+    queued "cancelled" notices are withdrawn, its tasks apply again, and its messages
+    and tasks are re-timed the way a newly added trip's are (`schedule_new_trips`)."""
+    from apps.reservations import groups
+    from apps.tasks import services as tasks
+
+    from . import holds
+
+    plan = getattr(lead, "payment", None)
+    if plan is not None and lead.status == lead.Status.BOOKED:
+        plan.refresh_from_db()
+        if resync:
+            sync_plan_from_collected(plan)
+        if (
+            uncollected > ZERO
+            and not lead.on_account
+            and plan.balance_status == PaymentPlan.BalanceStatus.PAID
+            and remaining_balance(lead) > ZERO
+        ):
+            plan.balance_status = PaymentPlan.BalanceStatus.SCHEDULED
+            plan.save(update_fields=["balance_status", "updated_at"])
+    events.cancel(lead, triggers=["trip_cancelled"], reservation=trip)
+    if rebooked:
+        events.cancel(lead, triggers=["order_cancelled"])
+    tasks.reopen_for_trips([trip], order_too=rebooked)
+    groups.schedule_new_trips(lead)
+    holds.after_restore(lead)
 
 
 def expire_authorization(charge: Charge) -> Charge:

@@ -186,6 +186,11 @@ def _balance_failed(intent) -> None:
         # An earlier attempt's failure arriving after the same intent succeeded or was
         # authorized (Stripe does not promise order): the money is real, nothing failed.
         return
+    if (intent.get("metadata") or {}).get("restore_trip"):
+        # A Restore trip charge-back the card refused (`services._charge_back`): whoever
+        # pressed Restore was shown the reason and nothing was restored. No balance failed.
+        _mark_failed(plan, pi_id, intent)
+        return
     if kind == Charge.Kind.DEPOSIT or (kind == Charge.Kind.BALANCE and _on_page(plan, intent)):
         # PAY-03: a deposit attempt fails with the customer on the pay page, who sees the
         # error and tries again. Record the attempt; the balance, the lead's alert and the
