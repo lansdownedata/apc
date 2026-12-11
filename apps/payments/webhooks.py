@@ -144,11 +144,20 @@ def _balance_failed(intent) -> None:
     plan = _plan_from_metadata(intent)
     if plan is None:
         return
+    pi_id = intent.get("id")
+    went_through = (Charge.Status.SUCCEEDED, Charge.Status.AUTHORIZED)
+    if (
+        pi_id
+        and plan.charges.filter(stripe_payment_intent_id=pi_id, status__in=went_through).exists()
+    ):
+        # An earlier attempt's failure arriving after the same intent succeeded or was
+        # authorized (Stripe does not promise order): the money is real, nothing failed.
+        return
     if kind == Charge.Kind.DEPOSIT:
         # PAY-03: a deposit attempt fails with the customer on the pay page, who sees the
         # error and tries again. Record the attempt; the balance, the lead's alert and the
         # staff bell are no business of it.
-        _mark_failed(plan, intent.get("id"), intent)
+        _mark_failed(plan, pi_id, intent)
         return
     # A final bill or a trip charge is money on top of a booked balance that may well be
     # paid — its failure mustn't mark that balance failed.
@@ -170,7 +179,6 @@ def _balance_failed(intent) -> None:
     plan.lead.has_alert = True
     plan.lead.save(update_fields=["has_alert", "updated_at"])
 
-    pi_id = intent.get("id")
     already_failed = (
         bool(pi_id)
         and plan.charges.filter(
@@ -187,11 +195,12 @@ def _balance_failed(intent) -> None:
 
 
 def _mark_failed(plan, pi_id, intent, *, reason: str = "") -> None:
-    """Mark the plan's rows for this intent failed."""
+    """Mark the plan's rows for this intent failed: only a PENDING attempt can fail. One
+    that succeeded, is held or was released or let lapse is past failing."""
     if not pi_id:
         return
     reason = (reason or (intent.get("last_payment_error") or {}).get("message") or "")[:255]
-    for charge in plan.charges.filter(stripe_payment_intent_id=pi_id):
+    for charge in plan.charges.filter(stripe_payment_intent_id=pi_id, status=Charge.Status.PENDING):
         charge.status = Charge.Status.FAILED
         charge.failure_reason = reason
         charge.save(update_fields=["status", "failure_reason", "updated_at"])

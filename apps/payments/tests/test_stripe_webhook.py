@@ -492,3 +492,49 @@ def test_a_declined_deposit_attempt_is_not_a_balance_failure():
     assert plan.fail_reason == ""
     assert plan.lead.has_alert is False
     assert not Notification.objects.filter(lead=plan.lead).exists()
+
+
+def _failed_event(plan, pi, kind="balance", message="Your card was declined."):
+    return {
+        "type": "payment_intent.payment_failed",
+        "data": {
+            "object": {
+                "id": pi,
+                "metadata": {"lead_id": str(plan.lead_id), "kind": kind},
+                "last_payment_error": {"message": message},
+            }
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("kind", "status"),
+    [
+        (Charge.Kind.BALANCE, Charge.Status.SUCCEEDED),
+        (Charge.Kind.DEPOSIT, Charge.Status.AUTHORIZED),
+        (Charge.Kind.DEPOSIT, Charge.Status.SUCCEEDED),
+    ],
+)
+def test_a_late_failure_never_overwrites_a_charge_that_went_through(kind, status):
+    """Stripe does not promise order: an earlier attempt's `payment_failed` can land after
+    the same intent succeeded (or was authorized). The money is real; nothing failed."""
+    from apps.notifications.models import Notification
+
+    plan = PaymentPlanFactory(
+        quote_total=Decimal("2670.00"), balance_status=PaymentPlan.BalanceStatus.PAID
+    )
+    charge = plan.record_charge(kind=kind, amount=Decimal("1335.00"))
+    charge.stripe_payment_intent_id = "pi_late"
+    charge.status = status
+    charge.save(update_fields=["stripe_payment_intent_id", "status"])
+
+    webhooks.process_stripe_event(_failed_event(plan, "pi_late", kind=kind))
+
+    charge.refresh_from_db()
+    plan.refresh_from_db()
+    plan.lead.refresh_from_db()
+    assert charge.status == status and charge.failure_reason == ""
+    assert plan.balance_status == PaymentPlan.BalanceStatus.PAID
+    assert plan.fail_reason == ""
+    assert plan.lead.has_alert is False
+    assert not Notification.objects.filter(lead=plan.lead).exists()
