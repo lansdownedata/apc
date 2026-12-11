@@ -681,6 +681,12 @@ class Reservation(TimeStampedModel):
         return datetime.combine(day + timedelta(days=1), time(0, 0), tzinfo=zone)
 
     @property
+    def pickup_passed_at(self) -> datetime | None:
+        """When the trip's pickup counts as passed: its pickup instant, or for a trip
+        with no pickup time the end of its last day, since it may run any time that day."""
+        return self.pickup_at if self.pickup_time is not None else self.last_day_ends_at
+
+    @property
     def pickup_tz_abbrev(self) -> str:
         """Zone abbreviation for display, or "" when the trip is in TIME_ZONE."""
         zone = self.pickup_timezone or ""

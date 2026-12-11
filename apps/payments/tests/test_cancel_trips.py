@@ -450,3 +450,21 @@ def test_order_cancel_refund_view_records_the_reason_and_covid(client):
     assert resp.status_code == 200
     a.refresh_from_db()
     assert (a.cancel_reason, a.cancel_covid, a.cancelled_by) == ("Venue closed", True, who)
+
+
+def test_an_agent_can_cancel_a_trip_with_no_pickup_time_on_its_own_day():
+    """A blank time is not a midnight pickup: the trip may run any time that day, so its
+    pickup hasn't passed until the day is over (bug hunt 2026-12-11)."""
+    plan = _plan()
+    today = _trip(plan.lead, days=0)
+    today.pickup_date, today.pickup_time = timezone.localdate(), None
+    today.save(update_fields=["pickup_date", "pickup_time"])
+    _trip(plan.lead)
+
+    (row,) = [r for r in services.cancel_options(plan.lead, _agent()) if r["pk"] == today.pk]
+    assert (row["past"], row["allowed"]) == (False, True)
+    with _refunds():
+        result = services.cancel_trips(
+            plan.lead, [today], reason="Customer cancelled", user=_agent()
+        )
+    assert result.cancelled == [today]

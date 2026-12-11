@@ -1275,8 +1275,8 @@ def cancel_options(lead, user) -> list[dict]:
     now = timezone.now()
     rows = []
     for trip in _live_trips(lead):
-        pickup = trip.pickup_at
-        past = pickup is not None and pickup <= now
+        passed_at = trip.pickup_passed_at
+        past = passed_at is not None and passed_at <= now
         when = f"{trip.pickup_date:%a, %b %-d, %Y}" if trip.pickup_date else "No date yet"
         if trip.pickup_time is not None:
             when = f"{when} at {pickup_clock(trip)}"
@@ -1326,7 +1326,7 @@ def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> Canc
         raise PaymentError("That trip isn't on this order, or is already cancelled.")
     now = timezone.now()
     if not user.is_owner_admin and any(
-        t.pickup_at is not None and t.pickup_at <= now for t in chosen
+        t.pickup_passed_at is not None and t.pickup_passed_at <= now for t in chosen
     ):
         raise PaymentError("Only an Admin can cancel a trip whose pickup has passed.")
     # A no-show or late cancel left on the order is chargeable: the order isn't wholly
