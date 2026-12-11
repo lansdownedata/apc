@@ -791,3 +791,8 @@ def test_a_saved_preset_the_report_no_longer_offers_falls_back(admin):
     DashboardCard.objects.filter(report_key="unpaid-balances").update(range_preset="ytd")
     by_key = {c["report"].key: c for c in dashboard.cards_for(admin, NOW)}
     assert by_key["unpaid-balances"]["range"].preset == "n60"
+
+
+def test_the_header_bar_names_the_reports_page(client, admin):
+    """The shell's header reads `page_title`; without it Reports said "Lead Manager"."""
+    assert client.get(reverse("reports_dashboard")).context["page_title"] == "Reports"

@@ -39,6 +39,7 @@ def reports_dashboard(request: HttpRequest) -> HttpResponse:
         "reports/dashboard.html",
         {
             "nav": "reports",
+            "page_title": "Reports",
             "cards": cards,
             "as_of": as_of(now),
             "dashboard_config": {
@@ -224,6 +225,7 @@ def report_detail(request: HttpRequest, key: str) -> HttpResponse:
         "reports/report.html",
         {
             "nav": "reports",
+            "page_title": report.title,
             "report": report,
             "query": query,
             "card": card,

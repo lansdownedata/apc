@@ -575,3 +575,8 @@ def test_existing_reports_keep_their_forward_presets_and_sales_reports_look_back
         "n60"
     )
     assert client.get(_url("sales-to-date", preset="n7")).context["query"].range.preset == "ytd"
+
+
+def test_the_header_bar_names_the_report(client, admin):
+    """The shell's header reads `page_title`; without it a report said "Lead Manager"."""
+    assert client.get(_url("unpaid-balances")).context["page_title"] == "Unpaid balances"
