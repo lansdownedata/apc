@@ -214,6 +214,27 @@ def test_cancelling_every_live_trip_loses_the_order_and_tells_the_customer():
     ]
 
 
+def test_cancelling_the_whole_order_leaves_no_balance_scheduled():
+    # The card stays on the plan; a balance left SCHEDULED would be charged by the cron the
+    # moment the order is reopened and given a trip.
+    from apps.payments.models import PaymentPlan
+
+    plan = _plan()
+    plan.deposit_status = PaymentPlan.DepositStatus.PAID
+    plan.balance_status = PaymentPlan.BalanceStatus.SCHEDULED
+    plan.stripe_payment_method_id = "pm_1"
+    plan.save()
+    a, b = _trip(plan.lead), _trip(plan.lead)
+
+    with _refunds():
+        services.cancel_trips(plan.lead, [a, b], user=_agent(), reason="Customer cancelled")
+
+    plan.refresh_from_db()
+    assert plan.balance_status == PaymentPlan.BalanceStatus.NA
+    # Every dollar went back: no deposit stands paid on the order any more.
+    assert plan.deposit_status == PaymentPlan.DepositStatus.REQUESTED
+
+
 def test_a_trip_whose_pickup_has_passed_needs_an_admin():
     plan = _plan()
     gone, ahead = _trip(plan.lead, days=-1), _trip(plan.lead)

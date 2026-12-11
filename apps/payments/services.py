@@ -1317,6 +1317,7 @@ def _cancel(lead, trips, *, whole: bool, reason: str, covid: bool = False, user=
         lead.lost_reason = "Cancelled"
         lead.has_alert = False
         lead.save(update_fields=["status", "lost_reason", "has_alert", "updated_at"])
+        _close_plan(lead)
         events.cancel(lead, triggers=events.EVERY)
     else:
         for trip in trips:
@@ -1325,6 +1326,25 @@ def _cancel(lead, trips, *, whole: bool, reason: str, covid: bool = False, user=
         events.emit("trip_cancelled", lead, trip)
     if whole:
         events.emit("order_cancelled", lead)
+
+
+def _close_plan(lead) -> None:
+    """A wholly cancelled order owes nothing: no balance stays scheduled for the cron to
+    charge the card still on file (a reopened order books again through a new payment,
+    which schedules it afresh). With every dollar back, no deposit stands paid either."""
+    plan = getattr(lead, "payment", None)
+    if plan is None:
+        return
+    fields = ["updated_at"]
+    if plan.balance_status != PaymentPlan.BalanceStatus.NA:
+        plan.balance_status = PaymentPlan.BalanceStatus.NA
+        fields.append("balance_status")
+    nothing_held = ledger.order_balances(lead)["collected"] <= ZERO
+    if nothing_held and plan.deposit_status == PaymentPlan.DepositStatus.PAID:
+        plan.deposit_status = PaymentPlan.DepositStatus.REQUESTED
+        fields.append("deposit_status")
+    if len(fields) > 1:
+        plan.save(update_fields=fields)
 
 
 def _release_cleaning_hold(lead) -> None:
