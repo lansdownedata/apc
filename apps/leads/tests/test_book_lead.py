@@ -237,3 +237,23 @@ def test_lead_detail_take_payment_replaces_offline_for_admins(client):
     assert "Take payment" in body
     assert "Charge card" in body
     assert "Mark paid (offline)" not in body
+
+
+def test_mark_booked_refuses_an_engaged_order(logged_in_client):
+    """An Engaged order's deposit is only held: Book now would book it with nothing captured
+    and the pay page would then ask for the deposit again (a second hold). Its one way to
+    Booked is Confirm & capture, which needs payment access."""
+    lead = _quoted_lead(status=Lead.Status.ENGAGED)
+    with patch("apps.integrations.la_sync.push_lead_bookings") as push:
+        resp = logged_in_client.post(reverse("lead_mark_booked", args=[lead.pk]), **JSON_HEADERS)
+    assert resp.status_code == 400
+    assert "Confirm" in resp.json()["error"]
+    push.assert_not_called()
+    lead.refresh_from_db()
+    assert lead.status == Lead.Status.ENGAGED
+
+
+def test_lead_detail_hides_book_now_on_an_engaged_order(logged_in_client):
+    lead = _quoted_lead(status=Lead.Status.ENGAGED)
+    body = logged_in_client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
+    assert reverse("lead_mark_booked", args=[lead.pk]) not in body

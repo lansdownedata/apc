@@ -62,6 +62,7 @@ from .models import (
 )
 
 ZERO = Decimal("0.00")
+ENGAGED_BOOK_REFUSED = "The deposit is on hold: book this order with Confirm & capture."
 
 logger = logging.getLogger(__name__)
 
@@ -510,6 +511,10 @@ def lead_mark_booked(request, pk: int) -> HttpResponse:
         if _wants_json(request):
             return JsonResponse({"ok": True, "status": lead.status})
         return redirect("lead_detail", pk=pk)
+    # ENGAGED -> BOOKED is legal only as Confirm & capture (payments-gated): booking here
+    # leaves the deposit merely held, and the pay page then asks for it again.
+    if lead.status == Lead.Status.ENGAGED:
+        return _transition_refused(request, ENGAGED_BOOK_REFUSED)
     if not lead.can_transition(Lead.Status.BOOKED):
         return _transition_refused(request, "Only new or quoted leads can be booked.")
     if not lead.reservations.exists():
