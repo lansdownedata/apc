@@ -101,7 +101,7 @@ The authenticated UI is Django templates + Alpine + Tom Select, "executive chauf
   (`/contacts/`, LTV/trips/last-activity/search) is `apps.contacts`. Messaging inbox
   (`/inbox/`, Podium conversations + composer) and the reviews board (`/reviews/`, invite
   statuses + incoming ratings) are both in `apps.messaging`. All views `@login_required`.
-- **Auth:** `django.contrib.auth.urls`; `LOGIN_URL` / `LOGIN_REDIRECT_URL` / `LOGOUT_REDIRECT_URL` set. `/portal/login/` is `accounts.views.StaffLoginView`; staff and planner logins both require a texted code through `apps/accounts/two_factor.py` (Twilio Verify text via `apps/integrations/twilio_verify.py`, email backup, 30-day remembered device; blank `TWILIO_*` keys = email only). `TWO_FACTOR_ENABLED` turns that off for local work only; tests that sign in by password use the `two_factor_off` fixture from root `conftest.py`.
+- **Auth:** `django.contrib.auth.urls`; `LOGIN_URL` / `LOGIN_REDIRECT_URL` / `LOGOUT_REDIRECT_URL` set. `/portal/login/` is `accounts.views.StaffLoginView`; staff and planner logins both require a texted code through `apps/accounts/two_factor.py` (Twilio Verify text via `apps/integrations/twilio_verify.py`, 30-day remembered device; someone with a phone on file is never emailed a code, see `two_factor.text_only`; no phone, or blank `TWILIO_*` keys = email only). `TWO_FACTOR_ENABLED` turns that off for local work only; tests that sign in by password use the `two_factor_off` fixture from root `conftest.py`.
 - **Components:** `templates/components/` — `modal.html`, `toasts.html`,
   `searchable_select.html`, `status_badge.html`.
 

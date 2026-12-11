@@ -227,10 +227,10 @@ _VERDICT_ERRORS = {
     two_factor.Verdict.EXPIRED: "That code has expired. Request a new one.",
     two_factor.Verdict.LOCKED: "Too many tries. Request a new code.",
     two_factor.Verdict.MISSING: "Too many tries. Request a new code.",
-    two_factor.Verdict.UNAVAILABLE: (
-        "We couldn't check that code just now. Try again, or get a code by email."
-    ),
+    two_factor.Verdict.UNAVAILABLE: "We couldn't check that code just now. Try again in a moment.",
 }
+_TEXT_ONLY_KEY = "two_factor_text_only_staff"  # an emailed code was asked for and refused
+_TEXT_ONLY = "Codes for this account are sent by text only."
 
 
 def _auth_backend() -> str:
@@ -250,7 +250,7 @@ def _send(
         return None
     request.session.pop(_WAIT_KEY, None)
     if not delivery.sent:
-        logger.error("sign-in code for user %s could not be sent by text or email", subject.pk)
+        logger.error("sign-in code for user %s could not be sent", subject.pk)
     return delivery
 
 
@@ -311,6 +311,8 @@ def _delivery_line(marker: two_factor.Pending, user: User) -> str:
         return f"The text didn't go through, so we emailed the code to {email}."
     if marker.channel == "email":
         return f"We emailed a 6-digit code to {email}."
+    if two_factor.text_only(two_factor.staff_subject(user)):
+        return "We couldn't text your code. Try again shortly, or ask an Admin."
     return "We couldn't send your code. Try again in a moment."
 
 
@@ -340,15 +342,18 @@ def login_code(request: HttpRequest) -> HttpResponse:
     wait = request.session.pop(_WAIT_KEY, None)
     if wait:
         error = f"You can request another code in {wait} seconds."
+    if request.session.pop(_TEXT_ONLY_KEY, None):
+        error = _TEXT_ONLY
 
+    subject = two_factor.staff_subject(user)
     if request.method == "POST":
-        verdict = two_factor.verify(two_factor.staff_subject(user), request.POST.get("code", ""))
+        verdict = two_factor.verify(subject, request.POST.get("code", ""))
         if verdict is two_factor.Verdict.OK:
             auth_login(request, user, backend=_auth_backend())
             two_factor.clear(request, "staff")
             response = redirect(_safe_next(request, marker.next_url))
             if request.POST.get("remember"):
-                two_factor.remember(response, two_factor.staff_subject(user))
+                two_factor.remember(response, subject)
             return response
         error = _VERDICT_ERRORS[verdict]
 
@@ -359,7 +364,7 @@ def login_code(request: HttpRequest) -> HttpResponse:
             "delivery_line": "" if wait and not marker.channel else _delivery_line(marker, user),
             "sent": bool(marker.channel),
             "error": error,
-            "has_phone": bool(user.phone),
+            "offer_email": bool(user.phone) and not two_factor.text_only(subject),
             "next": marker.next_url,
         },
     )
@@ -368,14 +373,19 @@ def login_code(request: HttpRequest) -> HttpResponse:
 @never_cache
 @require_POST
 def login_code_resend(request: HttpRequest) -> HttpResponse:
-    """Send a fresh code by text, or by email when asked; the limits apply."""
+    """Send a fresh code; the limits apply. An emailed code is only for someone who cannot
+    be texted: for anyone else that request is refused and nothing is sent."""
     marker, user = _pending_user(request)
     if marker is None:
         return _no_marker(request)
     if user is None:
         return _refuse(request)
+    subject = two_factor.staff_subject(user)
     prefer = "email" if request.POST.get("channel") == "email" else "sms"
-    delivery = _send(request, two_factor.staff_subject(user), prefer=prefer)
+    if prefer == "email" and two_factor.text_only(subject):
+        request.session[_TEXT_ONLY_KEY] = True
+        return redirect("login_code")
+    delivery = _send(request, subject, prefer=prefer)
     if delivery is not None:
         two_factor.note_delivery(request, "staff", delivery)
     return redirect("login_code")

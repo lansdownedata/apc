@@ -14,7 +14,7 @@ from __future__ import annotations
 import requests
 from django.conf import settings
 
-TIMEOUT = 8  # seconds; under Heroku's 30 s router limit with room for the email backup
+TIMEOUT = 8  # seconds; well under Heroku's 30 s router limit
 BASE_URL = "https://verify.twilio.com/v2/Services"
 MAX_CHECKS_REACHED = 60202
 # Verification statuses a 2xx check can carry besides approved/pending. Twilio's pages disagree
