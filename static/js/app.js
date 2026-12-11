@@ -5166,7 +5166,7 @@ function initTomSelects(root = document) {
     }
     new TomSelect(el, options);
     const ts = el.tomselect;
-    if (options.dropdownParent === "body") {
+    if (options.dropdownParent === "body" && ts?.positionDropdown) {
       const stock = ts.positionDropdown.bind(ts);
       ts.positionDropdown = () => {
         stock();

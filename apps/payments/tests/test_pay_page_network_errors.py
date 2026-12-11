@@ -53,7 +53,8 @@ vm.runInContext("this.apcPay = window.apcPay;", ctx);
 ctx.window.apcPay.mount({ pk: "pk_test", mountEl: el(), button, errorEl,
   intentUrl: "/intent/", completeUrl: "/complete/", returnUrl: "/done/" });
 clicked();
-setTimeout(() => process.stdout.write(JSON.stringify({ error: errorEl.textContent, disabled: button.disabled })), 50);
+const report = () => ({ error: errorEl.textContent, disabled: button.disabled });
+setTimeout(() => process.stdout.write(JSON.stringify(report())), 50);
 """
 
 

@@ -297,7 +297,7 @@ def test_quote_page_stop_time_carries_the_zone_for_an_eastern_trip(client):
 
 
 def test_quote_page_expiry_reads_in_the_first_trips_zone_with_its_abbreviation(client):
-    """"Valid until" is an instant like every other time on the page, so it is shown in the
+    """The "valid until" time is an instant like every other time on the page, so it is shown in the
     trip's pickup zone and says which zone — never the server's, never unlabelled."""
     from datetime import UTC, date, datetime
 

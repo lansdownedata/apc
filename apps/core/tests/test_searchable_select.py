@@ -319,8 +319,8 @@ const ts = {
   control: { offsetHeight: controlHeight,
              getBoundingClientRect: () => ({ top: controlTop, bottom: controlTop + controlHeight,
                                              left: 10, width: 200 }) },
-  dropdown: { style, offsetHeight: listHeight, classList: { on: false, toggle(c, v) { this.on = v; } },
-              querySelector: () => content },
+  dropdown: { style, offsetHeight: listHeight, querySelector: () => content,
+              classList: { on: false, toggle(c, v) { this.on = v; } } },
 };
 const ctx = { window: { innerHeight: viewport, scrollY: 100, scrollX: 0 } };
 vm.createContext(ctx);
@@ -374,4 +374,4 @@ def test_a_list_too_tall_for_either_side_is_cut_to_fit():
 
 def test_only_body_lists_are_repositioned():
     assert "placeBodyDropdown(ts)" in APP_JS
-    assert 'if (options.dropdownParent === "body")' in APP_JS
+    assert 'if (options.dropdownParent === "body" && ts?.positionDropdown)' in APP_JS
