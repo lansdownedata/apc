@@ -308,3 +308,46 @@ def test_a_sent_reminder_is_left_alone():
 
     assert _reminder(lead).count() == 1
     assert _reminder(lead).get().scheduled_for == sent_for
+
+
+# --- a message never states a past balance date -------------------------------------------
+def test_a_trip_added_inside_the_window_states_today_not_the_deposit_day(settings):
+    """The stored date floors at the deposit's capture day; once that day has passed, a
+    message must say the next balance run (today), never a day already gone."""
+    from zoneinfo import ZoneInfo
+
+    from apps.messaging.touchpoint_templates import build_context
+    from apps.payments.factories import ChargeFactory
+    from apps.payments.models import Charge
+
+    settings.PUBLIC_BASE_URL = "https://pay.example.com"
+    lead, trip = _booked_ahead(90)
+    lead.contact.email = "dana@example.com"
+    lead.contact.save()
+    plan = lead.payment
+    deposit_at = timezone.now() - timedelta(days=10)
+    ChargeFactory(
+        plan=plan, status=Charge.Status.SUCCEEDED, amount=Decimal("500.00"), captured_at=deposit_at
+    )
+    events.schedule_dates(lead)
+    ReservationFactory(
+        lead=lead, pickup_date=timezone.localdate() + timedelta(days=9), pickup_time=time(9)
+    )
+    events.schedule_dates(lead)
+
+    zone = ZoneInfo(trip.pickup_timezone or settings.TIME_ZONE)
+    today = timezone.now().astimezone(zone).date()
+    deposit_day = deposit_at.astimezone(zone).date()
+    lead = Lead.objects.get(pk=lead.pk)
+    assert build_context(lead)["balance_due_date"] == f"{today:%b %-d, %Y}"
+
+    tp = _reminder(lead).get()
+    _due(tp)
+    with (
+        patch("apps.messaging.sender.podium.send_message", return_value={"uid": "m1"}),
+        patch("apps.notifications.email.deliver_html_email", return_value="pm") as mail,
+    ):
+        sender.deliver(tp)
+    body = mail.call_args.kwargs["context"]["body"]
+    assert f"{today:%b %-d, %Y}" in body
+    assert f"{deposit_day:%b %-d, %Y}" not in body

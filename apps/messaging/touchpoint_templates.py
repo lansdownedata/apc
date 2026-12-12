@@ -760,6 +760,10 @@ def build_context(lead, reservation=None) -> dict[str, str]:
     pickup_time = _clock(first_res) if first_res else ""
     plan = getattr(lead, "payment", None)
     balance_due = plan.balance_due_date if plan else None
+    if balance_due:
+        # The stored date floors at the deposit's capture day; once that day has passed the
+        # balance goes on the next run, so a message never states a day already gone.
+        balance_due = max(balance_due, plan._today())
     return {
         "first_name": first,
         "agent_first": agent_first,
