@@ -526,3 +526,185 @@ def test_restoring_a_recognised_greeter_is_refused_and_leaves_the_books_as_they_
     assert g.revenue_status == Reservation.RevenueStatus.REVERSED
     assert recognize_due_revenue() == 0
     assert _recognitions(g).count() == 1
+
+
+# --- repricing a greeter after its revenue is booked (final review I3) -------------------
+
+
+def _row(amount, **over) -> dict:
+    return {"pricing": "fixed", "amount": str(amount), "firstName": "Ana", **over}
+
+
+def _greeter_revenue(g) -> Decimal:
+    """What the books hold as this greeter's revenue: every Recognized revenue line on an
+    entry that names it, credits less debits."""
+    from django.db.models import Sum
+
+    from apps.payments.models import JournalLine
+
+    agg = JournalLine.objects.filter(
+        entry__greeter=g, account=Account.RECOGNIZED_REVENUE
+    ).aggregate(c=Sum("credit"), d=Sum("debit"))
+    return (agg["c"] or ZERO) - (agg["d"] or ZERO)
+
+
+def _square(lead) -> bool:
+    from django.db.models import Sum
+
+    from apps.payments.models import JournalLine
+
+    agg = JournalLine.objects.filter(entry__lead=lead).aggregate(c=Sum("credit"), d=Sum("debit"))
+    return agg["c"] == agg["d"]
+
+
+def _recognised(collected="400.00", amount="100.00"):
+    plan = _plan(collected)
+    _trip(plan.lead)
+    g = _greeter(plan.lead, amount=amount)
+    recognize_due_revenue()
+    g.refresh_from_db()
+    assert g.revenue_status == Reservation.RevenueStatus.RECOGNIZED
+    return plan, g
+
+
+def _adjustments(g):
+    return JournalEntry.objects.filter(greeter=g, kind=JournalEntry.Kind.ADJUSTMENT)
+
+
+def test_raising_a_recognised_greeter_books_the_raise():
+    from apps.reservations import greeters
+
+    plan, g = _recognised()
+
+    out = greeters.update_greeter(g, _row("150"), user=None)
+
+    g.refresh_from_db()
+    assert g.recognized_amount == out.recognized_amount == Decimal("150.00")
+    assert _greeter_revenue(g) == g.recognized_amount
+    [entry] = _adjustments(g)
+    assert entry.idempotency_key == f"recognize-greeter-{g.pk}-adj1"
+    assert entry.reservation_id is None and entry.lead_id == plan.lead.pk
+    # Deferred first, as recognition draws.
+    assert _lines(entry) == {
+        Account.RECOGNIZED_REVENUE: (ZERO, Decimal("50.00")),
+        Account.CUSTOMER_DEPOSITS: (Decimal("50.00"), ZERO),
+    }
+    balances = ledger.order_balances(plan.lead)
+    assert balances["recognized"] == Decimal("150.00")
+    assert balances["deferred"] == Decimal("250.00")
+    assert _square(plan.lead)
+
+
+def test_a_raise_with_no_deferred_money_is_owed_until_the_pay_link_clears_it():
+    from apps.reservations import greeters
+
+    plan, g = _recognised(collected="100.00")
+
+    greeters.update_greeter(g, _row("150"), user=None)
+
+    assert ledger.order_balances(plan.lead)["ar"] == Decimal("50.00")
+    ledger.post_capture(
+        lead=plan.lead,
+        amount=Decimal("50.00"),
+        kind=JournalEntry.Kind.BALANCE_CAPTURED,
+        idempotency_key="greeter-pay-link",
+    )
+    balances = ledger.order_balances(plan.lead)
+    assert (balances["ar"], balances["deferred"]) == (ZERO, ZERO)
+    assert balances["recognized"] == Decimal("150.00")
+    assert _square(plan.lead)
+
+
+def test_lowering_a_recognised_greeter_gives_back_receivables_first_then_deposits():
+    from apps.reservations import greeters
+
+    plan, g = _recognised(collected="140.00", amount="200.00")  # $140 deferred, $60 A/R
+    assert ledger.order_balances(plan.lead)["ar"] == Decimal("60.00")
+
+    greeters.update_greeter(g, _row("120"), user=None)
+
+    g.refresh_from_db()
+    assert g.recognized_amount == Decimal("120.00") == _greeter_revenue(g)
+    assert _lines(_adjustments(g).get()) == {
+        Account.RECOGNIZED_REVENUE: (Decimal("80.00"), ZERO),
+        Account.ACCOUNTS_RECEIVABLE: (ZERO, Decimal("60.00")),
+        Account.CUSTOMER_DEPOSITS: (ZERO, Decimal("20.00")),
+    }
+    balances = ledger.order_balances(plan.lead)
+    assert (balances["ar"], balances["deferred"]) == (ZERO, Decimal("20.00"))
+    assert balances["recognized"] == Decimal("120.00")
+    assert _square(plan.lead)
+
+
+def test_raising_then_lowering_numbers_each_true_up_and_ends_on_the_price():
+    from apps.reservations import greeters
+
+    plan, g = _recognised()
+
+    greeters.update_greeter(g, _row("150"), user=None)
+    greeters.update_greeter(Greeter.objects.get(pk=g.pk), _row("90"), user=None)
+
+    g.refresh_from_db()
+    assert [e.idempotency_key for e in _adjustments(g).order_by("pk")] == [
+        f"recognize-greeter-{g.pk}-adj1",
+        f"recognize-greeter-{g.pk}-adj2",
+    ]
+    assert g.recognized_amount == Decimal("90.00") == _greeter_revenue(g)
+    assert ledger.order_balances(plan.lead)["recognized"] == Decimal("90.00")
+    assert _square(plan.lead)
+
+
+def test_an_edit_that_leaves_the_price_alone_posts_nothing():
+    from apps.reservations import greeters
+
+    plan, g = _recognised()
+
+    greeters.update_greeter(g, _row("100", firstName="Bo", notes="Door 3"), user=None)
+    greeters.update_greeter(
+        Greeter.objects.get(pk=g.pk),
+        {"pricing": "hourly", "rate": "50", "hours": "2", "firstName": "Bo"},
+        user=None,
+    )
+
+    assert not _adjustments(g).exists()
+    g.refresh_from_db()
+    assert g.recognized_amount == Decimal("100.00") == _greeter_revenue(g)
+
+
+def test_the_true_up_is_idempotent_at_the_same_price():
+    from apps.reservations import greeters
+
+    plan, g = _recognised()
+    greeters.update_greeter(g, _row("150"), user=None)
+
+    assert ledger.true_up_greeter(Greeter.objects.get(pk=g.pk)) is None
+    assert _adjustments(g).count() == 1
+
+
+def test_a_deferred_greeter_is_never_trued_up():
+    """Before its date the nightly recognition books whatever it then costs."""
+    from apps.reservations import greeters
+
+    plan = _plan("400.00")
+    _trip(plan.lead)
+    g = _greeter(plan.lead, day_offset=3)
+
+    greeters.update_greeter(g, _row("150"), user=None)
+
+    assert not JournalEntry.objects.filter(greeter=g).exists()
+    assert ledger.true_up_greeter(Greeter.objects.get(pk=g.pk)) is None
+
+
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
+def test_a_true_up_that_fails_undoes_the_price_change(restore_seeded_rows):
+    from apps.reservations import greeters
+
+    plan, g = _recognised()
+
+    with patch("apps.payments.ledger.post_entry", side_effect=ledger.LedgerError("boom")):
+        with pytest.raises(ledger.LedgerError):
+            greeters.update_greeter(g, _row("150"), user=None)
+
+    g.refresh_from_db()
+    assert g.amount == Decimal("100.00")
+    assert g.recognized_amount == Decimal("100.00") == _greeter_revenue(g)

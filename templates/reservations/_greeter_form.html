@@ -1,4 +1,4 @@
-{% comment %} A greeter's price, person and pay, one row. Reads `g` (the editor's x-for row, or the order-level modal's own state) and `greeterTotal` / `money2` from the enclosing Alpine scope, and greeter_vendor_options from the page. removable=1 adds the row's remove button (hidden once it is billed); order_level=1 adds date and start time. {% endcomment %}
+{% comment %} A greeter's price, person and pay, one row. Reads `g` (the editor's x-for row, or the order-level modal's own state) and `greeterTotal` / `money2` from the enclosing Alpine scope, and greeter_vendor_options from the page. removable=1 adds the row's remove button (hidden once it is billed); order_level=1 adds date and start time, the time labelled with the zone it meets in (`greeterZoneLabel`). {% endcomment %}
 <div class="mt-2 rounded-xl ring-1 ring-line px-3 py-2.5" data-greeter-row>
   <div class="flex flex-wrap items-center gap-2">
     <div class="flex rounded-lg ring-1 ring-line overflow-hidden" role="group" aria-label="Greeter pricing">
@@ -34,11 +34,11 @@
     {% endif %}
   </div>
   {% if order_level %}
-  <div class="mt-2 grid grid-cols-2 gap-2" data-greeter-when>
+  <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2" data-greeter-when>
     <label class="block"><span class="block text-[11px] font-medium text-muted mb-1">Date</span>
       <input x-model="g.serviceDate" type="text" data-flatpickr data-fp-past placeholder="Select a date" aria-label="Greeter date"
         x-init="initFlatpickr($el)" x-effect="fpSync($el, g.serviceDate)" class="field text-[13px] num"></label>
-    <label class="block"><span class="block text-[11px] font-medium text-muted mb-1">Start time{% if zone_label %} ({{ zone_label }}){% endif %}</span>
+    <label class="block"><span class="block text-[11px] font-medium text-muted mb-1" x-text="greeterZoneLabel(g) ? 'Start time (' + greeterZoneLabel(g) + ')' : 'Start time'">Start time</span>
       <input x-model="g.startTime" type="text" data-flatpickr-time placeholder="Select a time" aria-label="Greeter start time"
         x-init="initFlatpickr($el)" x-effect="fpSync($el, g.startTime)" class="field text-[13px] num"></label>
   </div>
@@ -63,7 +63,7 @@
   {% endcomment %}
   <div class="mt-3 text-[11px] font-medium text-muted mb-1">Paid to</div>
   <div class="flex flex-wrap items-start gap-2" data-greeter-pay-row x-id="['greeter-vendor-note', 'greeter-pay-note']">
-    <div class="min-w-0 flex-1">
+    <div class="min-w-0 flex-1 basis-full sm:basis-0">
       <div x-show="!g.billed"
            x-init="$el.querySelector('select').removeAttribute('id'); initTomSelects($el)"
            x-effect="const el = $el.querySelector('select'); const v = String(g.vendor || ''); if (el && el.tomselect && el.tomselect.getValue() !== v) { if (v && !el.tomselect.options[v]) el.tomselect.addOption({ value: v, text: g.vendorName || v }); el.tomselect.setValue(v, true) }"

@@ -289,12 +289,18 @@ def order_greeter_context(lead: Lead, user) -> dict:
         and not lead.is_closed
         and has_live_trip(lead)
     )
-    first = (
-        lead.reservations.exclude(trip_status__in=CANCELLED_STATUSES)
-        .order_by("pickup_date", "pickup_time", "pk")
-        .first()
+    live = list(
+        lead.reservations.exclude(trip_status__in=CANCELLED_STATUSES).order_by(
+            "pickup_date", "pickup_time", "pk"
+        )
     )
-    zone = first.pickup_timezone if first else ""
+    first = live[0] if live else None
+    # What a new greeter's zone follows as staff pick its day (`greeters._zone_for`): the
+    # first live trip that day, else the order's first.
+    zones: dict[str, str] = {}
+    for trip in live:
+        if trip.pickup_date:
+            zones.setdefault(trip.pickup_date.isoformat(), trip.pickup_timezone)
     # Once money has moved, or the order holds or has taken a deposit, a greeter is
     # cancelled, never removed: kept or refunded by the trip cancel rule.
     must_cancel = bool(rows) and (
@@ -341,6 +347,8 @@ def order_greeter_context(lead: Lead, user) -> dict:
     defaults = {
         "serviceDate": first.pickup_date.isoformat() if first and first.pickup_date else "",
         "startTime": first.pickup_time.strftime("%H:%M") if first and first.pickup_time else "",
+        "timezone": first.pickup_timezone if first else "",
+        "zones": zones,
     }
     return {
         "order_greeters": items,
@@ -348,7 +356,6 @@ def order_greeter_context(lead: Lead, user) -> dict:
         "order_greeter_rows": [{"g": item, "bill": bills.get(item["id"])} for item in items],
         "payable_methods": AffiliatePayable.Method.choices,
         "greeter_can_add": can_add,
-        "greeter_zone": zone,
         "greeter_defaults_json": json.dumps(defaults),
         "greeter_items_json": items,
     }

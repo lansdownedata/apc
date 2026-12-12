@@ -4,7 +4,7 @@
   Add / Edit / Remove modal behind them (orderGreeters in app.js). Include inside the trips
   card, below the trip lines. The card's header button opens the form with
   $dispatch('greeter-add'). Reads order_greeter_context: order_greeters, greeter_can_add,
-  greeter_zone, greeter_defaults, greeter_items_json, order_greeter_rows, payable_methods.
+  greeter_defaults_json (its date, time, zone and each day's zone), greeter_items_json, order_greeter_rows, payable_methods.
   A greeter's pay and what we keep on it sit under its name; its vendor bill, once it has
   one, inside the same row below that.
 {% endcomment %}
@@ -14,7 +14,7 @@
 {% url 'order_greeter_remove' 0 as greeter_remove_url %}
 {% if user.has_payments_access and not lead.on_account %}{% url 'order_send_pay_link' 0 as greeter_pay_url %}{% endif %}
 <div data-order-greeters
-     x-data="orderGreeters({ addUrl: '{{ greeter_add_url }}', updateUrl: '{{ greeter_update_url }}', removeUrl: '{{ greeter_remove_url }}', payUrl: '{{ greeter_pay_url }}'.replace('/0/', '/{{ lead.pk }}/'), zone: '{{ greeter_zone|escapejs }}', defaults: {{ greeter_defaults_json }} })"
+     x-data="orderGreeters({ addUrl: '{{ greeter_add_url }}', updateUrl: '{{ greeter_update_url }}', removeUrl: '{{ greeter_remove_url }}', payUrl: '{{ greeter_pay_url }}'.replace('/0/', '/{{ lead.pk }}/'), defaults: {{ greeter_defaults_json }} })"
      @greeter-add.window="add()">
   {{ greeter_items_json|json_script:"order-greeters-data" }}
   {% if order_greeters %}
@@ -60,7 +60,7 @@
   <template data-greeter-form-tpl>
     <div class="mt-3 text-left" data-greeter-form x-data="greeterForm()">
       <p x-show="error" x-text="error" role="alert" class="mb-2 rounded-lg bg-rose-50 px-3 py-2 text-[12.5px] text-rose-600"></p>
-      {% include "reservations/_greeter_form.html" with order_level=1 zone_label=greeter_zone %}
+      {% include "reservations/_greeter_form.html" with order_level=1 %}
     </div>
   </template>
 </div>

@@ -379,7 +379,8 @@ def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
     order, as adding is. While it is on a billing-account invoice, what the invoice billed
     (its price, date and start time) is refused until that invoice is voided; its person,
     notes, vendor and pay stay editable, and a save that posts the billed figures unchanged
-    passes."""
+    passes. Repriced once its revenue is recognised, the books are trued up to the new
+    price in the same transaction (`payments.ledger.true_up_greeter`)."""
     from apps.reservations.models import Reservation
 
     if not greeter.is_order_level:
@@ -399,7 +400,8 @@ def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
         raise GreeterRefused(ERR_FARM_IN)
     row = _row(data) | _when(data)
     row.pop("id")
-    if _rebills(locked, row):
+    rebills = _rebills(locked, row)
+    if rebills:
         label = invoiced_on([locked])
         if label:
             raise GreeterRefused(ERR_INVOICED_CHANGE.format(label=label))
@@ -413,6 +415,12 @@ def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
     if refused:
         raise GreeterRefused(refused)
     locked.save()
+    if rebills and locked.revenue_status == Reservation.RevenueStatus.RECOGNIZED:
+        # Its revenue is already booked: the books follow the new price in this same
+        # transaction, so a raise is revenue owed and a cut gives it back.
+        from apps.payments import ledger
+
+        ledger.true_up_greeter(locked)
     _settle_bill(locked)
     _refresh_deposit_basis(locked.lead)
     announce(locked, before)
