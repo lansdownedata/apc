@@ -421,3 +421,14 @@ def test_the_export_lists_the_greeter_row(client):
     body = export.content.decode("utf-8-sig")
     assert "Greeter · Ana Diaz" in body
     assert f"{lead.quote_no} · {lead.contact.name} · $150.00" in body
+
+
+def test_a_greeter_row_reads_the_business_calendar_like_its_order_row():
+    """1 AM Dec 3 in New York is still Dec 2 in Los Angeles: an order row already counts a
+    Dec 2 trip as past, so a Dec 2 greeter is past too, whatever its own zone says."""
+    late = datetime(2026, 12, 3, 6, 0, tzinfo=UTC)
+    lead = _order((5, "400", Status.ASSIGNED))
+    greeter = _greeter(lead, 0)
+    rows = reports.missing_po_rows(resolve({"preset": "p30n60"}, "p30n60", TODAY), late)
+    own = _by_id(rows)[f"greeter-{greeter.pk}"]
+    assert (own.status, own.problem, own.overdue) == ("Done, can't invoice", True, True)

@@ -111,12 +111,25 @@ def test_a_greeter_on_an_order_that_never_booked_is_no_sale(status):
     assert _lines() == []
 
 
-def test_a_lost_order_counts_only_a_greeter_it_booked():
+def test_a_cancelled_booked_order_counts_its_kept_greeters_as_its_trips_count():
+    """The trips' rule: a Lost order that booked counts what it kept, a greeter added after
+    booking (booked total 0) too, as a trip added then does."""
     lead = LeadFactory(status=Lead.Status.LOST)
     trip = booked_trip(lead=lead)
-    kept = order_greeter(trip, amount=60)
-    order_greeter(trip, booked=False, amount=70)  # lost before it ever booked
-    assert [line.greeter_id for line in _lines() if line.greeter_id] == [kept.pk]
+    booked = order_greeter(trip, amount=60)
+    added_later = order_greeter(trip, booked=False, amount=70)
+    order_greeter(trip, amount=80, revenue_status=REVERSED, cancelled_at=NOW)
+    assert [line.greeter_id for line in _lines() if line.greeter_id] == [
+        booked.pk,
+        added_later.pk,
+    ]
+
+
+def test_a_lost_order_that_never_booked_sells_no_greeter():
+    lead = LeadFactory(status=Lead.Status.LOST)
+    trip = booked_trip(lead=lead, booked=False)
+    order_greeter(trip, booked=False)
+    assert _lines() == []
 
 
 def test_a_draft_order_greeter_never_counts():
@@ -172,10 +185,20 @@ def test_sales_to_date_counts_greeter_money_but_not_as_a_trip():
     assert row.cells["customer"] == "Acme Events"
     assert row.cells["trips"] == "1"
     assert row.cells["revenue"] == "$400.00"
-    assert row.cells["per_trip"] == "$400.00"
+    # Per trip is the trips' own money: the greeter's is not spread over them.
+    assert row.cells["per_trip"] == "$300.00"
     card = revenue.sales_card([row], YTD, NOW)
     assert card.big == "$400"
     assert card.big_label == "revenue from 1 trip"
+    assert card.stat_value == "$300"
+
+
+def test_greeter_money_alone_is_not_called_no_trips():
+    trip = booked_trip(date(2025, 12, 31))
+    order_greeter(trip, day=date(2026, 1, 1), amount=100)
+    card = revenue.sales_card(revenue.sales_rows(YTD, NOW), YTD, NOW)
+    assert card.visual["empty"] == "Nothing sold in these dates."
+    assert card.stat_value == "$0"
 
 
 def test_a_customer_with_only_a_greeter_in_the_dates_has_no_per_trip_figure():
@@ -197,7 +220,7 @@ def test_sales_by_month_and_year_count_greeter_money_not_trips():
     assert (months[4].cells["sales"], months[4].cells["trips"]) == ("$100.00", "0")
     years = {r.sort["year"]: r for r in revenue.year_rows(YTD, NOW)}
     assert (years[2026].cells["sales"], years[2026].cells["trips"]) == ("$400.00", "1")
-    assert years[2026].cells["per_trip"] == "$400.00"
+    assert years[2026].cells["per_trip"] == "$300.00"
 
 
 def test_the_export_carries_the_greeter_money(client):
@@ -209,7 +232,7 @@ def test_the_export_carries_the_greeter_money(client):
         reverse("report_export", args=["sales-to-date"]), {"format": "csv", "preset": "ytd"}
     )
     lines = export.content.decode("utf-8-sig").splitlines()
-    assert lines[1] == "Acme Events,1,$300.00,100%,$300.00"
+    assert lines[1] == "Acme Events,1,$300.00,100%,$250.00"
 
 
 # --- Affiliate revenue vs paid out ---
@@ -251,3 +274,67 @@ def test_a_refunded_or_unpaid_greeter_is_left_out_of_the_affiliate_report():
     trip = booked_trip(date(2026, 5, 1))
     order_greeter(trip)  # nobody is paid for it
     assert vendor_reports.affiliate_rows(YTD, NOW) == []
+
+
+def _farmed_with_greeter(vendor, *, pay="40.00", payable: dict | None = None, payout="300.00"):
+    """A sold trip covered by `vendor` (no payable yet) whose own greeter is paid `pay`."""
+    from apps.dispatch.factories import AssignmentFactory
+    from apps.dispatch.models import Assignment
+
+    trip = booked_trip(date(2026, 5, 1), rate="500.00")
+    greeter = GreeterFactory(reservation=trip, amount=75, pay_amount=Decimal(pay))
+    trip.refresh_from_db()
+    trip.booked_total = trip.line_total
+    trip.save(update_fields=["booked_total"])
+    assignment = AssignmentFactory(
+        reservation=trip, vendor=vendor, status=Assignment.Status.CONFIRMED, payout=payout
+    )
+    if payable is not None:
+        AffiliatePayable.objects.create(
+            greeter=greeter, **{"expected_amount": Decimal(pay), **payable}
+        )
+    return Assignment.objects.select_related("reservation").get(pk=assignment.pk)
+
+
+def test_a_trip_greeters_paid_bill_is_part_of_the_trips_cost():
+    v = VendorFactory(name="Capital Coaches")
+    _farmed_with_greeter(v, payable={"invoice_amount": Decimal("45.00"), "status": P.PAID})
+    (row,) = vendor_reports.affiliate_rows(YTD, NOW)
+    assert row.cells["trips"] == "1"
+    assert row.cells["charged"] == "$575.00"
+    assert row.cells["paid"] == "$45.00"
+    assert row.cells["owed"] == "$300.00"
+    assert row.cells["margin"] == "$230.00"
+
+
+def test_an_unbilled_trip_greeter_owes_its_pay_on_the_covering_affiliates_row():
+    v = VendorFactory(name="Capital Coaches")
+    _farmed_with_greeter(v, pay="40.00")
+    (row,) = vendor_reports.affiliate_rows(YTD, NOW)
+    assert (row.cells["paid"], row.cells["owed"]) == ("$0.00", "$340.00")
+
+
+def test_the_margin_is_the_assignments_margin():
+    v = VendorFactory()
+    a = _farmed_with_greeter(v, pay="40.00")
+    b = _farmed_with_greeter(v, pay="25.00", payout="280.00")
+    (row,) = vendor_reports.affiliate_rows(YTD, NOW)
+    expected = a.margin + b.margin
+    assert expected == Decimal("505.00")  # (575 − 300 − 40) + (575 − 280 − 25)
+    assert row.cells["margin"] == f"${expected:,.2f}"
+
+
+def test_trip_greeters_cost_no_query_per_trip(django_assert_max_num_queries):
+    for _ in range(6):
+        _farmed_with_greeter(VendorFactory(), payable={"status": P.APPROVED})
+    with django_assert_max_num_queries(5):
+        assert len(vendor_reports.affiliate_rows(YTD, NOW)) == 6
+
+
+def test_the_sales_and_affiliate_descriptions_name_greeters():
+    from apps.reports import registry
+
+    for key in ("sales-to-date", "sales-by-month", "sales-by-year"):
+        assert "greeter" in registry.get(key).description
+    affiliate = registry.get("affiliate-revenue").description
+    assert "for the trip, its greeter included" in affiliate

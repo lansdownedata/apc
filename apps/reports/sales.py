@@ -24,7 +24,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from operator import attrgetter
 
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.urls import reverse
 
 from apps.customers import selectors as customer_selectors
@@ -83,22 +83,23 @@ def sold_trips(start: date | None, end: date | None):
 
 def sold_greeters(start: date | None, end: date | None):
     """The order-level greeters that can be sales, `service_date` from `start` to `end`
-    inclusive (None: no bound, but always dated), refunded ones left out. A Booked order's
-    count (one added after booking was never frozen, as a trip added then is not); a Lost
-    order's only when it was booked with it (`booked_total`, frozen by `book_lead`)."""
+    inclusive (None: no bound, but always dated), refunded ones left out. On the trips' rule
+    (`sold_trips`): a Booked order's, or a Lost one's that booked. A greeter's own
+    `booked_total` can't say so (it is 0 when frozen nowhere, as on one added after booking),
+    so a Lost order counts as booked when any trip on it carries a booked total."""
     dates = {"service_date__isnull": False}
     if start is not None:
         dates["service_date__gte"] = start
     if end is not None:
         dates["service_date__lte"] = end
-    real = Lead.objects.real()
+    was_booked = Exists(
+        Reservation.objects.filter(lead_id=OuterRef("pk"), booked_total__isnull=False)
+    )
+    sold = Lead.objects.real().filter(
+        Q(status=Lead.Status.BOOKED) | Q(was_booked, status=Lead.Status.LOST)
+    )
     return (
-        Greeter.objects.filter(
-            Q(lead__in=real.filter(status=Lead.Status.BOOKED))
-            | Q(lead__in=real.filter(status=Lead.Status.LOST), booked_total__gt=0),
-            reservation__isnull=True,
-            **dates,
-        )
+        Greeter.objects.filter(lead__in=sold, reservation__isnull=True, **dates)
         .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
         .select_related("lead__contact__company")
         .order_by("service_date", "pk")
@@ -185,6 +186,12 @@ def _read(start: date | None, end: date | None) -> list[SaleLine]:
 def trip_count(lines: list[SaleLine]) -> int:
     """How many of `lines` are trips: a greeter's money counts in a total, never as a trip."""
     return sum(1 for line in lines if line.trip_id is not None)
+
+
+def trip_total(lines: list[SaleLine]) -> Decimal:
+    """The trips' money alone: what a per-trip figure divides, so a greeter's money is never
+    spread over the trips."""
+    return sum((line.amount for line in lines if line.trip_id is not None), ZERO)
 
 
 def total(lines: list[SaleLine]) -> Decimal:

@@ -93,8 +93,9 @@ register(
         group="Sales",
         question="What have we sold, and who to?",
         description=(
-            "Booked trips by pickup date, at the price on the order (overtime included; a "
-            "late cancel at the money kept). Customers with the most revenue come first."
+            "Booked trips by pickup date and order greeters by their own date, at the price "
+            "on the order (overtime included; a late cancel at the money kept). Revenue per "
+            "trip leaves the greeters out. Customers with the most revenue come first."
         ),
         default_preset="ytd",
         filters=(),
@@ -114,8 +115,8 @@ register(
         group="Sales",
         question="How is each month doing against last year?",
         description=(
-            "Booked trips by pickup month, beside the same month a year earlier. Months "
-            "still to come show what is already on the books."
+            "Booked trips and order greeters by month, beside the same month a year "
+            "earlier. Months still to come show what is already on the books."
         ),
         default_preset="ytd",
         filters=(),
@@ -136,8 +137,8 @@ register(
         group="Sales",
         question="Are we growing year on year?",
         description=(
-            "Booked trips by pickup year, each against the year before. This year includes "
-            "trips already on the books for later in the year."
+            "Booked trips and order greeters by year, each against the year before. This "
+            "year includes what is already on the books for later in the year."
         ),
         default_preset="all",
         filters=(),
@@ -158,9 +159,10 @@ register(
         group="Sales",
         question="What did each affiliate's trips bring in, and what did we pay them?",
         description=(
-            "Sold trips covered by a farm-out affiliate: what the customers were charged "
-            "against what the affiliate was paid and is still owed. Margin is in each row's "
-            "details and the export."
+            "Sold trips covered by a farm-out affiliate, and order greeters it was paid for: "
+            "what the customers were charged against what was paid out for the trip, its "
+            "greeter included, and is still owed. Margin is in each row's details and the "
+            "export."
         ),
         default_preset="ytd",
         filters=(("problem", "Owed only"),),

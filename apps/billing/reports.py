@@ -2,7 +2,7 @@
 with no PO, so they can't be invoiced. A trip that has finished is the money stuck.
 
 An order-level greeter (spec 2026-12-11) is its own row beside its order's, dated on its own
-day in its own zone, and never inside the order row's amount: it is invoiced on its own line.
+day, and never inside the order row's amount: it is invoiced on its own line.
 Its day passed (or cancelled with its money kept) is money stuck, as a finished trip is."""
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from django.db.models import Prefetch
 from django.urls import reverse
 from django.utils import timezone
 
-from apps.core.clock import staff_clock
 from apps.leads.models import Lead
 from apps.payments.reports import (
     count_orders,
@@ -23,6 +22,7 @@ from apps.payments.reports import (
     default_order,
     earliest_live_trip,
     pickup_cell,
+    when_cell,
 )
 from apps.reports.format import money
 from apps.reports.ranges import DateRange
@@ -154,24 +154,23 @@ def _row(lead: Lead, trip: Reservation, today, term_labels: dict[str, str]) -> R
     )
 
 
-def _greeter_row(lead: Lead, greeter: Greeter, now: datetime, term_labels) -> Row:
-    """An order-level greeter's own row: its day passed in its own zone (or cancelled with
-    its money kept) is done, at its total unless it is on an invoice already."""
+def _greeter_row(lead: Lead, greeter: Greeter, today, term_labels) -> Row:
+    """An order-level greeter's own row: its day passed on the business calendar the order
+    rows use (or cancelled with its money kept) is done, at its total unless it is on an
+    invoice already."""
     day = greeter.service_date
-    today = timezone.localtime(now, greeter.zone).date()
     problem = greeter.cancelled_at is not None or day < today
     on_invoice = getattr(greeter, "invoice_line", None) is not None
     amount = ZERO if problem and on_invoice else greeter.total
     customer = customer_name(lead)
     status = DONE_LABEL if problem else UPCOMING_LABEL
-    clock = f"{staff_clock(greeter.start_time)} {greeter.zone_label}" if greeter.start_time else ""
     person = person_of(greeter)
     return Row(
         id=f"greeter-{greeter.pk}",
         cells={
             "order": f"{lead.quote_no} · {customer} · {money(amount, cents=True)}",
             "group": _group_cell(lead, term_labels),
-            "pickup": f"{day_label(day)}, {clock}" if clock else day_label(day),
+            "pickup": when_cell(day, greeter.start_time, greeter.zone_label),
             "status": status,
             "contact": lead.contact.name,
             "email": lead.contact.email or "",
@@ -222,7 +221,7 @@ def missing_po_rows(rng: DateRange, now: datetime) -> list[Row]:
             rows.append(_row(lead, trip, today, term_labels))
         for greeter in lead.order_greeters:
             if greeter.total > 0 and rng.contains(greeter.service_date, today):
-                rows.append(_greeter_row(lead, greeter, now, term_labels))
+                rows.append(_greeter_row(lead, greeter, today, term_labels))
     rows.sort(key=default_order)
     return rows
 
