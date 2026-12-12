@@ -1970,7 +1970,7 @@ def test_the_rate_card_fills_travel_and_garage_time():
       out.none = [ed.draft.travelHours, ed.draft.garageHours];
     """)
     assert out["fresh"] == [0.5, 1]
-    assert out["hourly"] == [0.5, 1, 4], "the type switch reapplies the whole rate card"
+    assert out["hourly"] == [2, 1, 4], "the type switch changes the minimum and nothing else"
     assert out["none"] == [0, 0]
 
 
