@@ -83,3 +83,26 @@ def test_an_unassigned_greeter_raises_no_dispatch_alert():
     assert monitoring.evaluate(trip, cfg, timezone.now()) == baseline
     monitoring.run_dispatch_monitor()
     assert {e.kind for e in DispatchException.objects.filter(reservation=trip)} == set(baseline)
+
+
+@pytest.mark.parametrize(
+    ("person", "said"),
+    [
+        ({"first_name": "Ana", "last_name": "Diaz"}, "Greeter · Ana Diaz"),
+        ({}, "Greeter unassigned"),
+    ],
+)
+def test_the_compact_board_marker_has_an_accessible_name(person, said):
+    """The board's marker is an icon alone: a screen reader hears what the tooltip shows."""
+    import re
+
+    from django.template.loader import render_to_string
+
+    trip = _trip()
+    GreeterFactory(reservation=trip, **{"first_name": "", "last_name": "", **person})
+
+    html = render_to_string("components/greeter_marker.html", {"trip": trip, "compact": 1})
+
+    tag = re.search(r"<span data-greeter-marker[^>]*>", html).group(0)
+    assert 'role="img"' in tag and f'aria-label="{said}"' in tag
+    assert '<i class="ti ti-user-star text-[13px]" aria-hidden="true">' in html
