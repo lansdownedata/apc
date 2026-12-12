@@ -1,6 +1,6 @@
 {% comment %} A greeter's price and person, one row. Reads `g` (the editor's x-for row, or the order-level modal's own state) and `greeterTotal` / `money2` from the enclosing Alpine scope. removable=1 adds the row's remove button; order_level=1 adds date and start time. {% endcomment %}
 <div class="mt-2 rounded-xl ring-1 ring-line px-3 py-2.5" data-greeter-row>
-  <div class="flex flex-wrap items-center gap-2" x-show="!g.hideMoney">
+  <div class="flex flex-wrap items-center gap-2">
     <div class="flex rounded-lg ring-1 ring-line overflow-hidden" role="group" aria-label="Greeter pricing">
       <button type="button" @click="g.pricing = 'fixed'" :aria-pressed="g.pricing === 'fixed'"
         class="px-2.5 py-1 text-[11.5px] font-semibold transition-colors focus-gold"

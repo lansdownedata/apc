@@ -1494,7 +1494,6 @@ function orderGreeters(cfg) {
           pricing: "fixed", amount: 0, rate: 0, hours: 0,
           firstName: "", lastName: "", email: "", mobile: "", notes: "",
           serviceDate: cfg.defaults.serviceDate, startTime: cfg.defaults.startTime,
-          hideMoney: false,
         };
       }
       return {
@@ -1502,7 +1501,6 @@ function orderGreeters(cfg) {
         amount: Number(item.amount) || 0, rate: Number(item.rate) || 0, hours: Number(item.hours) || 0,
         firstName: item.firstName, lastName: item.lastName, email: item.email, mobile: item.mobile,
         notes: item.notes, serviceDate: item.serviceDate, startTime: item.startTime,
-        hideMoney: !cfg.showMoney,
       };
     },
     form(item, error, kept) {
@@ -1548,7 +1546,7 @@ function orderGreeters(cfg) {
     askForPayment(owing) {
       modal().confirm({
         title: "Send a payment link?",
-        message: "This order now owes " + money(owing) + " for the greeter.",
+        message: "This order now owes " + money(owing) + ".",
         variant: "gold",
         confirmText: "Send payment link",
         cancelText: "Not now",

@@ -12,7 +12,7 @@
 {% url 'order_greeter_remove' 0 as greeter_remove_url %}
 {% if user.has_payments_access and not lead.on_account %}{% url 'order_send_pay_link' 0 as greeter_pay_url %}{% endif %}
 <div data-order-greeters
-     x-data="orderGreeters({ addUrl: '{{ greeter_add_url }}', updateUrl: '{{ greeter_update_url }}', removeUrl: '{{ greeter_remove_url }}', payUrl: '{{ greeter_pay_url }}'.replace('/0/', '/{{ lead.pk }}/'), showMoney: {% if user.has_payments_access %}true{% else %}false{% endif %}, zone: '{{ greeter_zone|escapejs }}', defaults: {{ greeter_defaults_json }} })"
+     x-data="orderGreeters({ addUrl: '{{ greeter_add_url }}', updateUrl: '{{ greeter_update_url }}', removeUrl: '{{ greeter_remove_url }}', payUrl: '{{ greeter_pay_url }}'.replace('/0/', '/{{ lead.pk }}/'), zone: '{{ greeter_zone|escapejs }}', defaults: {{ greeter_defaults_json }} })"
      @greeter-add.window="add()">
   {{ greeter_items_json|json_script:"order-greeters-data" }}
   {% if order_greeters %}
@@ -24,12 +24,10 @@
         <div class="text-[13px] font-medium text-ink truncate">Greeter{% if g.assigned %} &middot; {{ g.name }}{% else %} unassigned{% endif %}{% if g.cancelled or g.reversed %} <span class="chip-warn text-[11px] font-medium px-2 py-0.5 rounded-full ml-1">Cancelled</span>{% endif %}</div>
         <div class="text-[12px] text-muted num">{{ g.when }}{% if g.notes %} &middot; {{ g.notes }}{% endif %}</div>
       </div>
-      {% if user.has_payments_access %}
       <div class="text-right shrink-0">
         <div class="text-[13px] font-medium num {% if g.cancelled or g.reversed %}text-muted line-through{% else %}text-ink{% endif %}">${{ g.total|floatformat:2|intcomma }}</div>
         {% if g.detail %}<div class="text-[11px] text-muted num">{{ g.detail }}</div>{% endif %}
       </div>
-      {% endif %}
       {% if g.editable and not lead.imported_history %}
       <div class="flex items-center shrink-0">
         <button type="button" @click="edit({{ g.id }})" aria-label="Edit greeter" title="Edit greeter"

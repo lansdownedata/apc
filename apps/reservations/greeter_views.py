@@ -44,7 +44,8 @@ def _owing(lead: Lead, user) -> str | None:
 
 
 def _payload(greeter: Greeter, user) -> dict:
-    """The greeter as the order page draws it. Prices only for payments access."""
+    """The greeter as the order page draws it. Its price is quote pricing, like a trip's rate:
+    every staff user who can edit the order sees it."""
     out = {
         "id": greeter.pk,
         "pricing": greeter.pricing,
@@ -57,13 +58,12 @@ def _payload(greeter: Greeter, user) -> dict:
         "startTime": greeter.start_time.strftime("%H:%M") if greeter.start_time else "",
         "timezone": greeter.timezone,
     }
-    if user.has_payments_access:
-        out |= {
-            "amount": str(greeter.amount),
-            "rate": str(greeter.rate),
-            "hours": str(greeter.hours),
-            "total": str(greeter.total),
-        }
+    out |= {
+        "amount": str(greeter.amount),
+        "rate": str(greeter.rate),
+        "hours": str(greeter.hours),
+        "total": str(greeter.total),
+    }
     return out
 
 
@@ -102,17 +102,11 @@ def order_greeter_add(request: HttpRequest, lead_id: int) -> JsonResponse:
 @login_required
 @require_POST
 def order_greeter_update(request: HttpRequest, pk: int) -> JsonResponse:
-    greeter = get_object_or_404(Greeter.objects.select_related("lead"), pk=pk)
+    greeter = get_object_or_404(
+        Greeter.objects.select_related("lead").filter(lead__in=Lead.objects.real()), pk=pk
+    )
     try:
         data = _body(request)
-        if not request.user.has_payments_access:
-            # The form never showed them the price, so it cannot change it.
-            data |= {
-                "pricing": greeter.pricing,
-                "amount": greeter.amount,
-                "rate": greeter.rate,
-                "hours": greeter.hours,
-            }
         greeter = update_greeter(greeter, data, user=request.user)
     except (GreeterRefused, DraftError) as exc:
         return _refused(str(exc))
@@ -129,7 +123,9 @@ def order_greeter_update(request: HttpRequest, pk: int) -> JsonResponse:
 @login_required
 @require_POST
 def order_greeter_remove(request: HttpRequest, pk: int) -> JsonResponse:
-    greeter = get_object_or_404(Greeter.objects.select_related("lead"), pk=pk)
+    greeter = get_object_or_404(
+        Greeter.objects.select_related("lead").filter(lead__in=Lead.objects.real()), pk=pk
+    )
     payload = _payload(greeter, request.user)
     try:
         remove_greeter(greeter, user=request.user)
@@ -193,7 +189,7 @@ def order_greeter_context(lead: Lead, user) -> dict:
             "reversed": greeter.revenue_status == "reversed",
             "editable": not greeter.cancelled_at and greeter.revenue_status != "reversed",
         }
-        if user.has_payments_access and greeter.pricing == Greeter.Pricing.HOURLY:
+        if greeter.pricing == Greeter.Pricing.HOURLY:
             item["detail"] = f"{greeter.hours.normalize():f} h \u00d7 ${greeter.rate}"
         items.append(item)
     defaults = {

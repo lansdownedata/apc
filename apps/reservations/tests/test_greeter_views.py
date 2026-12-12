@@ -180,7 +180,7 @@ def test_owing_is_null_on_a_billing_account_order(client):
     assert _post(client, _add_url(lead), **FORM).json()["owing"] is None
 
 
-def test_a_user_without_payments_access_gets_no_prices(client):
+def test_a_user_without_payments_access_adds_and_edits_a_priced_greeter(client):
     _admin(client)
     lead = _order(status=Lead.Status.BOOKED)
     _paid_plan(lead, BAL.PAID)
@@ -188,29 +188,46 @@ def test_a_user_without_payments_access_gets_no_prices(client):
     client.logout()
     _agent(client)
     body = _post(client, _add_url(lead), **FORM).json()
-    assert body["ok"] and body["owing"] is None
-    assert not {"amount", "rate", "hours", "total"} & set(body["greeter"])
+    assert body["ok"] and body["greeter"]["total"] == "120.00"
+    assert body["owing"] is None  # what is owed is payment state: hidden from them
+    res = _post(
+        client,
+        reverse("order_greeter_update", args=[body["greeter"]["id"]]),
+        **{**FORM, "amount": "95"},
+    )
+    assert res.json()["greeter"]["total"] == "95.00" and res.json()["owing"] is None
+
+
+def test_owing_is_the_whole_remaining_balance_not_just_the_greeter(client):
+    from apps.payments import ledger
+    from apps.payments.models import JournalEntry
+
+    _admin(client)
+    lead = _order(status=Lead.Status.BOOKED)
+    _paid_plan(lead, BAL.PAID)
+    ledger.post_capture(
+        lead=lead,
+        amount=Decimal("40.00"),
+        kind=JournalEntry.Kind.DEPOSIT_CAPTURED,
+        idempotency_key="part-paid",
+    )
+    body = _post(client, _add_url(lead), **FORM).json()
+    assert body["owing"] == "180.00"  # $60 still unpaid on the trip + $120 greeter
+
+
+def test_update_and_remove_refuse_a_draft_order(client):
+    _admin(client)
+    lead = _order()
+    g = GreeterFactory(order_level=True, lead=lead)
+    Lead.objects.filter(pk=lead.pk).update(status=Lead.Status.DRAFT)
+    assert _post(client, reverse("order_greeter_update", args=[g.pk]), **FORM).status_code == 404
+    assert client.post(reverse("order_greeter_remove", args=[g.pk])).status_code == 404
+    assert Greeter.objects.filter(pk=g.pk).exists()
 
 
 def test_anonymous_is_sent_to_sign_in(client):
     lead = _order()
     assert _post(client, _add_url(lead), **FORM).status_code == 302
-
-
-def test_a_user_without_payments_access_cannot_change_the_price(client):
-    lead = _order()
-    g = GreeterFactory(order_level=True, lead=lead, pricing="fixed", amount=Decimal("90"))
-    _agent(client)
-    res = _post(
-        client,
-        reverse("order_greeter_update", args=[g.pk]),
-        pricing="fixed",
-        amount="1",
-        firstName="Cy",
-    )
-    assert res.status_code == 200
-    g.refresh_from_db()
-    assert g.amount == Decimal("90.00") and g.first_name == "Cy"
 
 
 def test_the_order_page_lists_the_greeter_and_offers_add(client):
@@ -236,4 +253,4 @@ def test_the_order_page_lists_the_greeter_and_offers_add(client):
     client.logout()
     _agent(client)
     html = client.get(reverse("order_detail", args=[lead.pk])).content.decode()
-    assert "Ana Diaz" in html and "$120.00" not in html
+    assert "Ana Diaz" in html and "$120.00" in html
