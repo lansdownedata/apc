@@ -70,7 +70,7 @@ SKIPPED_LATE = "Imported from LimoAnywhere after its send time"
 NOT_READY = "Some names still need a decision. Choose them above, then import."
 NEED_BOTH = "Upload both exports: the trip report and the address report."
 NO_ORDER = "No order to attach this greeter to"
-NO_HISTORY = "The order for this greeter is closed history. Add the greeter by hand."
+NO_HISTORY = "The matching order is closed history, so this greeter can't be added to it."
 NOT_SAVED_GREETER = "This greeter couldn't be saved."
 # How far from an imported trip of the same customer a greeter row may be to attach to its
 # order: the grouping rule's gap (`la_group`), a wedding's own.

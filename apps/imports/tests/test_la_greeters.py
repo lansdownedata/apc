@@ -424,7 +424,7 @@ def test_a_future_greeter_never_attaches_to_a_history_order(user):
     run = apply_all(run, user)
     assert (run.rows[0]["outcome"], run.rows[0]["reason"]) == ("error", la_import.NO_HISTORY)
     assert la_import.NO_HISTORY == (
-        "The order for this greeter is closed history. Add the greeter by hand."
+        "The matching order is closed history, so this greeter can't be added to it."
     )
     assert not Greeter.objects.exists()
 
