@@ -281,16 +281,46 @@ def test_a_greeter_tops_up_to_its_total_before_any_trip_overtime():
     assert trip_money.money_for(a).difference == Decimal("250.00")
 
 
-def test_a_cancelled_kept_greeter_keeps_its_booked_share_and_tops_up_no_further():
+def test_a_cancelled_kept_greeter_tops_up_to_its_total_like_a_live_one():
+    """A late cancel whose money is kept stays in the order total, so it stays in the base
+    round too, as a late-cancelled trip does: the money collected for it never falls back
+    into the pool to pay a trip's overtime."""
     lead = _order(S.UNASSIGNED, prepaid="1000.00")
     kept = _greeter(
         lead, on=date(2026, 12, 1), booked="100.00", amount="150.00", cancelled_at=timezone.now()
     )
     live = _greeter(lead, on=date(2026, 12, 2), booked="100.00", amount="150.00")
     assert trip_money.greeter_allocation(lead) == {
-        kept.pk: Decimal("100.00"),
+        kept.pk: Decimal("150.00"),
         live.pk: Decimal("150.00"),
     }
+
+
+def test_a_greeter_paid_by_link_then_kept_keeps_its_money_off_a_trips_overtime():
+    """Final review I4: a greeter added after the balance, paid by the pay link, then
+    cancelled with Keep. Its share stays at its total, the trip's overtime is still owed in
+    full, and the row's kept note shows what the dialog offered to keep."""
+    from apps.accounts.factories import UserFactory
+    from apps.accounts.models import User
+    from apps.payments import services
+    from apps.reservations.greeter_views import order_greeter_context
+
+    lead, a, b, c = paid_three_trip_order()
+    greeter = _greeter(lead, on=a.pickup_date, booked="0.00", amount="150.00")
+    _succeeded(lead, Charge.Kind.BALANCE, "150.00")  # the pay link for the greeter
+    admin = UserFactory(role=User.Role.OWNER_ADMIN)
+    offered = services.greeter_cancel_options(lead, admin)[greeter.pk]["kept"]
+    assert offered == "150.00"
+
+    services.cancel_order_greeter(lead, greeter, user=admin, refund=False, reason="No longer")
+    add_overtime(a, hours=1)
+
+    assert trip_money.greeter_allocation(lead) == {greeter.pk: Decimal("150.00")}
+    assert trip_money.money_for(a).difference == Decimal("300.00")
+    assert trip_money.money_for(b).difference == Decimal("0.00")
+    assert trip_money.money_for(c).difference == Decimal("0.00")
+    [row] = order_greeter_context(Lead.objects.get(pk=lead.pk), admin)["order_greeters"]
+    assert row["cancelNote"] == f"Kept ${offered}"
 
 
 def test_a_reversed_greeter_takes_nothing():

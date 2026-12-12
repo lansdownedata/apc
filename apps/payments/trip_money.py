@@ -156,8 +156,8 @@ def _allocate(
     `booked_total` in the booked pass (its LimoAnywhere money first) and tops up to its full
     `total` in the base-price round; it never joins the refund-hole or overtime rounds, so
     money collected for it never pays a trip's overtime. One cancelled with its money kept
-    keeps its booked share like a late-cancelled trip and tops up no further; a refunded one
-    (revenue Reversed) takes nothing from the pool."""
+    stays in the order total, so it claims like a late-cancelled trip does: booked share and
+    base-price top-up both. A refunded one (revenue Reversed) takes nothing from the pool."""
     from apps.reservations.models import Reservation
 
     lead_ids = {lead.pk for lead in leads}
@@ -238,15 +238,16 @@ def _allocate(
         # was added or repriced): it tops each unsettled, uncancelled trip up to what it
         # still owes, so processing never charges that trip a second time. Three rounds,
         # each in pickup order, so a short pool leaves the gap on the trip that made it:
-        # every base price (and each live order-level greeter's total) first; then the
-        # holes refunds made against a trip (a trip restored without charging back its
-        # refund owes that itself); overtime last, owed by the trip that ran over, never
-        # covered with money collected for a later trip or for a greeter.
+        # every base price (and the total of each order-level greeter still in the order
+        # total, a kept late cancel too) first; then the holes refunds made against a trip
+        # (a trip restored without charging back its refund owes that itself); overtime
+        # last, owed by the trip that ran over, never covered with money collected for a
+        # later trip or for a greeter.
         live = [
             c
             for c in claimants
             if (
-                c.cancelled_at is None and c.revenue_status != reversed_
+                c.revenue_status != reversed_
                 if isinstance(c, Greeter)
                 else c.pk not in frozen and (c.trip_status not in nothing or c.pk in as_live)
             )

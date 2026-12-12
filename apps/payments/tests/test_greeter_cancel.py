@@ -513,7 +513,9 @@ def test_the_order_page_offers_cancel_with_the_greeters_money_to_payments_users(
 
 
 def test_a_cancelled_row_says_what_was_kept_or_refunded_to_payments_users_only():
-    plan = _plan("400.00")
+    # $350 covers the $300 trip and the $50 booked greeter, and nothing else: a kept
+    # greeter tops up like a live one, so a bigger pool would pay the third one too.
+    plan = _plan("350.00")
     _trip(plan.lead)
     _greeter(
         plan.lead,
