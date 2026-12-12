@@ -1,10 +1,11 @@
 import re
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import ROUND_UP, Decimal
+from decimal import ROUND_HALF_UP, ROUND_UP, Decimal
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import dateformat
@@ -468,11 +469,17 @@ class Reservation(TimeStampedModel):
         return base + self.overtime_gratuity
 
     def refresh_extras_total(self) -> Decimal:
-        """Recompute the stored `extras_total` from the rows and save it. Returns the total."""
+        """Recompute the stored `extras_total` from the rows (extras and greeters) and save
+        it. Returns the total."""
         total = sum((e.signed_amount for e in self.extras.all()), Decimal("0.00"))
-        self.extras_total = total.quantize(self._CENTS)
+        self.extras_total = (total + self.greeter_total).quantize(self._CENTS)
         self.save(update_fields=["extras_total", "updated_at"])
         return self.extras_total
+
+    @property
+    def greeter_total(self) -> Decimal:
+        """The trip-level greeters' part of `extras_total`."""
+        return sum((g.total for g in self.greeters.all()), Decimal("0.00")).quantize(self._CENTS)
 
     @property
     def line_total(self) -> Decimal:
@@ -1112,6 +1119,138 @@ class TripExtra(TimeStampedModel):
     def delete(self, *args, **kwargs):
         result = super().delete(*args, **kwargs)
         self.reservation.refresh_extras_total()
+        return result
+
+
+class Greeter(TimeStampedModel):
+    """A priced, staffed greeter on a trip or on a whole order (spec 2026-12-11).
+
+    `reservation` set = trip-level: it rides that trip's `extras_total` and so its
+    `line_total`. Null = order-level: it is its own line on the order, with the booking,
+    revenue and cancellation fields a trip carries, which are blank on a trip greeter
+    (`greeter_order_fields_only_on_order`). A greeter never changes level."""
+
+    class Pricing(models.TextChoices):
+        FIXED = "fixed", "Fixed price"
+        HOURLY = "hourly", "Hourly"
+
+    lead = models.ForeignKey("leads.Lead", related_name="greeters", on_delete=models.CASCADE)
+    reservation = models.ForeignKey(
+        Reservation, related_name="greeters", null=True, blank=True, on_delete=models.CASCADE
+    )
+    pricing = models.CharField(max_length=10, choices=Pricing.choices, default=Pricing.FIXED)
+    amount = MoneyField()
+    rate = MoneyField()
+    hours = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    first_name = models.CharField(max_length=80, blank=True)
+    last_name = models.CharField(max_length=80, blank=True)
+    email = models.EmailField(blank=True)
+    mobile = models.CharField(max_length=32, blank=True)  # E.164
+    notes = models.CharField(max_length=255, blank=True)
+    # Order-level only (blank on a trip greeter): when and where they meet, and the money
+    # state a trip carries on its own row.
+    service_date = models.DateField(null=True, blank=True)
+    start_time = models.TimeField(null=True, blank=True)
+    timezone = models.CharField(max_length=64, blank=True)
+    booked_total = MoneyField()
+    revenue_status = models.CharField(
+        max_length=20,
+        choices=Reservation.RevenueStatus.choices,
+        default=Reservation.RevenueStatus.DEFERRED,
+    )
+    recognized_at = models.DateTimeField(null=True, blank=True)
+    recognized_amount = MoneyField()
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="+",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    cancel_refund = MoneyField()
+    # Its share of money paid in LimoAnywhere before the order came in (APC-146).
+    paid_outside_amount = MoneyField()
+    imported_run = models.ForeignKey(
+        "imports.ImportRun",
+        related_name="imported_greeters",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    la_confirmation = models.CharField(max_length=64, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="+",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+
+    class Meta:
+        ordering = ("pk",)
+        constraints = [
+            models.CheckConstraint(
+                name="greeter_order_fields_only_on_order",
+                condition=models.Q(reservation__isnull=True)
+                | models.Q(
+                    service_date__isnull=True,
+                    start_time__isnull=True,
+                    timezone="",
+                    booked_total=0,
+                    revenue_status="deferred",
+                    cancelled_at__isnull=True,
+                    cancel_refund=0,
+                    paid_outside_amount=0,
+                ),
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"Greeter {self.person_name or '(unassigned)'} ({self.total})"
+
+    @property
+    def total(self) -> Decimal:
+        """The one place a greeter's price is computed: no gratuity, no discount."""
+        if self.pricing == self.Pricing.HOURLY:
+            raw = Decimal(self.rate or 0) * Decimal(self.hours or 0)
+        else:
+            raw = Decimal(self.amount or 0)
+        return raw.quantize(Reservation._CENTS, rounding=ROUND_HALF_UP)
+
+    @property
+    def is_order_level(self) -> bool:
+        return self.reservation_id is None
+
+    @property
+    def person_name(self) -> str:
+        return f"{self.first_name} {self.last_name}".strip()
+
+    @property
+    def is_assigned(self) -> bool:
+        return any((self.first_name, self.last_name, self.email, self.mobile))
+
+    def clean(self) -> None:
+        if self.reservation_id is not None and self.reservation.lead_id != self.lead_id:
+            raise ValidationError({"reservation": "The trip must belong to the same order."})
+        if self.pk:
+            was_trip_level = (
+                Greeter.objects.filter(pk=self.pk, reservation__isnull=False).only("pk").exists()
+            )
+            if was_trip_level != (self.reservation_id is not None):
+                raise ValidationError("A greeter cannot move between a trip and the order.")
+
+    def save(self, *args, skip_refresh: bool = False, **kwargs) -> None:
+        """Keeps the trip's `extras_total` current. `skip_refresh` is for a writer that
+        saves several rows and refreshes once."""
+        super().save(*args, **kwargs)
+        if self.reservation_id is not None and not skip_refresh:
+            self.reservation.refresh_extras_total()
+
+    def delete(self, *args, **kwargs):
+        result = super().delete(*args, **kwargs)
+        if self.reservation_id is not None:
+            self.reservation.refresh_extras_total()
         return result
 
 

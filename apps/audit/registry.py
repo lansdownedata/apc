@@ -127,6 +127,21 @@ def _extra_label(extra: Model) -> str:
     return f"{extra.label or extra.get_kind_display()} {display.money(extra.amount)}"
 
 
+def _greeter_parents(greeter: Model) -> dict:
+    """Filed on its order, and on its trip when it has one."""
+    parents = {"order_id": greeter.lead_id}
+    if greeter.reservation_id is not None:
+        parents["trip_id"] = greeter.reservation_id
+    return parents
+
+
+def _greeter_label(greeter: Model) -> str:
+    kind = "hourly" if greeter.pricing == "hourly" else "fixed"
+    person = greeter.person_name
+    head = f"Greeter ({kind}, {display.money(greeter.total)})"
+    return f"{head}: {person}" if person else head
+
+
 def _assignment_label(assignment: Model) -> str:
     return "In-house assignment" if assignment.driver_id else "Vendor assignment"
 
@@ -235,6 +250,12 @@ SPECS: list[ModelSpec] = [
         exclude=("created_by",),
         parents=_trip_child_parents,
         label=_extra_label,
+    ),
+    ModelSpec(
+        model="reservations.Greeter",
+        exclude=("created_by", "la_confirmation", "imported_run"),
+        parents=_greeter_parents,
+        label=_greeter_label,
     ),
     ModelSpec(
         model="dispatch.Assignment",
