@@ -134,6 +134,8 @@ class TouchPoint(TimeStampedModel):
         CARD_PAYMENT_RECEIPT = "card_payment_receipt", "Card payment receipt"
         REFUND_NOTICE = "refund_notice", "Refund notice"
         TRIP_CANCELLED_CUSTOMER = "trip_cancelled_customer", "Trip cancelled (customer)"
+        # A booked order's greeter got a person (greeter add-on, 2026-12-12).
+        GREETER_ASSIGNED = "greeter_assigned", "Greeter assigned"
 
     class Status(models.TextChoices):
         SCHEDULED = "scheduled", "Scheduled"

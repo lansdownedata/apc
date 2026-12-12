@@ -8,6 +8,7 @@ from django.views.decorators.http import require_POST
 from apps.leads.models import Lead
 from apps.notifications.models import Notification, mark_all_read
 from apps.payments import reports as payment_reports
+from apps.reservations.greeters import ORDER_GREETERS
 
 
 @login_required
@@ -21,7 +22,7 @@ def dashboard(request):
     }
     recent = (
         leads.select_related("contact", "assigned_agent")
-        .prefetch_related("reservations")
+        .prefetch_related("reservations", ORDER_GREETERS)
         .order_by("-created_at")[:8]
     )
     alerts = (

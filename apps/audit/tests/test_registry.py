@@ -35,8 +35,12 @@ from apps.leads.models import Lead, LeadContact
 from apps.payments.factories import ChargeFactory, PaymentPlanFactory
 from apps.payments.models import AffiliatePayable, Charge, PaymentPlan
 from apps.planners.models import PlannerAccount, PlannerRequest
-from apps.reservations.factories import ReservationFactory, TripExtraFactory
-from apps.reservations.models import Reservation, TripExtra
+from apps.reservations.factories import (
+    GreeterFactory,
+    ReservationFactory,
+    TripExtraFactory,
+)
+from apps.reservations.models import Greeter, Reservation, TripExtra
 from apps.vendors.factories import (
     VendorDocumentFactory,
     VendorDriverFactory,
@@ -107,6 +111,9 @@ CASES: dict[str, Case] = {
     "accounts.User": Case(UserFactory, ("phone", "+15715550142"), ("last_login", timezone.now)),
     "reservations.TripExtra": Case(
         TripExtraFactory, ("label", "Parking"), ("created_by", UserFactory)
+    ),
+    "reservations.Greeter": Case(
+        GreeterFactory, ("notes", "Meet at door 4"), ("created_by", UserFactory)
     ),
     "dispatch.Assignment": Case(
         AssignmentFactory, ("note", "Call on arrival"), ("gnet_transaction_id", "tx-9")
@@ -354,6 +361,7 @@ MINIMAL: dict[str, Callable[[], Model]] = {
     "accounts.User": User,
     "reservations.Reservation": Reservation,
     "reservations.TripExtra": TripExtra,
+    "reservations.Greeter": Greeter,
     "dispatch.Assignment": Assignment,
     "leads.Lead": Lead,
     "leads.LeadContact": LeadContact,

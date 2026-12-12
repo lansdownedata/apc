@@ -1,7 +1,7 @@
 """Missing PO report (spec 2026-12-02 §8.3): booked orders on a PO-required group with no
 PO, split into trips already done (money stuck) and upcoming ones."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
 import pytest
@@ -289,3 +289,146 @@ def test_registered():
     assert report.filters == (("problem", "Trips done"), ("ok", "Upcoming"))
     assert sum(c.visible for c in report.columns) == 4
     assert "—" not in report.description
+
+
+# --- order-level greeters (spec 2026-12-11): each its own row, never inside a trip ---
+
+
+def _greeter(lead, days, *, amount=150, **kw):
+    from apps.reservations.factories import GreeterFactory
+
+    return GreeterFactory(
+        order_level=True,
+        lead=lead,
+        amount=amount,
+        service_date=TODAY + timedelta(days=days),
+        start_time=time(14, 0),
+        timezone="America/Los_Angeles",
+        **kw,
+    )
+
+
+def _by_id(rows):
+    return {r.id: r for r in rows}
+
+
+def test_an_order_greeter_is_its_own_row_beside_the_order():
+    lead = _order((5, "400", Status.ASSIGNED))
+    greeter = _greeter(lead, 6)
+    rows = _by_id(_rows())
+    order, own = rows[str(lead.pk)], rows[f"greeter-{greeter.pk}"]
+    # The trip row keeps to the trips; the order total is the whole order on both.
+    assert order.sort["amount"] == Decimal("400.00")
+    assert order.cells["order_total"] == own.cells["order_total"] == "$550.00"
+    assert own.cells["order"] == f"{lead.quote_no} · {lead.contact.name} · $150.00"
+    assert own.cells["trips"] == "Greeter · Ana Diaz"
+    assert own.cells["pickup"] == "Dec 8, 14:00 PST"
+    assert own.cells["group"] == order.cells["group"]
+    assert own.cells["invoice_email"] == order.cells["invoice_email"]
+    assert (own.status, own.problem, own.tags) == ("Upcoming", False, frozenset({"ok"}))
+    assert own.sort["amount"] == Decimal("150.00")
+    assert own.pickup_date == TODAY + timedelta(days=6)
+    assert own.url == reverse("order_detail", args=[lead.pk])
+
+
+def test_a_greeter_whose_day_has_passed_is_money_stuck():
+    lead = _order((-3, "400", Status.DONE))
+    greeter = _greeter(lead, -2, first_name="", last_name="")
+    own = _by_id(_rows())[f"greeter-{greeter.pk}"]
+    assert (own.status, own.problem, own.overdue) == ("Done, can't invoice", True, True)
+    assert own.sort["amount"] == Decimal("150.00")
+    assert own.sort["done_first"] == TODAY - timedelta(days=2)
+    assert own.cells["trips"] == "Greeter"
+
+
+def test_an_invoiced_greeter_lists_at_zero_like_an_invoiced_trip():
+    lead = _order((-3, "400", Status.DONE))
+    greeter = _greeter(lead, -2)
+    InvoiceLineFactory(reservation=None, greeter=greeter)
+    own = _by_id(_rows())[f"greeter-{greeter.pk}"]
+    assert own.problem and own.sort["amount"] == Decimal("0.00")
+
+
+def test_a_kept_late_cancel_is_done_and_a_refunded_greeter_is_gone():
+    lead = _order((5, "400", Status.ASSIGNED))
+    kept = _greeter(lead, 3, cancelled_at=NOW)
+    _greeter(lead, 4, cancelled_at=NOW, revenue_status=Reservation.RevenueStatus.REVERSED)
+    rows = _by_id(_rows())
+    assert set(rows) == {str(lead.pk), f"greeter-{kept.pk}"}
+    own = rows[f"greeter-{kept.pk}"]
+    assert own.problem and own.sort["amount"] == Decimal("150.00")
+    assert own.cells["trips"] == "Greeter"  # a cancelled greeter is never named
+    assert rows[str(lead.pk)].cells["order_total"] == "$550.00"
+
+
+def test_a_trip_greeter_stays_inside_its_trip_row():
+    from apps.reservations.factories import GreeterFactory
+
+    lead = _order((5, "400", Status.ASSIGNED))
+    GreeterFactory(reservation=lead.made[0], amount=60)
+    (row,) = _rows()
+    assert row.id == str(lead.pk)
+    assert row.sort["amount"] == Decimal("460.00")
+
+
+def test_a_greeter_row_follows_its_own_date_into_the_range():
+    lead = _order((70, "400", Status.ASSIGNED))  # after the range
+    inside = _greeter(lead, 5)
+    _greeter(lead, 71)  # after it too
+    assert [r.id for r in _rows()] == [f"greeter-{inside.pk}"]
+
+
+def test_a_greeter_on_an_order_with_a_po_or_no_po_rule_is_not_listed():
+    _greeter(_order((5, "400", Status.ASSIGNED), po="PO-1"), 6)
+    _greeter(_order((5, "400", Status.ASSIGNED), group=_group(po_required=False)), 6)
+    assert _rows() == []
+
+
+def test_the_card_counts_orders_not_rows():
+    lead = _order((-3, "400", Status.DONE))
+    _greeter(lead, -2)
+    card = reports.missing_po_card(_rows(), RANGE, NOW)
+    assert card.visual["a"] == {"label": "Trips done", "amount": Decimal("550.00"), "orders": 1}
+    assert card.big == "$550"
+
+
+def test_greeters_keep_the_query_count_flat():
+    def make(n):
+        for i in range(n):
+            lead = _order((-2 - i, "100", Status.DONE), (4 + i, "100", Status.ASSIGNED))
+            _greeter(lead, 3 + i)
+            InvoiceLineFactory(reservation=None, greeter=_greeter(lead, -1))
+
+    make(2)
+    with CaptureQueriesContext(connection) as few:
+        assert len(_rows()) == 6
+    make(4)
+    with CaptureQueriesContext(connection) as many:
+        assert len(_rows()) == 18
+    assert len(many.captured_queries) == len(few.captured_queries)
+
+
+def test_the_export_lists_the_greeter_row(client):
+    from apps.accounts.factories import UserFactory
+    from apps.accounts.models import User
+
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+    lead = _order((5, "400", Status.ASSIGNED))
+    _greeter(lead, 6)
+    export = client.get(
+        reverse("report_export", args=["missing-po"]), {"format": "csv", "preset": "p30n60"}
+    )
+    body = export.content.decode("utf-8-sig")
+    assert "Greeter · Ana Diaz" in body
+    assert f"{lead.quote_no} · {lead.contact.name} · $150.00" in body
+
+
+def test_a_greeter_row_reads_the_business_calendar_like_its_order_row():
+    """1 AM Dec 3 in New York is still Dec 2 in Los Angeles: an order row already counts a
+    Dec 2 trip as past, so a Dec 2 greeter is past too, whatever its own zone says."""
+    late = datetime(2026, 12, 3, 6, 0, tzinfo=UTC)
+    lead = _order((5, "400", Status.ASSIGNED))
+    greeter = _greeter(lead, 0)
+    rows = reports.missing_po_rows(resolve({"preset": "p30n60"}, "p30n60", TODAY), late)
+    own = _by_id(rows)[f"greeter-{greeter.pk}"]
+    assert (own.status, own.problem, own.overdue) == ("Done, can't invoice", True, True)

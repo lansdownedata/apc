@@ -762,6 +762,18 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
               </div>
             </div>
 
+            {% comment %} Greeters (spec 2026-12-11): flat lines on the trip, priced fixed or by the hour, no gratuity or discount. The person is optional; they can be named later. {% endcomment %}
+            <div class="mt-3" data-greeters>
+              <div class="text-[12px] font-semibold text-muted uppercase tracking-wide">Greeter</div>
+              <template x-for="(g, i) in draft.greeters" :key="g.uid">
+                {% include "reservations/_greeter_form.html" with removable=1 %}
+              </template>
+              <div class="mt-2">
+                <button type="button" @click="addGreeter()" data-add-greeter
+                  class="rounded-full ring-1 ring-line px-2.5 py-1 text-[11.5px] font-semibold text-muted transition-colors hover:text-ink hover:ring-gold focus-gold">+ Add greeter</button>
+              </div>
+            </div>
+
             <div class="mt-3 pt-3 border-t border-line">
               <div x-show="resTravel(draft) > 0 || resGarage(draft) > 0" x-cloak class="mb-1 flex items-center justify-between">
                 <span class="text-[12px] text-muted">Base fare</span>
@@ -796,15 +808,23 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
               <span class="text-[12px] text-muted">Extras</span>
               <span class="text-[13px] font-medium text-ink num" x-text="money2(resExtras(draft))"></span>
             </div>
+            <div x-show="resGreeters(draft) > 0" x-cloak class="mt-1 flex items-center justify-between">
+              <span class="text-[12px] text-muted">Greeters</span>
+              <span class="text-[13px] font-medium text-ink num" x-text="money2(resGreeters(draft))"></span>
+            </div>
             <div class="mt-1 flex items-center justify-between">
               <span class="text-[12.5px] text-muted">Line total</span>
               <span class="font-display text-[20px] font-semibold text-ink num" x-text="money(resTotal(draft))"></span>
             </div>
-            {% comment %} The margin calculator's answer, always on screen while quoting. Internal only. {% endcomment %}
+            {% comment %} The margin calculator's answer, always on screen while quoting. Internal only. A greeter is ours to sell: its pay is a cost here and its price part of what we keep. {% endcomment %}
             <div x-show="resSubtotal(draft) > 0" x-cloak class="mt-3 pt-3 border-t border-line">
               <div class="flex items-center justify-between">
                 <span class="text-[12px] text-muted">Vendor pay</span>
                 <span class="text-[13px] font-medium text-ink num" x-text="money2(vendorPay(draft))"></span>
+              </div>
+              <div x-show="resGreeterPay(draft) > 0" x-cloak class="mt-1 flex items-center justify-between" data-greeter-pay>
+                <span class="text-[12px] text-muted">Greeter pay</span>
+                <span class="text-[13px] font-medium text-ink num" x-text="money2(resGreeterPay(draft))"></span>
               </div>
               <div x-show="resGratuity(draft) + resExtras(draft) > 0" class="mt-1 flex items-center justify-between">
                 <span class="text-[12px] text-muted">Gratuity and extras (passed through)</span>

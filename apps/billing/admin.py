@@ -123,8 +123,8 @@ class QboAccountMappingAdmin(admin.ModelAdmin):
 class InvoiceLineInline(admin.TabularInline):
     model = InvoiceLine
     extra = 0
-    fields = ("reservation", "description", "amount")
-    readonly_fields = ("reservation", "description", "amount")
+    fields = ("reservation", "greeter", "description", "amount")
+    readonly_fields = ("reservation", "greeter", "description", "amount")
     can_delete = False
 
     def has_add_permission(self, request, obj=None):

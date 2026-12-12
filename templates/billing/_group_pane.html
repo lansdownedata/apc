@@ -1,7 +1,8 @@
 {% load humanize %}
 {% comment %}
-  Customer Billing, right (APC-106): the picked group's ready trips, all ticked; the invoice
-  fields; what QuickBooks will get, line by line; then the group's open invoices.
+  Customer Billing, right (APC-106): the picked group's ready trips, then its ready order
+  greeters (spec 2026-12-11), all ticked; the invoice fields; what QuickBooks will get, line
+  by line (a trip's greeters as lines of their own); then the group's open invoices.
 {% endcomment %}
 <div class="flex-1 flex flex-col min-h-0" x-data="invoiceDraft('billing-draft', '{% if user.has_payments_access %}{% url 'billing_invoice_create' group.pk %}{% endif %}')">
   <div class="sm:hidden px-4 pt-3"><button type="button" class="text-[12.5px] font-semibold text-muted hover:text-ink focus-gold" @click="shown = null"><i class="ti ti-arrow-left" aria-hidden="true"></i> Back to the list</button></div>
@@ -12,19 +13,32 @@
   </div>
 
   <div class="overflow-y-auto min-h-0 flex-1 text-[13px]">
-    {% if trips %}
+    {% if trips or greeters %}
     <fieldset class="border-b border-line">
-      <legend class="sr-only">Trips to put on the invoice</legend>
+      <legend class="sr-only">Trips and greeters to put on the invoice</legend>
       {% for t in trips %}
       <label class="flex items-start gap-3 px-4 sm:px-6 py-3 border-b border-line/70 last:border-b-0 cursor-pointer hover:bg-surface2">
-        <input type="checkbox" class="mt-1 accent-gold focus-gold" value="{{ t.pk }}" x-model.number="picked" aria-label="Put trip #{{ t.reference }} on the invoice">
+        <input type="checkbox" class="mt-1 accent-gold focus-gold" value="t{{ t.pk }}" x-model="picked" aria-label="Put trip #{{ t.reference }} on the invoice">
         <span class="min-w-0 flex-1">
           <span class="flex items-baseline gap-2">
             <span class="font-mono2 text-[12px] font-semibold text-goldd num shrink-0">#{{ t.reference }}</span>
             <span class="font-semibold text-ink truncate flex-1">{{ t.route_short }}</span>
-            <span class="num font-semibold text-ink shrink-0">${{ t.line_total|floatformat:2|intcomma }}</span>
+            <span class="num font-semibold text-ink shrink-0">${{ t.billable|floatformat:2|intcomma }}</span>
           </span>
-          <span class="block text-[11.5px] text-muted num truncate">{% if t.trip_type == 'hourly' %}Hourly, {{ t.billed_hours|floatformat:"-2" }} hrs{% else %}Transfer{% endif %}{% if t.vehicle %} · {{ t.vehicle.name }}{% endif %} · {{ t.pickup_date|date:"D M j" }}</span>
+          <span class="block text-[11.5px] text-muted num truncate">{% if t.trip_type == 'hourly' %}Hourly, {{ t.billed_hours|floatformat:"-2" }} hrs{% else %}Transfer{% endif %}{% if t.vehicle %} · {{ t.vehicle.name }}{% endif %} · {{ t.pickup_date|date:"D M j" }}{% if t.greeter_total > 0 %} · with greeter{% endif %}</span>
+        </span>
+      </label>
+      {% endfor %}
+      {% for g, description, amount in greeter_lines %}
+      <label class="flex items-start gap-3 px-4 sm:px-6 py-3 border-b border-line/70 last:border-b-0 cursor-pointer hover:bg-surface2">
+        <input type="checkbox" class="mt-1 accent-gold focus-gold" value="g{{ g.pk }}" x-model="picked" aria-label="Put the greeter on {{ g.service_date|date:'D M j' }} on the invoice">
+        <span class="min-w-0 flex-1">
+          <span class="flex items-baseline gap-2">
+            <span class="font-mono2 text-[12px] font-semibold text-goldd shrink-0">Greeter</span>
+            <span class="font-semibold text-ink truncate flex-1">{{ g.lead.quote_no }}</span>
+            <span class="num font-semibold text-ink shrink-0">${{ amount|floatformat:2|intcomma }}</span>
+          </span>
+          <span class="block text-[11.5px] text-muted num truncate">{{ g.service_date|date:"D M j" }}{% if g.cancelled_at %} · cancelled, still owed{% elif g.person_name %} · {{ g.person_name }}{% endif %}</span>
         </span>
       </label>
       {% endfor %}
@@ -52,9 +66,9 @@
         </div>
       </div>
       <div class="mt-4 flex flex-wrap items-center gap-3">
-        <span class="text-[12.5px] text-muted num" x-text="summary">{{ trips|length }} of {{ trips|length }} selected</span>
+        <span class="text-[12.5px] text-muted num" x-text="summary">{{ pane_count }} of {{ pane_count }} selected</span>
         <button type="button" class="ml-auto btn-gold text-[13px] font-semibold px-4 py-2 rounded-lg focus-gold disabled:opacity-50 disabled:cursor-not-allowed"
-                :disabled="busy || picked.length === 0" @click="create()" x-text="createLabel">Create invoice from {{ trips|length }} trip{{ trips|length|pluralize }}</button>
+                :disabled="busy || picked.length === 0" @click="create()" x-text="createLabel">Create invoice from {% if trips %}{{ trips|length }} trip{{ trips|length|pluralize }}{% endif %}{% if trips and greeters %} and {% endif %}{% if greeters %}{{ greeters|length }} greeter{{ greeters|length|pluralize }}{% endif %}</button>
       </div>
     </div>
     {% else %}
@@ -64,10 +78,18 @@
     <section class="px-4 sm:px-6 py-4 border-b border-line" aria-labelledby="qbo-preview-h">
       <h3 id="qbo-preview-h" class="text-[13px] font-semibold text-ink mb-2">How it reaches QuickBooks</h3>
       <div class="grid gap-3">
-        {% for t, description in trip_lines %}
-        <div class="flex items-start gap-3" x-show="isPicked({{ t.pk }})">
+        {% for t, lines in trip_lines %}
+        {% for description, amount in lines %}
+        <div class="flex items-start gap-3" x-show="isPicked('t{{ t.pk }}')">
           <p class="flex-1 min-w-0 text-[12.5px] text-ink whitespace-pre-line break-words">{{ description }}</p>
-          <span class="num text-[12.5px] font-semibold text-ink shrink-0">${{ t.line_total|floatformat:2|intcomma }}</span>
+          <span class="num text-[12.5px] font-semibold text-ink shrink-0">${{ amount|floatformat:2|intcomma }}</span>
+        </div>
+        {% endfor %}
+        {% endfor %}
+        {% for g, description, amount in greeter_lines %}
+        <div class="flex items-start gap-3" x-show="isPicked('g{{ g.pk }}')">
+          <p class="flex-1 min-w-0 text-[12.5px] text-ink whitespace-pre-line break-words">{{ description }}</p>
+          <span class="num text-[12.5px] font-semibold text-ink shrink-0">${{ amount|floatformat:2|intcomma }}</span>
         </div>
         {% endfor %}
         <div class="flex items-center gap-3 pt-2 border-t border-line/70">
@@ -75,12 +97,12 @@
           <span class="num text-[13px] font-semibold text-ink" x-text="totalLabel"></span>
         </div>
       </div>
-      <p class="mt-3 text-[12px] text-muted">Need several invoices? Select some trips, create, then select the rest. A trip can only be on one invoice.</p>
+      <p class="mt-3 text-[12px] text-muted">Need several invoices? Select some trips, create, then select the rest. A trip or greeter can only be on one invoice; a trip's greeter goes with it.</p>
     </section>
     {% else %}
     <div class="px-4 sm:px-6 py-8 text-center border-b border-line">
       <i class="ti ti-circle-check text-[22px] block mb-1 text-emerald-600" aria-hidden="true"></i>
-      <p class="text-[13px] text-muted">No trips for {{ group.name }} are ready to invoice{% if filters.q or filters.date_from or filters.date_to %} in these filters{% endif %}.</p>
+      <p class="text-[13px] text-muted">Nothing for {{ group.name }} is ready to invoice{% if filters.q or filters.date_from or filters.date_to %} in these filters{% endif %}.</p>
     </div>
     {% endif %}
 

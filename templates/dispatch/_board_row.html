@@ -52,6 +52,7 @@ client sort must order trips in different zones by when they actually run.
   <td class="min-w-[124px] px-3 text-ink">
     {{ trip.lead.contact.name }}
     {% if trip.customer_confirmed_at %}<i class="ti ti-circle-check-filled text-[13px] text-emerald-600 align-middle ml-0.5" title="Confirmed {{ trip.customer_confirmed_at|trip_clock:trip }}"></i>{% endif %}
+    {% include "components/greeter_marker.html" with trip=trip compact=1 %}
   </td>
 
   {# PAX #}

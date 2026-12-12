@@ -342,7 +342,8 @@ def test_query_count_does_not_grow_with_the_number_of_trips(client, planner):
         _driver(t)
     TaskConfig.load()  # the singleton's first-ever read is an insert; not the page's cost
     assert _queries(client, big) == _queries(client, small)
-    assert _queries(client, big) <= 12
+    # 12, plus one read of the order's greeters (spec 2026-12-11), whatever their number.
+    assert _queries(client, big) <= 13
 
 
 # --- which orders a planner sees, and when the schedule shows (Moe, 2026-10-25) ----------

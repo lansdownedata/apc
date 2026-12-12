@@ -2226,11 +2226,14 @@ def test_vehicle_and_airline_dropdowns_escape_the_modal(client, agent, field_id)
 
 
 def test_price_box_shows_gratuity_and_extras_between_vendor_pay_and_you_keep():
-    """The margin box must add up to the line total: vendor pay + passed through + you keep."""
+    """The margin box must add up to the line total: vendor pay + greeter pay + passed
+    through + you keep. A greeter's price is in what we keep, its pay a cost (Task 12)."""
     src = EDITOR.read_text()
     vendor = src.index("Vendor pay")
     keep = src.index("You keep")
+    greeter = src.index(">Greeter pay<")
     label = src.index("Gratuity and extras (passed through)")
-    assert vendor < label < keep
-    assert 'x-show="resGratuity(draft) + resExtras(draft) > 0"' in src[vendor:label]
+    assert vendor < greeter < label < keep
+    assert 'x-text="money2(resGreeterPay(draft))"' in src[greeter:label]
+    assert 'x-show="resGratuity(draft) + resExtras(draft) > 0"' in src[greeter:label]
     assert 'x-text="money2(resGratuity(draft) + resExtras(draft))"' in src[label:keep]

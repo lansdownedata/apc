@@ -125,6 +125,22 @@ VIEWS: tuple[View, ...] = (
         _kind("affiliate_payable_approved"),
     ),
     View("pending_payments", "Affiliate payments pending", "Money", _kind("affiliate_paid")),
+    # Greeter bills have no task: each line opens Needs vendor bill narrowed to its own kind,
+    # which lists the same queryset it counts (`processing.greeter_bill_queryset`).
+    View(
+        "greeter_bills",
+        "Greeter invoices missing",
+        "Money",
+        (("view", "bills"), ("kind", "greeter")),
+        "processing",
+    ),
+    View(
+        "greeter_payments",
+        "Greeter payments pending",
+        "Money",
+        (("view", "bills"), ("kind", "greeter_pending")),
+        "processing",
+    ),
     *(
         View(f"overdue_{value}", label, OVERDUE_GROUP, (("department", value), ("due", "overdue")))
         for value, label in Department.choices
@@ -139,12 +155,12 @@ _BACKLOG = {view.backlog_kind: view.backlog_key for view in VIEWS if view.backlo
 
 
 def counts(now=None) -> dict[str, int]:
-    """Every view's open count. Five queries, whatever the volume."""
+    """Every view's open count. Seven queries, whatever the volume."""
     return _measure(now or timezone.now())[0]
 
 
 def _measure(now) -> tuple[dict[str, int], dict[str, int]]:
-    """(each view's count, each dispatch view's backlog) from the same five queries."""
+    """(each view's count, each dispatch view's backlog) from the same seven queries."""
     out = {view.key: 0 for view in VIEWS}
     backlog = dict.fromkeys(_BACKLOG.values(), 0)
 
@@ -173,11 +189,17 @@ def _measure(now) -> tuple[dict[str, int], dict[str, int]]:
         if f"overdue_{department}" in out:
             out[f"overdue_{department}"] += overdue
 
-    unpaid = AffiliatePayable.objects.exclude(status=AffiliatePayable.Status.PAID).aggregate(
-        missing=Count(
-            "pk", filter=Q(status=AffiliatePayable.Status.DRAFT, invoice_amount__isnull=True)
-        ),
-        pending=Count("pk", filter=Q(status=AffiliatePayable.Status.APPROVED)),
+    # The two affiliate views drill into tasks, which exist per farm-out assignment: count
+    # only those payables, so the number matches the list. Greeter bills count on their own.
+    unpaid = (
+        AffiliatePayable.objects.filter(assignment__isnull=False)
+        .exclude(status=AffiliatePayable.Status.PAID)
+        .aggregate(
+            missing=Count(
+                "pk", filter=Q(status=AffiliatePayable.Status.DRAFT, invoice_amount__isnull=True)
+            ),
+            pending=Count("pk", filter=Q(status=AffiliatePayable.Status.APPROVED)),
+        )
     )
     out["missing_invoices"] = unpaid["missing"]
     out["pending_payments"] = unpaid["pending"]
@@ -186,6 +208,9 @@ def _measure(now) -> tuple[dict[str, int], dict[str, int]]:
     from apps.reservations import processing
 
     out["open_issues"] = processing.issue_trip_count()
+    greeters = processing.greeter_kind_counts()
+    out["greeter_bills"] = greeters["greeter"]
+    out["greeter_payments"] = greeters["greeter_pending"]
     return out, backlog
 
 
@@ -243,7 +268,7 @@ def dashboard(now=None) -> dict:
     other views already count — and, for the dispatch views, counts only what the monitor
     has flagged as close to pickup: it is the "needs someone today" number, and one
     uncovered trip three weeks out is open on three dispatch checks at once.
-    Six queries (five to measure, one for the trend).
+    Eight queries (seven to measure, one for the trend).
     """
     now = now or timezone.now()
     today = timezone.localdate(now)

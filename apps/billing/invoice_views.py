@@ -1,6 +1,7 @@
 """Customer Billing (APC-106, spec 2026-10-25 §7): processed trips billed to an account,
-gathered into invoices one line per trip. Accounts and groups on the left, the picked
-group's ready trips and open invoices on the right.
+gathered into invoices one line per trip, and one per greeter (spec 2026-12-11). Accounts and
+groups on the left, the picked group's ready trips and greeters and open invoices on the
+right.
 
 Reads are open to staff; creating, editing and voiding an invoice need payments access.
 """
@@ -69,6 +70,16 @@ def _billing_url(group_id: int, invoice_id: int, request: HttpRequest) -> str:
     return f"{reverse('billing')}?{urlencode(query)}"
 
 
+def _preview(trip) -> tuple:
+    """A ready trip as the QuickBooks preview lists it: the trip, then its lines (the trip's
+    own, then each of its greeters'), each `(description, amount)` as the invoice will bill
+    them (`invoices.split_trip`)."""
+    own, parts = invoices.split_trip(trip)
+    lines = [(invoices.line_description(trip), own)]
+    lines += [(invoices.greeter_line_description(g), amount) for g, amount in parts]
+    return trip, lines
+
+
 def _due_rule(rule: terms.TermRule) -> dict:
     """The due rule as the pane's JS reads it to recompute the due date when the invoice
     date changes (templates/billing/list.html mirrors `TermRule.due`)."""
@@ -94,9 +105,14 @@ def billing_list(request: HttpRequest) -> HttpResponse:
     pane: dict = {}
     if group is not None:
         trips = invoices.group_ready_trips(group, filters)
+        # What each will bill, net of money paid outside, as the invoice reads it.
+        for trip in trips:
+            trip.billable = invoices.billable_amount(trip)
+        greeters = invoices.group_ready_greeters(group, filters)
         term = terms.resolve(group.effective_terms)
         rule = term.rule or terms.TermRule("STANDARD", days=terms.UNKNOWN_DAYS)
         pos = [(t.lead.po_number or "").strip() for t in trips]
+        greeter_pos = [(g.lead.po_number or "").strip() for g in greeters]
         connected = qbo.is_connected()
         start = qbo_invoices.customer_docs_from() if connected else None
         synced = {"connected": connected, "start": start}
@@ -106,17 +122,27 @@ def billing_list(request: HttpRequest) -> HttpResponse:
         _with_corrections(open_rows + waiting, config)
         pane = {
             "trips": trips,
-            "trip_lines": [(t, invoices.line_description(t)) for t in trips],
+            "greeters": greeters,
+            "pane_count": len(trips) + len(greeters),
+            "trip_lines": [_preview(t) for t in trips],
+            "greeter_lines": [
+                (g, invoices.greeter_line_description(g), invoices.greeter_amount(g))
+                for g in greeters
+            ],
             "terms_label": term.label,
             "due_preview": rule.due(today),
-            "default_po": pos[0] if pos else "",
-            "mixed_po": len({po for po in pos if po}) > 1,
+            "default_po": (pos + greeter_pos)[0] if trips or greeters else "",
+            "mixed_po": len({po for po in pos + greeter_pos if po}) > 1,
             "invoices": open_rows,
             "voids_waiting": waiting,
             "draft": {
                 "trips": [
-                    {"id": t.pk, "amount": f"{t.line_total:.2f}", "po": po}
+                    {"id": t.pk, "amount": f"{t.billable:.2f}", "po": po}
                     for t, po in zip(trips, pos, strict=True)
+                ],
+                "greeters": [
+                    {"id": g.pk, "amount": f"{invoices.greeter_amount(g):.2f}", "po": po}
+                    for g, po in zip(greeters, greeter_pos, strict=True)
                 ],
                 "dueRule": _due_rule(rule),
                 "today": today.isoformat(),
@@ -137,7 +163,7 @@ def billing_list(request: HttpRequest) -> HttpResponse:
             "trips": [],
             "invoices": [],
             "today": today,
-            "ready_count": sum(len(g.trips) for a in accounts for g in a.groups),
+            "ready_count": sum(len(g.trips) + len(g.greeters) for a in accounts for g in a.groups),
             "highlight": int(raw_invoice) if raw_invoice.isdigit() else None,
             "book_close_date": config.book_close_date,
             **pane,
@@ -158,10 +184,12 @@ def invoice_create(request: HttpRequest, pk: int) -> JsonResponse:
     if not EARLIEST_INVOICE_DATE <= invoice_date <= latest:
         return _bad("Enter a valid invoice date.")
     trip_ids = [int(raw) for raw in request.POST.getlist("trip_ids") if raw.isdigit()]
+    greeter_ids = [int(raw) for raw in request.POST.getlist("greeter_ids") if raw.isdigit()]
     try:
         invoice = invoices.create_invoice(
             group,
             trip_ids,
+            greeter_ids=greeter_ids,
             invoice_date=invoice_date,
             po_number=request.POST.get("po_number", ""),
             memo=request.POST.get("memo", ""),

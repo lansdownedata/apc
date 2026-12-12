@@ -43,7 +43,8 @@
       @click="cancelRefund({
         url: '{% url 'order_cancel_refund' lead.pk %}',
         quote: {{ lead.quote_no|json_string }},
-        trips: JSON.parse({{ cancel_options_json|json_string }})
+        trips: JSON.parse({{ cancel_options_json|json_string }}),
+        goes_wholly: {{ cancel_goes_wholly|yesno:"true,false" }}
       })"
     >
       <i class="ti ti-circle-x text-[14px]"></i> Cancel &amp; refund

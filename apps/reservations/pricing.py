@@ -82,13 +82,20 @@ def apply_trip_overtime(trip: Reservation, *, user=None) -> None:
 
 
 def freeze_booked_totals(lead) -> int:
-    """Freeze `booked_total` on every trip of the order that has none yet. Idempotent: a
-    second booking (the balance payment re-enters `book_lead`) touches nothing. Returns how
-    many were frozen."""
+    """Freeze `booked_total` on every trip of the order that has none yet, and on each
+    order-level greeter still at 0 (a greeter's figure is never null; a free one has nothing
+    to freeze). Idempotent: a second booking (the balance payment re-enters `book_lead`)
+    touches nothing. Returns how many were frozen."""
     frozen = 0
     for trip in lead.reservations.filter(booked_total__isnull=True):
         trip.booked_total = trip.line_total
         trip.save(update_fields=["booked_total", "updated_at"])
+        frozen += 1
+    for greeter in lead.greeters.filter(reservation__isnull=True, booked_total=0):
+        if greeter.revenue_status == Reservation.RevenueStatus.REVERSED or not greeter.total:
+            continue
+        greeter.booked_total = greeter.total
+        greeter.save(update_fields=["booked_total", "updated_at"])
         frozen += 1
     return frozen
 

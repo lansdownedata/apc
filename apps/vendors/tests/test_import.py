@@ -488,22 +488,6 @@ def test_sync_vendor_on_new_vendor(_no_sync):
     assert _no_sync.call_args.args[0].pk == Vendor.objects.get().pk
 
 
-def test_gnet_column_is_ignored():
-    headers = [*VENDOR_HEADERS, "GNet griddID"]
-    run_import(
-        [{"Name": "Capital Cars", "Email": "ops@acme.test", "GNet griddID": "GRID-1"}],
-        headers=headers,
-    )
-    vendor = Vendor.objects.get()
-    assert vendor.gnet_grid_id == ""
-    result, _ = run_import(
-        [{"Email": "ops@acme.test", "GNet griddID": "GRID-2", "Notes": "x"}], headers=headers
-    )
-    assert result.outcomes[0]["changes"] == [["Notes", "", "x"]]
-    vendor.refresh_from_db()
-    assert vendor.gnet_grid_id == ""
-
-
 def _counts() -> tuple[int, ...]:
     return (
         Vendor.objects.count(),
@@ -621,7 +605,7 @@ def test_export_columns():
 
     dataset = _export()
     assert dataset.headers == VENDOR_HEADERS
-    assert dataset[0] == ("Bare", "", "", "555-0199 ext 4", "Active", *[""] * 9, "")
+    assert dataset[0] == ("Bare", "", "", "555-0199 ext 4", "Active", *[""] * 10, "")
     assert dataset[1] == (
         "Capital Cars",
         "Pat",
@@ -632,6 +616,7 @@ def test_export_columns():
         "DC metro",
         "https://capital.acme.test",
         "0123",
+        "GRID-1",
         "1 Main St",
         "Suite 2",
         "Boston",
@@ -669,3 +654,23 @@ def test_round_trip_is_all_unchanged():
     rows = [dict(zip(dataset.headers, values, strict=True)) for values in dataset]
     result, _ = run_import(rows)
     assert [o["outcome"] for o in result.outcomes] == ["unchanged"] * 3
+
+
+# --- GNet griddID ---------------------------------------------------------------------------
+
+
+def test_import_sets_gnet_grid_id_and_blank_keeps_it():
+    vendor = VendorFactory(name="Ground Coach", email="ops@ground.test")
+    run_import([{"Email": "ops@ground.test", "GNet griddID": " groundcoach "}])
+    vendor.refresh_from_db()
+    assert vendor.gnet_grid_id == "groundcoach"
+    result, _ = run_import([{"Email": "ops@ground.test", "GNet griddID": ""}])
+    assert result.outcomes[0]["outcome"] == "unchanged"
+    vendor.refresh_from_db()
+    assert vendor.gnet_grid_id == "groundcoach"
+
+
+def test_export_carries_gnet_grid_id():
+    VendorFactory(name="Ground Coach", gnet_grid_id="groundcoach")
+    dataset = VendorResource().export(Vendor.objects.all())
+    assert dataset["GNet griddID"] == ["groundcoach"]

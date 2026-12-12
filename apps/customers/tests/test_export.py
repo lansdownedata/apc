@@ -367,9 +367,9 @@ def test_trips_page_offers_both_export_buttons(account, client_as, make_trip):
 
 # Session, account, last seen, the trips with their stops and passengers, the trips' own
 # charges (7); then `trip_money.allocations` for every order at once: prepaid sums, frozen
-# shares, the orders' trips (3); and the cards that paid, for every order at once (1).
-# Fixed: it grows with neither trips nor orders.
-EXPORT_QUERIES = 11
+# shares, the orders' trips, the orders' own greeters (4); and the cards that paid, for every
+# order at once (1). Fixed: it grows with neither trips nor orders.
+EXPORT_QUERIES = 12
 
 
 def test_export_query_count_with_60_rows(

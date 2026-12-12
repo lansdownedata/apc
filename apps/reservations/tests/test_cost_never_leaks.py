@@ -225,3 +225,133 @@ def test_the_driver_assignment_text_never_shows_it(
     [message] = [m for m in mailoutbox if m.to == ["sam@apc.example"]]
     _assert_no_money(message.body, "the driver assignment email")
     _assert_no_money(message.alternatives[0][0], "the driver assignment email's HTML")
+
+
+# --- greeter pay (Task 12) ----------------------------------------------------------------
+#
+# Who a greeter is paid and how much is cost, shown to staff the way the trip's own vendor
+# cost is: the trip editor and the dispatch drawer show vendor pay to every staff user, so
+# greeter pay is shown to every staff user too. It never reaches a customer or a planner.
+
+GREETER_PAY = Decimal("777.41")
+GREETER_VENDOR = "Pinecrest Greeters Ltd"
+GREETER_FORBIDDEN = ("777.41", "777.4", GREETER_VENDOR, "Pinecrest")
+
+
+def _assert_no_greeter_pay(text: str, where: str) -> None:
+    for needle in GREETER_FORBIDDEN:
+        assert needle not in text, f"{needle!r} leaked into {where}"
+
+
+def _greeted(lead):
+    """A trip-level and an order-level greeter on `lead`, both paid to a vendor."""
+    from apps.reservations.factories import GreeterFactory
+    from apps.vendors.factories import VendorFactory
+
+    vendor = VendorFactory(name=GREETER_VENDOR)
+    trip = lead.reservations.first()
+    GreeterFactory(
+        reservation=trip, lead=lead, amount=Decimal("90"), vendor=vendor, pay_amount=GREETER_PAY
+    )
+    GreeterFactory(
+        order_level=True,
+        lead=lead,
+        amount=Decimal("90"),
+        vendor=vendor,
+        pay_amount=GREETER_PAY,
+        service_date=trip.pickup_date,
+        start_time=trip.pickup_time,
+        timezone=trip.pickup_timezone,
+    )
+    trip.refresh_extras_total()
+    return lead
+
+
+def test_greeter_pay_never_reaches_the_quote_or_pay_page(client, costed_lead):
+    _greeted(costed_lead)
+    token = lead_services.make_deposit_token(costed_lead)
+
+    _assert_no_greeter_pay(
+        client.get(reverse("quote_page", args=[token])).content.decode(), "the quote page"
+    )
+    _assert_no_greeter_pay(
+        client.get(reverse("quote_pay", args=[token])).content.decode(), "the pay page"
+    )
+
+
+def test_greeter_pay_never_reaches_the_customer_portal(client, costed_lead):
+    from importlib import import_module
+
+    from django.conf import settings
+    from django.http import HttpRequest
+
+    from apps.customers import auth
+    from apps.customers.factories import CustomerAccountFactory
+
+    costed_lead.status = Lead.Status.BOOKED
+    costed_lead.save(update_fields=["status"])
+    _greeted(costed_lead)
+    account = CustomerAccountFactory(contact=costed_lead.contact)
+    request = HttpRequest()
+    request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+    auth.sign_in(request, account)
+    request.session.save()
+    client.cookies[settings.SESSION_COOKIE_NAME] = request.session.session_key
+    trip = costed_lead.reservations.first()
+
+    resp = client.get(reverse("customers:trip", args=[trip.pk]))
+
+    assert resp.status_code == 200
+    _assert_no_greeter_pay(resp.content.decode(), "the customer portal trip page")
+
+
+@pytest.mark.usefixtures("two_factor_off")
+def test_greeter_pay_never_reaches_the_planner_portal(client, costed_lead):
+    from unittest.mock import patch
+
+    from apps.accounts.factories import UserFactory
+    from apps.contacts.factories import ContactFactory
+    from apps.leads.models import LeadContact
+    from apps.planners import services as planners
+
+    planner = ContactFactory(name="Dana Planner", email="dana@example.com", phone="(571) 555-0142")
+    with patch("apps.notifications.email.deliver_html_email", return_value="pm-1"):
+        account, _ = planners.invite(planner, actor=UserFactory())
+    planners.register(account, "a-long-pass-phrase-77")
+    client.post(
+        reverse("planners:login"),
+        {"email": "dana@example.com", "password": "a-long-pass-phrase-77"},
+    )
+    costed_lead.status = Lead.Status.BOOKED
+    costed_lead.wedding_name = "Whitfield & Okafor"
+    costed_lead.save(update_fields=["status", "wedding_name"])
+    LeadContact.objects.create(
+        lead=costed_lead, contact=planner, role=LeadContact.Role.LEAD_PLANNER
+    )
+    _greeted(costed_lead)
+
+    resp = client.get(reverse("planners:wedding", args=[costed_lead.pk]))
+
+    assert resp.status_code == 200
+    _assert_no_greeter_pay(resp.content.decode(), "the planner's wedding page")
+
+
+def test_greeter_pay_shows_to_staff_without_payments_access_like_vendor_pay(client, costed_lead):
+    """Pinned together: if vendor cost is ever gated on payments access, greeter pay must be
+    gated with it (and saved the same way), and this test says so."""
+    from apps.accounts.factories import UserFactory
+
+    costed_lead.status = Lead.Status.BOOKED
+    costed_lead.save(update_fields=["status"])
+    _greeted(costed_lead)
+    agent = UserFactory()
+    assert not agent.has_payments_access
+    client.force_login(agent)
+
+    body = client.get(reverse("order_detail", args=[costed_lead.pk])).content.decode()
+
+    trip = costed_lead.reservations.first()
+    assert f'"affiliateCost": {float(trip.affiliate_cost)}' in body, "the trip's vendor pay"
+    assert '"payAmount": 777.41' in body, "the trip editor's greeter pay"
+    assert "$777.41" in body, "the order-level greeter's pay"
+    assert GREETER_VENDOR in body

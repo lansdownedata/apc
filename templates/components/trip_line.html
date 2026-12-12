@@ -85,6 +85,7 @@
          than a boxed-out section of its own. Absent on a quote — nothing can be
          assigned until the lead is booked. {% endcomment %}
       {% if res.coverage %}{% include "components/coverage_chip.html" with res=res %}{% endif %}
+        {% include "components/greeter_marker.html" with trip=res %}
       </div>
       {% if res.is_cancelled and res.cancelled_at %}<div class="mt-1.5">{% include "components/cancel_line.html" with trip=res %}</div>{% endif %}
       {% comment %} A linked set's vehicles are restored one by one, in the opened-up set below. {% endcomment %}

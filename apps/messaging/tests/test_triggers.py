@@ -26,6 +26,7 @@ SPEC_KEYS = {
     "all_trips_done",
     "card_charged",
     "refund_issued",
+    "greeter_assigned",
     # Events, trip level
     "affiliate_accepted",
     "status_dispatched",

@@ -18,6 +18,7 @@ address, which this flat list can't express) — change one and change the other
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from decimal import Decimal
 
 from django.db import transaction
@@ -436,6 +437,7 @@ def record_cancellation(
     covid: bool = False,
     user=None,
     emit: bool = True,
+    at: datetime | None = None,
 ) -> TripStatusEvent | None:
     """Cancel a trip as Cancelled, Late Cancel or No Show, saying why, who and when.
 
@@ -444,7 +446,8 @@ def record_cancellation(
     cancel is final: its money has gone back, and a late cancel or no-show would claim it.
     The status goes through `set_trip_status` (``emit`` passed on), so every cancel leaves
     a `TripStatusEvent`. Repeating the trip's current cancel status changes nothing and
-    returns None.
+    returns None. ``at`` is the moment to record (now by default): a cancellation of several
+    trips and the order's greeters stamps them all with one moment.
     """
     reason = (reason or "").strip()
     if status not in _CANCEL_STATUSES:
@@ -462,7 +465,7 @@ def record_cancellation(
             return None
         locked.cancel_reason = reason[:255]
         locked.cancel_covid = covid
-        locked.cancelled_at = dj_timezone.now()
+        locked.cancelled_at = at or dj_timezone.now()
         locked.cancelled_by = user
         fields = ["cancel_reason", "cancel_covid", "cancelled_at", "cancelled_by"]
         locked.save(update_fields=[*fields, "updated_at"])

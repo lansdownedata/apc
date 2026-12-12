@@ -177,6 +177,11 @@ _DESCRIPTIONS: dict[str, list[str]] = {
         "Plain cancellations only, never a no-show or late cancel",
         "Skips a trip of a wholly cancelled order: Order cancelled tells them",
     ],
+    "greeter_assigned": [
+        "Booked orders only",
+        "When a greeter first gets a person, or their name or mobile changes",
+        "Never for a greeter whose date has passed, or a cancelled one",
+    ],
 }
 
 
@@ -962,3 +967,35 @@ def refund_values(rows) -> dict[str, str]:
         "amount_refunded": _money(sum(row.amount for row in rows)),
         "card_label": card_text(first.card_brand, first.card_last4),
     }
+
+
+# --- the greeter ---------------------------------------------------------------------------
+
+GREETER_INFO = "greeter_info"
+
+
+def greeter_info(lead, trip=None) -> str:
+    """`{greeter_info}` for a message about this trip: the trip's own greeter, name and
+    mobile; with none, the order's greeters whose date is the trip's pickup date, joined with
+    "; ". Blank while nobody is assigned, and for a cancelled greeter."""
+    from apps.reservations import greeters
+
+    if trip is None:
+        return ""
+    found = [greeters.info_of(g) for g in trip.greeters.all() if g.cancelled_at is None]
+    if not found:
+        found = [
+            greeters.info_of(g)
+            for g in lead.greeters.all()
+            if g.reservation_id is None and g.service_date == trip.pickup_date
+        ]
+    return "; ".join(text for text in found if text)
+
+
+def fill_greeter_info(tp: TouchPoint, row: MessageTemplate, ctx: dict) -> None:
+    """Put `{greeter_info}` into `ctx` for a trip-level row whose wording uses it. The
+    greeter row's own value comes from its event (`TouchPoint.values`)."""
+    if tp.reservation is None or GREETER_INFO in (tp.values or {}):
+        return
+    if uses_field(row, GREETER_INFO):
+        ctx[GREETER_INFO] = greeter_info(tp.lead, tp.reservation)

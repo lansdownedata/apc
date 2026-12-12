@@ -82,14 +82,14 @@ def test_each_trips_share_is_its_own_money_plus_its_slice_of_the_order_level_mon
         stripe_payment_intent_id="pi_trip_a",
         idempotency_key="seed-trip-a",
     )
-    shares = services.cancel_shares(plan.lead)
+    shares = services.cancel_shares(plan.lead).trips
     assert shares == {a.pk: Decimal("800.00"), b.pk: Decimal("250.00")}
 
 
 def test_the_shares_add_up_to_everything_refundable_with_the_rounding_on_the_last_trip():
     plan = _plan("100.00")
     trips = [_trip(plan.lead, "10.00", days=d) for d in (3, 5, 7)]
-    shares = services.cancel_shares(plan.lead)
+    shares = services.cancel_shares(plan.lead).trips
     assert [shares[t.pk] for t in trips] == [Decimal("33.33"), Decimal("33.33"), Decimal("33.34")]
     assert sum(shares.values()) == services.refundable_total(plan)
 
@@ -101,7 +101,7 @@ def test_a_cancelled_trip_has_no_share_and_no_longer_counts_toward_the_order():
         trip_status=Reservation.TripStatus.CANCELLED,
         revenue_status=Reservation.RevenueStatus.REVERSED,
     )
-    assert services.cancel_shares(plan.lead) == {b.pk: Decimal("1000.00")}
+    assert services.cancel_shares(plan.lead).trips == {b.pk: Decimal("1000.00")}
     assert plan.lead.quote_total == b.line_total
 
 
@@ -115,7 +115,7 @@ def test_cancelling_the_last_live_trip_beside_an_earned_one_keeps_the_earned_mon
     kept, b = _trip(plan.lead, days=-2), _trip(plan.lead)
     Reservation.objects.filter(pk=kept.pk).update(trip_status=earned)
 
-    assert services.cancel_shares(plan.lead) == {b.pk: Decimal("1335.00")}
+    assert services.cancel_shares(plan.lead).trips == {b.pk: Decimal("1335.00")}
     with _refunds():
         result = services.cancel_trips(plan.lead, [b], user=_admin(), reason="Customer cancelled")
 
@@ -146,7 +146,7 @@ def test_a_processed_trip_keeps_the_share_it_was_settled_against():
         idempotency_key="seed-trip-a",
     )
 
-    assert services.cancel_shares(plan.lead) == {
+    assert services.cancel_shares(plan.lead).trips == {
         a.pk: Decimal("1335.00"),
         b.pk: Decimal("1335.00"),
     }

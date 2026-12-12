@@ -28,6 +28,7 @@ from apps.payments.services import open_trip_link
 from apps.planners.selectors import DISPATCHED_STATUSES
 from apps.planners.selectors import _driver as planner_driver
 from apps.public.wedding import format_clock
+from apps.reservations.greeters import order_greeters_shown, person_of
 from apps.reservations.models import (
     STOP_DIRECTION_DEFAULT,
     FlightDirection,
@@ -293,19 +294,52 @@ def _driver(trip: Reservation) -> dict | None:
     return {"name": info["name"], "cell": info["cell"]} if info else None
 
 
-def _line(label: str, amount: Decimal) -> dict:
-    """A charges line; `abs_amount` so a credit renders as "−$20.00", as on the quote page."""
-    return {"label": label, "amount": amount, "abs_amount": abs(amount)}
+def _line(label: str, amount: Decimal, person: dict | None = None) -> dict:
+    """A charges line; `abs_amount` so a credit renders as "−$20.00", as on the quote page.
+    `person` names a greeter line's greeter (`greeters.person_of`), on a booked order only."""
+    return {"label": label, "amount": amount, "abs_amount": abs(amount), "person": person}
 
 
 def _charges(trip: Reservation, total: Decimal | None) -> list[dict]:
     """The charges card's lines. A cancelled trip has one, "Cancellation charge", for what
-    was kept (spec §7, the receipt's wording); an unpriced trip none."""
+    was kept (spec §7, the receipt's wording); an unpriced trip none. A greeter's line names
+    the greeter once the order is booked (spec 2026-12-11), never on a quote."""
     if total is None:
         return []
     if trip.trip_status in receipts.CANCELLED:
         return [_line("Cancellation charge", total)] if total > 0 else []
-    return [_line(line.label, line.amount) for line in trip.price_lines()]
+    booked = trip.lead.status == Lead.Status.BOOKED
+    return [
+        _line(line.label, line.amount, person_of(line.greeter) if booked and line.greeter else None)
+        for line in trip.price_lines()
+    ]
+
+
+def _order_greeters(trip: Reservation, total: Decimal | None) -> list[dict]:
+    """The order's own greeters, listed under this trip's charges as "Also on this booking"
+    and never inside its total (spec 2026-12-11): the day and time in the greeter's own zone,
+    the price, whether it was cancelled (a kept late cancel still counts), and on a booked
+    order the person. None while the trip shows no price: an unpriced order has none to
+    show. Reads the order's prefetched greeters."""
+    if total is None:
+        return []
+    booked = trip.lead.status == Lead.Status.BOOKED
+    rows = []
+    for greeter in order_greeters_shown(trip.lead):
+        day = greeter.service_date
+        when = [f"{day:%a, %b} {day.day}"] if day else []
+        if greeter.customer_clock:
+            when.append(greeter.customer_clock)
+        rows.append(
+            {
+                "label": "Greeter",
+                "when": " · ".join(when),
+                "amount": greeter.total,
+                "cancelled": greeter.cancelled_at is not None,
+                "person": person_of(greeter) if booked else None,
+            }
+        )
+    return rows
 
 
 def _no_price_note(trip: Reservation, key: str) -> str:
@@ -446,17 +480,19 @@ def trip_detail(account: CustomerAccount, trip: Reservation) -> dict:
     `vehicle`; `passengers` (names) and `passengers_text` (the names, else the count, else
     "To be confirmed"); `driver` (`{"name", "cell"}` or None) and `driver_pending` (the
     line shown in its place, or blank); `notes`; `price_lines` (`{"label", "amount",
-    "abs_amount"}`); `total` (None while unpriced) and `charges_note` (what the card says
-    then); `paid_line` and `paid_tone` (`ok|gold|mute`); `pay_url` and `pay_label` (`_pay`);
+    "abs_amount", "person"}`); `total` (None while unpriced) and `charges_note` (what the card
+    says then); `order_greeters` (`_order_greeters`); `paid_line` and `paid_tone`
+    (`ok|gold|mute`); `pay_url` and `pay_label` (`_pay`);
     `receipt_pending` (waiting for billing to process it); `can_request` and the rest of
     `_requests` (the change and cancel dialogs).
 
-    At most 30 queries whatever the trip holds: the scoped trip (with its stops and
+    At most 33 queries whatever the trip holds: the scoped trip (with its stops and
     passengers), the row's money, the stops' flights, the status history, the deposit, the
     driver from Dispatched on, the pay page's ledger reads for a booked order that may
     owe, and the open requests."""
     # The order's trips: the money split, the pay page and `quote_total` all read them.
-    prefetch_related_objects([trip.lead], "reservations")
+    prefetch_related_objects([trip], "greeters")
+    prefetch_related_objects([trip.lead], "reservations", "reservations__greeters", "greeters")
     paid = selectors.paid_amounts([trip])
     row = selectors.trip_rows([trip], paid)[0]
     key = selectors.label_key(trip)
@@ -481,6 +517,7 @@ def trip_detail(account: CustomerAccount, trip: Reservation) -> dict:
         "notes": _notes(stops),
         "price_lines": _charges(trip, total),
         "total": total,
+        "order_greeters": _order_greeters(trip, total),
         "charges_note": "" if total is not None else _no_price_note(trip, key),
         "paid_line": paid_line,
         "paid_tone": _PAID_TONE.get(paid_line, "mute"),

@@ -9,6 +9,7 @@ Settings → QuickBooks).
   sync"); a name held by a customer or employee is a readable error.
 * An approved `AffiliatePayable` → a **Bill** (the mixin's `qbo_*` fields), with its invoice
   file as an **Attachable**; marked paid → a **BillPayment** (the `qbo_payment_*` fields).
+  A greeter's payable is the same, on its own expense account (spec 2026-12-11).
 * The same rules as APC-42's customer sync (`billing.qbo_sync`), whose helpers this reuses:
   nothing is pushed from the request that saves a record (approve / mark paid / an edit mark
   it NOT_SYNCED; the hourly `retry-qbo-sync` job or a person's Retry pushes it); a
@@ -67,7 +68,10 @@ ZERO = Decimal("0.00")
 _NO_EXPENSE_ACCOUNT = (
     "Choose the expense account for affiliate bills in Settings → QuickBooks, then retry."
 )
-_NO_START_DATE = "Waiting: choose the start date for affiliate bills in Settings → QuickBooks."
+_NO_START_DATE = "Waiting: choose the start date for vendor bills in Settings → QuickBooks."
+_NO_GREETER_ACCOUNT = (
+    "Map a QuickBooks expense account for greeters in Settings → QuickBooks first."
+)
 _NO_PAYMENT_ACCOUNT = (
     "Choose the bank account bill payments come from in Settings → QuickBooks, then retry."
 )
@@ -153,6 +157,11 @@ def _ref(account: QboAccount | None, types: tuple[str, ...]) -> dict | None:
 def expense_account_ref() -> dict | None:
     """Where a bill's lines post, or None until one is chosen for this company."""
     return _ref(QboAccountMapping.load().expense_account, QboAccount.EXPENSE_TYPES)
+
+
+def greeter_expense_account_ref() -> dict | None:
+    """Where a greeter's bill posts, or None until one is chosen for this company."""
+    return _ref(QboAccountMapping.load().greeter_expense_account, QboAccount.EXPENSE_TYPES)
 
 
 def payment_account_ref() -> dict | None:
@@ -332,7 +341,7 @@ def _alert(link: _Link, message: str) -> None:
         link.entity
     ]
     Notification.notify(
-        record.assignment.reservation.lead,
+        record.lead,
         Notification.Kind.SYNC_FAILED,
         title=f"QuickBooks {what} failed: {_who(record)}",
         detail=message,
@@ -341,7 +350,7 @@ def _alert(link: _Link, message: str) -> None:
 
 def _who(payable: AffiliatePayable) -> str:
     number = f" invoice {payable.invoice_number}" if payable.invoice_number else ""
-    return f"{payable.assignment.vendor.name}{number}"
+    return f"{payable.vendor.name}{number}"
 
 
 def _fail(link: _Link, message: str, *, alert: bool = True) -> bool:
@@ -504,11 +513,11 @@ def bills_from() -> date | None:
 
 
 def in_window(payable: AffiliatePayable, start: date | None) -> bool:
-    """Approved on or after `start`, by the trip's own calendar (the manifest rule)."""
+    """Approved on or after `start`, by the job's own calendar (the manifest rule)."""
     if start is None:
         return False
     approved = payable.approved_at or payable.created_at
-    return _trip_date(approved, payable.assignment.reservation) >= start
+    return _local_date(approved, payable) >= start
 
 
 def _window(start: date) -> Q:
@@ -520,10 +529,25 @@ def _window(start: date) -> Q:
 # --- bills ---------------------------------------------------------------------------------------
 
 
-def _trip_date(moment, trip):
-    """A date as the trip's own timezone has it (the manifest rule), never UTC's."""
-    zone = ZoneInfo(trip.pickup_timezone or settings.TIME_ZONE)
+def _local_date(moment, payable: AffiliatePayable):
+    """A date as the job's own timezone has it (the manifest rule), never UTC's: the trip's
+    pickup zone, or an order-level greeter's own."""
+    trip = payable.trip
+    zone = ZoneInfo(trip.pickup_timezone or settings.TIME_ZONE) if trip else payable.greeter.zone
     return timezone.localtime(moment or timezone.now(), zone).date()
+
+
+def _job(payable: AffiliatePayable) -> str:
+    """What the bill is for, in a line or a memo: the trip, the trip's greeter ("APC-600142
+    greeter"), or the order's greeter on its day ("Q-1042 greeter Oct 20, 2026")."""
+    trip = payable.trip
+    if not payable.greeter_id:
+        return trip.reference
+    if trip is not None:
+        return f"{trip.reference} greeter"
+    label = f"{payable.lead.quote_no} greeter"
+    day = payable.greeter.service_date
+    return f"{label} {day:%b} {day.day}, {day.year}" if day else label
 
 
 def _customer_ref(lead, realm: str) -> dict | None:
@@ -561,16 +585,28 @@ def _member_lines(payable: AffiliatePayable, account: dict, realm: str) -> list[
     They always add up to the trip's invoice amount (what was approved and accrued) and are
     never negative: an invoice under the agreed payout is one base line for the invoice.
     Anything over the payout is the second line — the affiliate's overtime, or the override,
-    plus any difference approved with a note.
+    plus any difference approved with a note. A greeter's is one line for its invoice.
     """
-    trip = payable.assignment.reservation
     invoice = Decimal(payable.invoice_amount or 0)
-    base = min(Decimal(payable.assignment.payout or 0), invoice)
-    extra = invoice - base
     detail = {"AccountRef": account}
-    customer = _customer_ref(trip.lead, realm)
+    customer = _customer_ref(payable.lead, realm)
     if customer:
         detail |= {"CustomerRef": customer, "BillableStatus": "NotBillable"}
+    if payable.greeter_id:
+        description = _job(payable)
+        if payable.variance and payable.approval_note:
+            description += f" (approved: {payable.approval_note})"
+        return [
+            {
+                "DetailType": "AccountBasedExpenseLineDetail",
+                "Amount": float(invoice),
+                "Description": description,
+                "AccountBasedExpenseLineDetail": dict(detail),
+            }
+        ]
+    trip = payable.trip
+    base = min(Decimal(payable.assignment.payout or 0), invoice)
+    extra = invoice - base
     lines = []
     for amount, label in ((base, "base payout"), (extra, "affiliate overtime")):
         if amount > ZERO:
@@ -592,24 +628,31 @@ def bill_total(payable: AffiliatePayable) -> Decimal:
     return sum((Decimal(m.invoice_amount or 0) for m in bill_members(payable)), ZERO)
 
 
+def _account_for(payable: AffiliatePayable) -> tuple[dict | None, str]:
+    """The expense account the payable's bill posts to, and the sentence while it is unset:
+    a greeter's own, never the affiliate one."""
+    if payable.greeter_id:
+        return greeter_expense_account_ref(), _NO_GREETER_ACCOUNT
+    return expense_account_ref(), _NO_EXPENSE_ACCOUNT
+
+
 def bill_payload(payable: AffiliatePayable, realm: str) -> dict:
     """The whole Bill. Updates send it whole too (with Id and SyncToken): Intuit documents a
     full update for Bill, and every field here is the portal's, so nothing is lost."""
-    account = expense_account_ref()
+    account, unset = _account_for(payable)
     if account is None:
-        raise _Refused(_NO_EXPENSE_ACCOUNT, alert=False)
+        raise _Refused(unset, alert=False)
     members = bill_members(payable)
     number = payable.invoice_number
-    trips = ", ".join(m.assignment.reservation.reference for m in members)
-    orders = ", ".join(dict.fromkeys(m.assignment.reservation.lead.quote_no for m in members))
+    trips = ", ".join(_job(m) for m in members)
+    orders = ", ".join(dict.fromkeys(m.lead.quote_no for m in members))
     note = f"{trips} · order {orders}"
     if number:
-        note += f" · affiliate invoice {number}"
-    first_trip = members[0].assignment.reservation
+        note += f" · {'vendor' if payable.greeter_id else 'affiliate'} invoice {number}"
     body = {
-        "VendorRef": {"value": payable.assignment.vendor.qbo_id},
-        "TxnDate": _trip_date(
-            payable.invoice_received_at or payable.approved_at, first_trip
+        "VendorRef": {"value": payable.vendor.qbo_id},
+        "TxnDate": _local_date(
+            payable.invoice_received_at or payable.approved_at, members[0]
         ).isoformat(),
         "PrivateNote": note,
         "Line": [line for m in members for line in _member_lines(m, account, realm)],
@@ -642,9 +685,7 @@ def _bill_matches(obj: dict, body: dict) -> bool:
 
 
 def _payable(payable: AffiliatePayable) -> AffiliatePayable:
-    return AffiliatePayable.objects.select_related(
-        "assignment__vendor", "assignment__reservation__lead"
-    ).get(pk=payable.pk)
+    return AffiliatePayable.objects.select_related(*_RELATED).get(pk=payable.pk)
 
 
 def _is_bill(payable: AffiliatePayable) -> bool:
@@ -666,7 +707,7 @@ def _push_bill(payable: AffiliatePayable) -> bool:
     if not in_window(payable, start):
         return False  # from before bills went to QuickBooks: never sent, nothing to fix
     realm = customers.current_realm()
-    vendor = payable.assignment.vendor
+    vendor = payable.vendor
     if not vendor.qbo_id or (vendor.qbo_realm_id and vendor.qbo_realm_id != realm):
         return False
     if _relink_if_other_company(link, realm):
@@ -805,18 +846,17 @@ def payment_payload(payable: AffiliatePayable) -> dict:
     account = payment_account_ref()
     if account is None:
         raise _Refused(_NO_PAYMENT_ACCOUNT, alert=False)
-    trip = payable.assignment.reservation
     amount = float(bill_total(payable))
     note = f"Paid by {payable.get_paid_method_display() or 'other'}"
     if payable.paid_reference:
         note += f" · {payable.paid_reference}"
-    note += f" · {trip.reference}"
+    note += f" · {_job(payable)}"
     body = {
-        "VendorRef": {"value": payable.assignment.vendor.qbo_id},
+        "VendorRef": {"value": payable.vendor.qbo_id},
         "PayType": "Check",
         "CheckPayment": {"BankAccountRef": account},
         "TotalAmt": amount,
-        "TxnDate": _trip_date(payable.paid_at, trip).isoformat(),
+        "TxnDate": _local_date(payable.paid_at, payable).isoformat(),
         "PrivateNote": note,
         "Line": [{"Amount": amount, "LinkedTxn": [{"TxnId": payable.qbo_id, "TxnType": "Bill"}]}],
     }
@@ -865,6 +905,14 @@ def _push_payment(payable: AffiliatePayable) -> bool:
 # --- the run -----------------------------------------------------------------------------------
 
 _BILLED = (AffiliatePayable.Status.APPROVED, AffiliatePayable.Status.PAID)
+# What a push reads off a payable, farm-out or greeter, without a query per row.
+_RELATED = (
+    "assignment__vendor",
+    "assignment__reservation__lead",
+    "greeter__vendor",
+    "greeter__reservation",
+    "greeter__lead",
+)
 
 
 def _stale(prefix: str, realm: str) -> Q:
@@ -875,9 +923,12 @@ def _stale(prefix: str, realm: str) -> Q:
 
 
 def _billable():
-    """Payables that are bills: approved or paid, for more than nothing."""
-    return AffiliatePayable.objects.filter(status__in=_BILLED, invoice_amount__gt=0).exclude(
-        assignment__reservation__lead__imported_history=True  # paid in LimoAnywhere (APC-146)
+    """Payables that are bills: approved or paid, for more than nothing. Never one on a
+    LimoAnywhere history order: paid there (APC-146)."""
+    return (
+        AffiliatePayable.objects.filter(status__in=_BILLED, invoice_amount__gt=0)
+        .exclude(assignment__reservation__lead__imported_history=True)
+        .exclude(greeter__lead__imported_history=True)
     )
 
 
@@ -890,7 +941,10 @@ def pending_vendors(realm: str, start: date | None = None):
     if start is None:
         has_bill = Q(pk__in=[])
     else:
-        bills = _billable().filter(_window(start), assignment__vendor=OuterRef("pk"))
+        bills = _billable().filter(
+            Q(assignment__vendor=OuterRef("pk")) | Q(greeter__vendor=OuterRef("pk")),
+            _window(start),
+        )
         has_bill = Q(Exists(bills))
     return (
         Vendor.objects.filter(_stale("qbo_", realm)).filter(has_bill | linked_here).order_by("pk")
@@ -898,12 +952,7 @@ def pending_vendors(realm: str, start: date | None = None):
 
 
 def pending_bills(realm: str):
-    return (
-        _billable()
-        .filter(_stale("qbo_", realm))
-        .select_related("assignment__vendor", "assignment__reservation__lead")
-        .order_by("pk")
-    )
+    return _billable().filter(_stale("qbo_", realm)).select_related(*_RELATED).order_by("pk")
 
 
 def pending_payments(realm: str):
@@ -911,7 +960,7 @@ def pending_payments(realm: str):
         _billable()
         .filter(status=AffiliatePayable.Status.PAID)
         .filter(_stale("qbo_payment_", realm))
-        .select_related("assignment__vendor", "assignment__reservation__lead")
+        .select_related(*_RELATED)
         .order_by("pk")
     )
 
@@ -924,6 +973,7 @@ def pending_attachments(realm: str):
         .exclude(qbo_id="")
         .filter(qbo_realm_id=realm)
         .filter(_stale("qbo_attachment_", realm))
+        .select_related(*_RELATED)
         .order_by("pk")
     )
 
@@ -945,13 +995,26 @@ def _block_all(rows, prefix: str, message: str) -> bool:
     return bool(fresh)
 
 
-def _alert_blocked(message: str) -> None:
+def _kinds(rows) -> set[str]:
+    """Which bills a blocked batch holds: "greeter", "affiliate" or both."""
+    return {"greeter" if r.greeter_id else "affiliate" for r in rows}
+
+
+_HELD_TITLES = {
+    frozenset({"affiliate"}): "Affiliate bills can't go to QuickBooks yet",
+    frozenset({"greeter"}): "Greeter bills can't go to QuickBooks yet",
+}
+
+
+def _alert_blocked(message: str, kinds: set[str]) -> None:
+    """One alert for the run, titled by what was held: affiliate bills, greeter bills, or
+    vendor bills when both were."""
     from apps.notifications.models import Notification
 
     Notification.notify(
         None,
         Notification.Kind.SYNC_FAILED,
-        title="Affiliate bills can't go to QuickBooks yet",
+        title=_HELD_TITLES.get(frozenset(kinds), "Vendor bills can't go to QuickBooks yet"),
         detail=message,
     )
 
@@ -967,6 +1030,7 @@ def sync_pending(budget: PushBudget | None = None) -> int:
     start = bills_from()
     pushed = attempted = 0
     blocked: list[str] = []  # newly blocked by a missing setting: alert once for the run
+    held: set[str] = set()  # and which kinds of bill those were
     try:
         for vendor in pending_vendors(realm, start):
             if attempted >= SYNC_BATCH or (budget and budget.expired()):
@@ -979,15 +1043,24 @@ def sync_pending(budget: PushBudget | None = None) -> int:
             for rows, prefix in ((bills, "qbo_"), (payments, "qbo_payment_")):
                 if _block_all(rows, prefix, _NO_START_DATE):
                     blocked.append(_NO_START_DATE)
+                    held |= _kinds(rows)
             return pushed
         bills = [b for b in bills if in_window(b, start)]
         payments = [p for p in payments if in_window(p, start)]
-        if bills and expense_account_ref() is None:
-            if _block_all(bills, "qbo_", _NO_EXPENSE_ACCOUNT):
-                blocked.append(_NO_EXPENSE_ACCOUNT)
-        else:
-            for payable in bills:
-                if not _in_company(payable.assignment.vendor, realm):
+        # Each account holds up only its own bills: affiliate ones, then greeters'.
+        farm_outs = [b for b in bills if not b.greeter_id]
+        greeters = [b for b in bills if b.greeter_id]
+        for mapped, unset, rows in (
+            (expense_account_ref(), _NO_EXPENSE_ACCOUNT, farm_outs),
+            (greeter_expense_account_ref(), _NO_GREETER_ACCOUNT, greeters),
+        ):
+            if rows and mapped is None:
+                if _block_all(rows, "qbo_", unset):
+                    blocked.append(unset)
+                    held |= _kinds(rows)
+                continue
+            for payable in rows:
+                if not _in_company(payable.vendor, realm):
                     continue  # waits for its vendor
                 if attempted >= SYNC_BATCH or (budget and budget.expired()):
                     return pushed
@@ -1000,6 +1073,7 @@ def sync_pending(budget: PushBudget | None = None) -> int:
         if payments and payment_account_ref() is None:
             if _block_all(payments, "qbo_payment_", _NO_PAYMENT_ACCOUNT):
                 blocked.append(_NO_PAYMENT_ACCOUNT)
+                held |= _kinds(payments)
         else:
             for payable in payments:
                 if attempted >= SYNC_BATCH or (budget and budget.expired()):
@@ -1018,7 +1092,7 @@ def sync_pending(budget: PushBudget | None = None) -> int:
         logger.warning("QuickBooks bill sync paused: %s", exc)
     finally:
         if blocked:
-            _alert_blocked(" ".join(dict.fromkeys(blocked)))
+            _alert_blocked(" ".join(dict.fromkeys(blocked)), held)
     return pushed
 
 
@@ -1052,11 +1126,11 @@ def push_everything_for(payable: AffiliatePayable) -> str:
     start = bills_from()
     if start is not None and not in_window(payable, start):
         return (
-            f"Approved before {start:%b} {start.day}, {start.year}, when affiliate bills started"
+            f"Approved before {start:%b} {start.day}, {start.year}, when vendor bills started"
             " going to QuickBooks, so it isn't sent."
         )
     realm = customers.current_realm()
-    vendor = payable.assignment.vendor
+    vendor = payable.vendor
     if start is not None and not _in_step(vendor, realm):
         if not push_vendor(vendor):
             reason = _why_not(vendor, "qbo_", "Waiting for the vendor to reach QuickBooks.")

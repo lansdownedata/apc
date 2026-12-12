@@ -22,6 +22,7 @@ class VendorForm(forms.ModelForm):
             "service_area",
             "website",
             "usdot_number",
+            "gnet_grid_id",
             "vehicle_types",
             "notes",
         ]
@@ -36,6 +37,7 @@ class VendorForm(forms.ModelForm):
             "service_area": forms.TextInput(attrs=_TEXT),
             "website": forms.URLInput(attrs=_TEXT),
             "usdot_number": forms.TextInput(attrs=_TEXT),
+            "gnet_grid_id": forms.TextInput(attrs={**_TEXT, "autocomplete": "off"}),
             "vehicle_types": forms.SelectMultiple(
                 attrs={
                     "class": "field w-full",

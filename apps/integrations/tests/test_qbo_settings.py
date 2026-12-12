@@ -335,6 +335,58 @@ def test_saving_the_account_choice(owner):
 
 
 @override_settings(**QBO)
+def test_staff_map_the_expense_account_greeter_bills_post_to(owner):
+    """Greeter pay (spec 2026-12-11): its own expense account, on the same form."""
+    from apps.billing import qbo_sync
+    from apps.billing.models import QboAccount, QboAccountMapping
+
+    _live()
+    expense, bank = _cached_accounts()
+    greeters = QboAccount.objects.create(
+        realm_id=qbo_sync.current_realm(),
+        qbo_id="71",
+        name="Greeter services",
+        account_type="Expense",
+    )
+    html = owner.get(reverse("quickbooks_settings")).content.decode()
+    assert 'name="greeter_expense_account"' in html
+    assert "Greeter bills won't go to QuickBooks until" in html
+
+    owner.post(
+        reverse("quickbooks_accounts"),
+        {
+            "expense_account": expense.pk,
+            "payment_account": bank.pk,
+            "greeter_expense_account": greeters.pk,
+            "bills_from": "2026-11-01",
+        },
+    )
+
+    assert QboAccountMapping.load().greeter_expense_account == greeters
+    html = owner.get(reverse("quickbooks_settings")).content.decode()
+    assert "Greeter bills won't go to QuickBooks until" not in html
+
+
+@override_settings(**QBO)
+def test_a_greeter_account_of_the_wrong_kind_is_left_unset(owner):
+    from apps.billing.models import QboAccountMapping
+
+    _live()
+    expense, bank = _cached_accounts()
+
+    owner.post(
+        reverse("quickbooks_accounts"),
+        {
+            "expense_account": expense.pk,
+            "payment_account": bank.pk,
+            "greeter_expense_account": bank.pk,
+        },
+    )
+
+    assert QboAccountMapping.load().greeter_expense_account is None
+
+
+@override_settings(**QBO)
 def test_an_account_of_the_wrong_kind_or_company_is_refused(owner):
     from apps.billing.models import QboAccountMapping
 

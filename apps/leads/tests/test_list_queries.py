@@ -16,7 +16,7 @@ from apps.leads import came_in, views
 from apps.leads.factories import LeadFactory, ServiceTypeFactory
 from apps.leads.models import Lead
 from apps.leads.views import LEADS_PAGE_SIZE
-from apps.reservations.factories import ReservationFactory
+from apps.reservations.factories import GreeterFactory, ReservationFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -81,13 +81,13 @@ def test_a_status_tab_starts_again_at_page_one(logged_in_client):
     assert all("page=" not in tab["url"] for tab in resp.context["status_tabs"])
 
 
-def test_open_pipeline_value_is_one_query_for_the_orders_and_one_for_their_trips(
+def test_open_pipeline_value_is_one_query_each_for_the_orders_their_trips_and_greeters(
     django_assert_max_num_queries,
 ):
     for status in (Lead.Status.NEW, Lead.Status.QUOTED, Lead.Status.BOOKED):
         for _ in range(4):
             _order(status=status)
-    with django_assert_max_num_queries(2):
+    with django_assert_max_num_queries(3):
         value = Lead.objects.open_pipeline_value()
     assert value == Decimal("800.00")
 
@@ -105,14 +105,15 @@ def _fill_the_board() -> None:
 
 
 @pytest.mark.parametrize(("params", "quoted_count"), [({}, 21), ({"range": "30d"}, 18)])
-def test_the_pipeline_board_is_five_queries_however_full(
+def test_the_pipeline_board_is_seven_queries_however_full(
     django_assert_num_queries, monkeypatch, params, quoted_count
 ):
-    """The counts, the trips behind the values, the cards, the cards' trips, the archive."""
+    """The counts, the trips and greeters behind the values, the cards, the cards' trips and
+    greeters, the archive."""
     monkeypatch.setattr(views, "PIPELINE_COLUMN_CARDS", 4)
     for _ in range(3):
         _fill_the_board()
-        with django_assert_num_queries(5):
+        with django_assert_num_queries(7):
             board = views._pipeline_board(came_in.resolve(params, timezone.localdate()))
     quoted = next(c for c in board["columns"] if c["status"] == "quoted")
     assert (len(quoted["leads"]), quoted["count"]) == (4, quoted_count)
@@ -142,3 +143,30 @@ def test_the_archived_tab_costs_the_same_for_three_orders_as_for_twelve(logged_i
     for _ in range(9):
         _backdate(_order(status=Lead.Status.BOOKED), days=500)
     assert _queries(logged_in_client, url) == few
+
+
+@pytest.mark.parametrize("name", ["lead_list", "pipeline", "orders_list", "dashboard"])
+def test_order_level_greeters_cost_no_query_per_order(logged_in_client, name):
+    """The same three orders cost the same with and without a greeter on each: the lists
+    prefetch the order-level greeters instead of asking per row."""
+    orders = [_order(status=Lead.Status.BOOKED) for _ in range(3)]
+    url = reverse(name)
+    _queries(logged_in_client, url)  # warm the per-process caches (config singletons)
+    without = _queries(logged_in_client, url)
+    for lead in orders:
+        GreeterFactory(order_level=True, lead=lead, amount=Decimal("40"))
+    assert _queries(logged_in_client, url) == without
+    for _ in range(3):  # and more orders carrying greeters still cost nothing more
+        GreeterFactory(order_level=True, lead=_order(status=Lead.Status.BOOKED), amount=1)
+    assert _queries(logged_in_client, url) == without
+
+
+def test_the_pipeline_columns_and_open_value_include_order_greeters():
+    quoted = _order(status=Lead.Status.QUOTED)
+    GreeterFactory(order_level=True, lead=quoted, amount=Decimal("40"))
+    GreeterFactory(order_level=True, lead=quoted, amount=Decimal("500"), revenue_status="reversed")
+    board = views._pipeline_board(came_in.resolve({}, timezone.localdate()))
+    column = next(c for c in board["columns"] if c["status"] == "quoted")
+    assert column["value"] == Decimal("140.00")
+    assert board["open_value"] == Decimal("140.00")
+    assert Lead.objects.open_pipeline_value() == Decimal("140.00")

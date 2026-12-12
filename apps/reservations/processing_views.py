@@ -15,7 +15,7 @@ from django.views.decorators.http import require_GET, require_POST
 from apps.accounts.permissions import payment_access_required
 from apps.leads.models import HISTORY_CLOSED
 from apps.payments import trip_money
-from apps.payments.models import Charge
+from apps.payments.models import AffiliatePayable, Charge
 from apps.payments.receipts import card_label
 
 from . import editor as reservation_editor
@@ -120,6 +120,7 @@ def _keep(filters) -> str:
     from urllib.parse import urlencode
 
     pairs = {
+        "kind": filters.kind,
         "q": filters.q,
         "from": filters.date_from.isoformat() if filters.date_from else "",
         "to": filters.date_to.isoformat() if filters.date_to else "",
@@ -131,19 +132,31 @@ def _keep(filters) -> str:
 def _bills(request, filters, sort: str) -> HttpResponse:
     """Needs vendor bill (APC-104, spec §6): vendors on the left, the picked vendor's trips
     on the right, each with the trip pane's invoice form. Approve and Mark paid stay on the
-    trip's pane: a trip leaves this view as soon as its invoice is saved."""
+    trip's pane: a trip leaves this view as soon as its invoice is saved.
+
+    `?kind=` narrows it to greeters' bills (the Exceptions page's greeter lines land here):
+    those rows carry the whole payable panel, so the invoice, Approve and Mark paid are all
+    on the row, and the picker beside the search says how many each kind holds."""
     from apps.payments.forms import PayableInvoiceForm
     from apps.vendors.models import Vendor
+
+    from .greeter_views import bill_entries
 
     groups = processing.vendor_bills(filters, sort)
     raw = request.GET.get("vendor", "")
     vendor = Vendor.objects.filter(pk=raw).first() if raw.isdigit() else None
     picked = next((g for g in groups if vendor and g.vendor.pk == vendor.pk), None)
-    if picked is not None:
+    if picked is not None and filters.kind:
+        entries = bill_entries([(t.greeter, t.payable) for t in picked.trips])
+        for trip, entry in zip(picked.trips, entries, strict=True):
+            trip.bill = entry
+    elif picked is not None:
         for trip in picked.trips:
             trip.invoice_form = PayableInvoiceForm(
                 instance=trip.payable, auto_id=f"bill{trip.payable.pk}_%s"
             )
+    bills_count = processing.vendor_bill_count()
+    kinds = processing.greeter_kind_counts()
     return render(
         request,
         "processing/list.html",
@@ -157,13 +170,21 @@ def _bills(request, filters, sort: str) -> HttpResponse:
             "keep": _keep(filters),
             "vendor": vendor,
             "picked": picked,
-            # Filters on, the vendor has trips waiting: say the filters hid them, not that
-            # nothing is owed.
+            # Filters on, the vendor has bills in this view: say the filters hid them, not
+            # that nothing is owed.
             "filtered_out": bool(
-                vendor and picked is None and processing.vendor_bill_trip_ids(vendor)
+                vendor and picked is None and processing.vendor_has_bills(vendor, filters)
             ),
-            "bills_count": processing.vendor_bill_count(),
+            "bills_count": bills_count,
+            "kind_options": [
+                ("", f"All waiting bills ({bills_count})"),
+                *(
+                    (key, f"{label} ({kinds[key]})")
+                    for key, label in processing.GREETER_KINDS.items()
+                ),
+            ],
             "can_pay": request.user.has_payments_access,
+            "paid_methods": AffiliatePayable.Method.choices,
         },
     )
 

@@ -94,12 +94,21 @@ def item_choices() -> list[tuple[int, str]]:
     return list(_usable().values_list("pk", "name"))
 
 
-def trip_item_ref() -> dict | None:
-    """The Product/Service trip lines post to, or None until one is chosen for this company."""
-    item = QboAccountMapping.load().trip_item
+def _item_ref(item: QboItem | None) -> dict | None:
     if item is None or not _usable().filter(pk=item.pk).exists():
         return None
     return {"value": item.qbo_id}
+
+
+def trip_item_ref() -> dict | None:
+    """The Product/Service trip lines post to, or None until one is chosen for this company."""
+    return _item_ref(QboAccountMapping.load().trip_item)
+
+
+def greeter_item_ref() -> dict | None:
+    """The Product/Service greeter lines post to (spec 2026-12-11), or None until one is
+    chosen for this company. Never the trip item: no silent fallback."""
+    return _item_ref(QboAccountMapping.load().greeter_item)
 
 
 def refresh_preferences() -> date | None:
@@ -151,6 +160,8 @@ NO_TRIP_ITEM = "Waiting: choose the Product/Service for trip charges in Settings
 NO_START_DATE = (
     "Waiting: choose the start date for customer documents in Settings \u2192 QuickBooks."
 )
+# An invoice carrying a greeter line waits on its own item; the others still go.
+NO_GREETER_ITEM = "Choose the QuickBooks item for greeters in Settings \u2192 QuickBooks."
 NO_LINES = "This invoice has no lines, so it isn't sent."
 LINES_OFF_TOTAL = "This invoice's lines don't add up to its total."
 # An update (an edit, or a Retry of one in QuickBooks) refused at push time: QuickBooks holds
@@ -164,7 +175,8 @@ def _money(amount) -> str:
 
 def invoice_payload(invoice: Invoice, realm: str) -> dict:
     """The QuickBooks Invoice body for one of our invoices. Optional keys are left out when
-    blank. The PO rides on the note and on the first line's description. An update (already in
+    blank. The PO rides on the note and on the first line's description. Each line carries its
+    own item: a trip's the trip item, a greeter's the greeter item. An update (already in
     this company) is sparse: it carries its number, and a blank note so a cleared PO and memo
     clear it there too (a key left out keeps what QuickBooks has)."""
     item = trip_item_ref()
@@ -175,6 +187,11 @@ def invoice_payload(invoice: Invoice, realm: str) -> dict:
     rows = list(invoice.lines.order_by("pk"))
     if not rows:
         raise _Refused(NO_LINES, alert=False)
+    greeter_item = None
+    if any(line.greeter_id for line in rows):
+        greeter_item = greeter_item_ref()
+        if greeter_item is None:
+            raise _Refused(NO_GREETER_ITEM, alert=False)
     if sum((line.amount for line in rows), Decimal("0")) != invoice.total:
         raise _Refused(LINES_OFF_TOTAL, alert=False)
     group = invoice.group
@@ -188,7 +205,7 @@ def invoice_payload(invoice: Invoice, realm: str) -> dict:
                 "Amount": _money(line.amount),
                 "Description": description[:DESCRIPTION_MAX],
                 "SalesItemLineDetail": {
-                    "ItemRef": item,
+                    "ItemRef": greeter_item if line.greeter_id else item,
                     "Qty": 1,
                     "UnitPrice": _money(line.amount),
                 },
@@ -269,6 +286,11 @@ def pending_invoices(realm: str, start: date | None, *, linked: bool = False):
         .exclude(group__qbo_id="")
         .filter(group__qbo_realm_id=realm)
         .filter(Exists(InvoiceLine.objects.filter(invoice=OuterRef("pk"))))
+        .annotate(
+            has_greeter=Exists(
+                InvoiceLine.objects.filter(invoice=OuterRef("pk"), greeter__isnull=False)
+            )
+        )
     )
     if not linked:
         # `_stale` already holds a row linked here to NOT_SYNCED / ERROR.
@@ -493,6 +515,8 @@ def _clear_blocks(start: date | None, rows=None) -> None:
         cleared.append(NO_START_DATE)
     if trip_item_ref() is not None:
         cleared.append(NO_TRIP_ITEM)
+    if greeter_item_ref() is not None:
+        cleared.append(NO_GREETER_ITEM)
     if not cleared:
         return
     rows = Invoice.objects.all() if rows is None else rows
@@ -530,7 +554,8 @@ def _alert_blocked(message: str) -> None:
 def sync_pending(budget: PushBudget | None = None) -> int:
     """Push up to SYNC_BATCH invoices and voids that aren't in step: creates (not yet sent
     first), then voids (a void never needs the start date or the item), starting none once
-    `budget` has run out (None: no time limit). Returns how many landed. Stops quietly on an
+    `budget` has run out (None: no time limit). An invoice carrying a greeter waits on the
+    greeter item alone; the others still go. Returns how many landed. Stops quietly on an
     outage, a rate limit or a lost connection; nothing is marked."""
     if not qbo.is_connected():
         return 0
@@ -546,7 +571,10 @@ def sync_pending(budget: PushBudget | None = None) -> int:
         elif rows and trip_item_ref() is None:
             blocked = NO_TRIP_ITEM if _block_all(rows, NO_TRIP_ITEM) else ""
         else:
-            for invoice in rows:
+            waiting = [row for row in rows if row.has_greeter] if not greeter_item_ref() else []
+            if waiting and _block_all(waiting, NO_GREETER_ITEM):
+                blocked = NO_GREETER_ITEM
+            for invoice in (row for row in rows if not (waiting and row.has_greeter)):
                 if attempted >= SYNC_BATCH or (budget and budget.expired()):
                     return pushed
                 attempted += 1

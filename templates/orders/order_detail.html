@@ -57,6 +57,12 @@
               class="btn-ghost inline-flex items-center gap-1.5 text-[12px] font-medium text-ink rounded-lg px-3 py-1.5 ring-1 ring-line bg-surface hover:bg-black/5">
         <i class="ti ti-plus text-[14px]"></i> Add reservation
       </button>
+      {% if greeter_can_add %}
+      <button type="button" @click="$dispatch('greeter-add')" data-add-order-greeter
+              class="btn-ghost inline-flex items-center gap-1.5 text-[12px] font-medium text-ink rounded-lg px-3 py-1.5 ring-1 ring-line bg-surface hover:bg-black/5 focus-gold ml-2">
+        <i class="ti ti-user-star text-[14px]"></i> Add greeter
+      </button>
+      {% endif %}
       {% if not lead.farm_in %}{% include "imports/_trip_import_menu.html" with lead=lead %}{% endif %}
       {% endif %}
     </div>
@@ -70,6 +76,7 @@
       </div>
       {% endfor %}
     </div>
+    {% include "reservations/_order_greeters.html" %}
   </div>
 
   {% comment %} Order-level checklist (APC-54). Trip-level checks live in the dispatch drawer

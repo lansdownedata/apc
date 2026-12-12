@@ -23,6 +23,7 @@ from apps.core.choices import Channel
 from apps.integrations import podium
 from apps.integrations.podium import PodiumAPIError, PodiumNotConnected
 from apps.leads.models import Lead
+from apps.reservations.greeters import ORDER_GREETERS
 
 from . import events, services
 from .models import Conversation, Message, Review
@@ -141,7 +142,7 @@ def inbox(request):
         ).distinct()
         leads = list(
             live.select_related("payment")
-            .prefetch_related("reservations")
+            .prefetch_related("reservations", ORDER_GREETERS)
             .order_by("-id")[:LEAD_RAIL_LIMIT]
         )
         more_leads = rail.count() - len(leads)

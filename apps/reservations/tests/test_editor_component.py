@@ -25,6 +25,7 @@ pytestmark = pytest.mark.django_db
 ROOT = Path(__file__).resolve().parents[3]
 APP_JS = (ROOT / "static" / "js" / "app.js").read_text()
 EDITOR = (ROOT / "templates" / "leads" / "_reservation_editor.html").read_text()
+GREETER_FORM = (ROOT / "templates" / "reservations" / "_greeter_form.html").read_text()
 TRIP_LINE = (ROOT / "templates" / "components" / "trip_line.html").read_text()
 
 
@@ -318,3 +319,47 @@ def test_the_type_menu_sits_above_the_editor():
     assert ".stop-menu" in css
     rule = css[css.index("body > .stop-menu") :]
     assert "position: fixed" in rule[: rule.index("}")]
+
+
+# --- greeters in the editor (greeter add-on, Task 3) -------------------------------------
+
+
+def test_the_editor_has_a_greeter_block_under_the_extras():
+    start = EDITOR.index("data-greeters")
+    block = EDITOR[start : EDITOR.index("Subtotal", start)]
+    assert EDITOR.index("addExtra(kind)") < start
+    assert "<select" not in block
+    assert '{% include "reservations/_greeter_form.html"' in block
+    assert "<phone-input" in GREETER_FORM
+    assert "<select" not in GREETER_FORM
+    assert "data-add-greeter" in block
+
+
+def test_the_greeter_total_mirror_and_remove_confirm():
+    assert "greeterTotal(g) {" in APP_JS
+    body = APP_JS[APP_JS.index("resTotal(r) {") :][:300]
+    assert "this.resGreeters(r)" in body
+    remove = APP_JS[APP_JS.index("removeGreeter(i) {") :][:600]
+    assert 'Alpine.store("modal").confirm' in remove
+    assert "this.draft.greeters" in APP_JS
+
+
+def test_the_editor_context_carries_greeters(rf):
+    from apps.reservations.editor import editor_context
+    from apps.reservations.factories import GreeterFactory
+
+    trip = ReservationFactory()
+    GreeterFactory(reservation=trip, lead=trip.lead, first_name="Ana")
+
+    ctx = editor_context(rf.get("/"), trip.lead, [trip])
+
+    assert ctx["reservations_json"][0]["greeters"][0]["firstName"] == "Ana"
+
+
+def test_the_greeter_preview_rounds_half_up_and_rows_key_on_a_uid():
+    body = APP_JS[APP_JS.index("function greeterTotalOf(g) {") :][:400]
+    assert "Math.floor((units + 50) / 100) / 100" in body
+    assert "this.atRate" not in body
+    assert ':key="g.uid"' in EDITOR
+    assert "delete g.uid" in APP_JS
+    assert "greeter prices" in APP_JS

@@ -5,10 +5,12 @@ from django.utils import timezone
 
 from apps.addresses.factories import AirlineFactory, AirportFactory
 from apps.leads.factories import LeadFactory, VehicleTypeFactory
+from apps.vendors.factories import VendorFactory
 
 from .models import (
     Flight,
     FlightDirection,
+    Greeter,
     Passenger,
     Reservation,
     Stop,
@@ -94,3 +96,30 @@ class PassengerFactory(factory.django.DjangoModelFactory):
 
     reservation = factory.SubFactory(ReservationFactory)
     name = factory.Sequence(lambda n: f"Passenger {n}")
+
+
+class GreeterFactory(factory.django.DjangoModelFactory):
+    """Trip-level by default; `order_level=True` clears the trip; `paid=True` gives it a
+    vendor and $60 of pay."""
+
+    class Meta:
+        model = Greeter
+
+    class Params:
+        order_level = factory.Trait(reservation=None)
+        paid = factory.Trait(vendor=factory.SubFactory(VendorFactory), pay_amount=60)
+
+    reservation = factory.SubFactory(ReservationFactory)
+    lead = factory.LazyAttribute(lambda o: o.reservation.lead if o.reservation else LeadFactory())
+    pricing = Greeter.Pricing.FIXED
+    amount = 100
+    first_name = "Ana"
+    last_name = "Diaz"
+
+    @classmethod
+    def _create(cls, model_class, *args, **kwargs):
+        # `skip_refresh` is a save() kwarg, not a field.
+        skip = kwargs.pop("skip_refresh", False)
+        obj = model_class(*args, **kwargs)
+        obj.save(skip_refresh=skip)
+        return obj

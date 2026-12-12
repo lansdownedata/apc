@@ -167,7 +167,9 @@ def test_driver_hidden_until_dispatched_and_affiliate_never_shown(account, clien
 
 def test_internal_fields_absent(account, client_as, make_trip):
     marker = "ZZINTERNAL"
-    trip = _booked(account, make_trip, affiliate_cost=Decimal("987.65"))
+    # A cost no id, token or date in the page can contain: it has cents and a thousands
+    # place, and is looked for in every way the page could print it.
+    trip = _booked(account, make_trip, affiliate_cost=Decimal("8273.41"))
     _paid(trip, Decimal("100.00"), note=f"{marker} charge")
     lead = trip.lead
     lead.notes = f"{marker} lead notes"
@@ -201,7 +203,8 @@ def test_internal_fields_absent(account, client_as, make_trip):
     assert marker not in body
     assert marker not in repr(_detail(account, trip))
     assert "affiliate" not in body.lower()
-    assert str(trip.affiliate_cost) not in body and "987" not in body
+    for printed in ("8273.41", "8,273", "$8273", "8273.4", ">8273<", '"8273"'):
+        assert printed not in body
 
 
 def test_notes_for_the_driver_are_the_stop_notes(account, client_as, make_trip):
@@ -1070,11 +1073,13 @@ def test_the_page_costs_the_same_whatever_the_trip_holds(account, client_as, mak
     few, many = _queries(client, small), _queries(client, large)
 
     assert len(few) == len(many)
-    # Measured 29: the session and account (3), the trip with its stops and passengers (3),
-    # the order's trips (1), the money split (4), the driver (1), the deposit and when it
-    # was posted (2), the status history (1), the pay page's ledger reads for a booked
-    # order (12), the extras (1) and the open requests (1).
-    assert len(many) <= 30
+    # Measured 34: the session and account (3), the trip with its stops and passengers (3),
+    # the order's trips (1), the money split (5, the order's own greeters among them), the
+    # driver (1), the deposit and when it was posted (2), the status history (1), the pay
+    # page's ledger reads for a booked order (13), the extras (1), the open requests (1) and
+    # the greeters (3: the trip's, its order's trips', and the order's own, one read each
+    # whatever the page holds).
+    assert len(many) <= 34
     # The stops come with the trip (`visible_trips`' prefetch) and are never read again.
     stop_reads = [sql for sql in many if re.search(r"FROM .reservations_stop.", sql)]
     assert len(stop_reads) == 1

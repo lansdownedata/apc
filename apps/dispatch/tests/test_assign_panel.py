@@ -358,7 +358,8 @@ def test_panel_route_comes_from_one_stops_query(logged_in_client, django_assert_
     # even when there are no drivers to show.
     # +3 for the green-lit pill (APC-56): trip tasks, order blockers, open exceptions;
     # +1 for the drawer's checklist (APC-54), +1 for the nav task badge (APC-53).
-    with django_assert_max_num_queries(15):
+    # +1 for the trip's greeter marker (one prefetch, flat in the number of greeters).
+    with django_assert_max_num_queries(16):
         logged_in_client.get(reverse("dispatch_assign_panel", args=[trip.pk]))
 
 
@@ -457,7 +458,8 @@ def test_panel_flight_join_adds_no_query(logged_in_client, django_assert_max_num
     # even when there are no drivers to show.
     # +3 for the green-lit pill (APC-56): trip tasks, order blockers, open exceptions;
     # +1 for the drawer's checklist (APC-54), +1 for the nav task badge (APC-53).
-    with django_assert_max_num_queries(15):
+    # +1 for the trip's greeter marker (one prefetch, flat in the number of greeters).
+    with django_assert_max_num_queries(16):
         logged_in_client.get(reverse("dispatch_assign_panel", args=[trip.pk]))
 
 
@@ -479,7 +481,8 @@ def test_panel_verified_flight_join_adds_no_query(logged_in_client, django_asser
     # is still free — that is what this test pins.
     # +3 for the green-lit pill (APC-56): trip tasks, order blockers, open exceptions;
     # +1 for the drawer's checklist (APC-54), +1 for the nav task badge (APC-53).
-    with django_assert_max_num_queries(15):
+    # +1 for the trip's greeter marker (one prefetch, flat in the number of greeters).
+    with django_assert_max_num_queries(16):
         logged_in_client.get(reverse("dispatch_assign_panel", args=[trip.pk]))
 
 

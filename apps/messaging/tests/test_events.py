@@ -1571,11 +1571,18 @@ def test_a_row_not_yet_due_waits_for_the_cron(live, django_capture_on_commit_cal
 # --- cancel --------------------------------------------------------------------------------
 
 
-# The kinds the old scheduler knew: the payment messages came after it (go-live fix round).
+# The kinds the old scheduler knew: the payment messages (go-live fix round) and the greeter
+# message came after it.
 _OLD_KINDS = [
     k
     for k in K.values
-    if k not in {"card_payment_receipt", "refund_notice", "trip_cancelled_customer"}
+    if k
+    not in {
+        "card_payment_receipt",
+        "refund_notice",
+        "trip_cancelled_customer",
+        "greeter_assigned",
+    }
 ]
 
 

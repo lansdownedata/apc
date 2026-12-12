@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 from django.conf import settings
@@ -17,6 +17,7 @@ from apps.reports.format import money
 from apps.reports.ranges import DateRange
 from apps.reports.registry import Card, Column, Row
 from apps.reports.snapshots import balance_series
+from apps.reservations.greeters import ORDER_GREETERS
 from apps.reservations.models import Reservation
 
 from . import ledger, receipts
@@ -74,6 +75,8 @@ def money_context(lead: Lead, user) -> dict:
         # The Cancel & refund dialog's trips (APC-127; PAY-16: without it the button parsed
         # "" and never opened), as a JSON string for the attribute.
         "cancel_options_json": json.dumps(services.cancel_options(lead, user)),
+        # Whether ticking every trip cancels the order, for the dialog's wording.
+        "cancel_goes_wholly": services._goes_wholly(lead),
     }
 
 
@@ -401,7 +404,7 @@ def unpaid_deposit_rows(today: date | None = None) -> list[dict]:
     leads = (
         unpaid_deposit_leads(today)
         .select_related("contact", "payment")
-        .prefetch_related("reservations")
+        .prefetch_related("reservations", ORDER_GREETERS)
         .order_by("earliest", "pk")
     )
     rows = []
@@ -525,6 +528,7 @@ def _open_balance_leads():
         .select_related("contact__company", "payment")
         .prefetch_related(
             "reservations",
+            ORDER_GREETERS,
             "payment__charges",  # the balance date floors at the first succeeded deposit
             Prefetch(
                 "payment__charges",
@@ -546,14 +550,16 @@ def earliest_live_trip(lead: Lead):
     return min(live, key=lambda r: (r.pickup_date, r.pickup_at, r.pk), default=None)
 
 
+def when_cell(day: date | None, at: time | None, zone_label: str) -> str:
+    """ "Dec 2, 07:30 EST": a day and a local time on the staff clock, with its zone; the day
+    alone with no time."""
+    clock = f"{staff_clock(at)} {zone_label}".strip() if at else ""
+    return f"{day_label(day)}, {clock}" if clock else day_label(day)
+
+
 def pickup_cell(trip) -> str:
-    """ "Dec 2, 07:30 EST": the pickup on the trip's own staff clock, with its zone."""
-    clock = (
-        f"{staff_clock(trip.pickup_time)} {trip.pickup_tz_label}".strip()
-        if trip.pickup_time
-        else ""
-    )
-    return f"{day_label(trip.pickup_date)}, {clock}" if clock else day_label(trip.pickup_date)
+    """The pickup on the trip's own staff clock, with its zone (`when_cell`)."""
+    return when_cell(trip.pickup_date, trip.pickup_time, trip.pickup_tz_label)
 
 
 def _saved_card(plan: PaymentPlan) -> str:
@@ -773,7 +779,7 @@ def deposit_rows(rng: DateRange, now: datetime) -> list[Row]:
     leads = list(
         unpaid_deposit_leads(today, rng)
         .select_related("contact__company", "payment")
-        .prefetch_related("reservations")
+        .prefetch_related("reservations", ORDER_GREETERS)
     )
     collected = ledger.collected_by_lead([lead.pk for lead in leads])
     rows = []

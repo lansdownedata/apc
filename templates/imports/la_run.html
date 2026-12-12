@@ -33,7 +33,7 @@ runs in batches (tripImport() in static/js/app.js) and reloads when done. Undo a
     <div><dt class="text-[12px] text-muted">Cancelled, not imported</dt><dd class="font-display text-[20px] font-semibold text-ink num">{{ counts.cancelled|intcomma }}</dd></div>
     <div><dt class="text-[12px] text-muted">Already imported</dt><dd class="font-display text-[20px] font-semibold text-ink num">{{ counts.already|intcomma }}</dd></div>
   </dl>
-  <p class="text-[12.5px] text-muted mt-3 num">{{ counts.single|intcomma }} single-trip orders · {{ counts.two_to_five|intcomma }} with 2–5 trips · {{ counts.six_plus|intcomma }} with 6 or more · {{ counts.past_trips|intcomma }} past trips, {{ counts.future_trips|intcomma }} future</p>
+  <p class="text-[12.5px] text-muted mt-3 num">{{ counts.single|intcomma }} single-trip orders · {{ counts.two_to_five|intcomma }} with 2–5 trips · {{ counts.six_plus|intcomma }} with 6 or more · {{ counts.past_trips|intcomma }} past trips, {{ counts.future_trips|intcomma }} future{% if counts.greeters %} · {{ counts.greeters|intcomma }} greeter{{ counts.greeters|pluralize }}, {{ counts.greeters_attached|default:0|intcomma }} attached to existing orders{% endif %}</p>
   {% endif %}
 
   {% if errors %}
@@ -157,7 +157,7 @@ runs in batches (tripImport() in static/js/app.js) and reloads when done. Undo a
     {% if run.status == "previewed" or run.status == "applying" %}
     <button type="button" data-apply @click="confirm()" {% if not can_apply %}disabled{% endif %}
             class="btn-gold text-[12.5px] font-semibold rounded-full px-4 py-2 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold focus-visible:ring-offset-2">
-      {% if run.status == "applying" %}Finish the import{% else %}Import {{ trips_to_go|intcomma }} trip{{ trips_to_go|pluralize }}{% endif %}
+      {% if run.status == "applying" %}Finish the import{% else %}{{ apply_text }}{% endif %}
     </button>
     {% if expired and run.status == "previewed" %}<p class="text-[12.5px] text-ink">This preview has expired. Upload the files again.</p>
     {% elif unresolved %}<p class="text-[12.5px] text-ink">Decide the names above first.</p>
@@ -170,7 +170,7 @@ runs in batches (tripImport() in static/js/app.js) and reloads when done. Undo a
     <p class="text-[12.5px] text-muted">This import was undone. Its orders, trips and the customers and vendors it created are gone.</p>
     {% endif %}
     {% if can_undo %}
-    <div class="ml-auto" x-data="tripImport({ pending: 0, applyUrl: '{% url 'la_undo' run.pk %}', variant: 'danger', title: 'Undo this import?', message: 'Deletes every order and trip it created, and the customers and vendors it created that nothing else uses. Refused if any of them has a payment, an invoice or a change since.', confirmText: 'Undo import', failTitle: 'The undo stopped' })">
+    <div class="ml-auto" x-data="tripImport({ pending: 0, applyUrl: '{% url 'la_undo' run.pk %}', variant: 'danger', title: 'Undo this import?', message: 'Deletes every order, trip and greeter it created, takes off the greeters it added to other orders, and deletes the customers and vendors it created that nothing else uses. Refused if any of them has a payment, an invoice or a change since.', confirmText: 'Undo import', failTitle: 'The undo stopped' })">
       <button type="button" @click="confirm()"
               class="text-[12.5px] font-semibold rounded-full px-3.5 py-2 ring-1 ring-line bg-surface hover:bg-surface2 text-danger focus-gold">{% if run.status == "undoing" %}Finish undoing{% else %}Undo this import{% endif %}</button>
     </div>

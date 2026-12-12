@@ -65,6 +65,18 @@ def _airline_options() -> list[tuple[int, str]]:
     return [(a.pk, a.label) for a in Airline.objects.filter(is_active=True)]
 
 
+def _greeter_vendor_options() -> list[tuple[int, str]]:
+    """Active vendors for the greeter form's "Paid to" picker (the trip editor and the order
+    greeter form). Lazy, same as `_airline_options`."""
+    from apps.vendors.models import Vendor
+
+    return list(
+        Vendor.objects.filter(status=Vendor.Status.ACTIVE)
+        .order_by("name", "pk")
+        .values_list("pk", "name")
+    )
+
+
 def _private_airline_id() -> int | None:
     """The seeded Private/tail-number carrier's pk (2026-08-29) — `quoteWorkspace()`'s
     client-side Verify gate needs it to recognise the row the same way
@@ -123,6 +135,7 @@ def chrome(request):
         "task_badge": task_queue.badge_count(request.user),
         "airline_options": SimpleLazyObject(_airline_options),
         "private_airline_id": SimpleLazyObject(_private_airline_id),
+        "greeter_vendor_options": SimpleLazyObject(_greeter_vendor_options),
         "flight_verify_enabled": bool(settings.AVIATIONSTACK_API_KEY),
         "default_cost_ratio_pct": SimpleLazyObject(_default_cost_ratio_pct),
         # The go-live switch (APC-90): off, the shell says so on every staff page.

@@ -696,7 +696,7 @@ def test_the_charge_confirm_says_what_the_hold_pays():
 
 def test_unticking_waive_goes_back_to_the_suggestion():
     """PROC-02: unticking Waive saved 0 billable minutes, the value the waive had left."""
-    (saved,) = _node(_WAIVE_HARNESS, _js("tripReviewForm"))
+    (saved,) = _node(_WAIVE_HARNESS, _js("payableActions") + _js("tripReviewForm"))
     assert saved["billable_minutes"] == 60
     assert saved["waived"] == "0"
 
