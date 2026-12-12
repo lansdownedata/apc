@@ -25,6 +25,7 @@
       <div class="mt-2.5 flex items-center gap-2 flex-wrap text-[11.5px] text-muted">
         {% if vendor.service_area %}<span><i class="ti ti-map-pin text-[13px]"></i> {{ vendor.service_area }}</span>{% endif %}
         {% if vendor.usdot_number %}<span class="text-line">·</span><span class="font-mono2">USDOT {{ vendor.usdot_number }}</span>{% endif %}
+        {% if vendor.gnet_grid_id %}<span class="text-line">·</span><span class="font-mono2">GNet {{ vendor.gnet_grid_id }}</span>{% endif %}
         {% for vt in vendor.vehicle_types.all %}<span class="inline-block px-2 py-0.5 rounded-full bg-surface2 ring-1 ring-line">{{ vt.name }}</span>{% endfor %}
       </div>
     </div>

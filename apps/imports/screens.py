@@ -118,6 +118,7 @@ def _vendor_examples() -> list[list[str]]:
             "Washington DC metro",
             "https://example.com",
             "1234567",
+            "examplelimo",
             "1600 Pennsylvania Ave NW",
             "",
             "Washington",
