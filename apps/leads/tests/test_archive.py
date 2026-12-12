@@ -34,7 +34,12 @@ def _archived(lead: Lead) -> bool:
 
 
 def test_the_statuses_that_archive_live_in_one_constant():
-    assert set(Lead.ARCHIVE_STATUSES) == {Lead.Status.BOOKED, Lead.Status.LOST}
+    assert set(Lead.ARCHIVE_STATUSES) == {
+        Lead.Status.BOOKED,
+        Lead.Status.LOST,
+        Lead.Status.DUPLICATE,
+        Lead.Status.EXPIRED,
+    }
 
 
 def test_the_cutoff_is_one_year_before_today():
@@ -198,8 +203,8 @@ def test_engaged_order_has_its_own_tab_between_quoted_and_booked(logged_in_clien
     LeadFactory(status=Lead.Status.DRAFT)
     resp = logged_in_client.get(reverse("lead_list"))
     tabs = [(t["value"], t["label"]) for t in resp.context["status_tabs"]]
-    assert tabs.index(("engaged", "Engaged")) == tabs.index(("quoted", "Quoted")) + 1
-    assert tabs.index(("booked", "Booked")) == tabs.index(("engaged", "Engaged")) + 1
+    assert tabs.index(("engaged", "Awaiting confirmation")) == tabs.index(("quoted", "Quoted")) + 1
+    assert tabs.index(("booked", "Booked")) == tabs.index(("engaged", "Awaiting confirmation")) + 1
     assert _tabs(resp)["engaged"]["count"] == 1
     filtered = logged_in_client.get(reverse("lead_list"), {"status": "engaged"})
     assert list(filtered.context["leads"]) == [engaged]

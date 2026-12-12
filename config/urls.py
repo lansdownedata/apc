@@ -26,6 +26,7 @@ from apps.integrations.views import (
 )
 from apps.leads.views import (
     pipeline,
+    pipeline_export,
     quote_book_on_account,
     quote_deposit_success,
     quote_page,
@@ -53,6 +54,7 @@ def healthz(_request):
 staff_patterns = [
     path("", include("apps.portal.urls")),  # dashboard (name="dashboard")
     path("pipeline/", pipeline, name="pipeline"),
+    path("pipeline/export/", pipeline_export, name="pipeline_export"),
     path("leads/", include("apps.leads.urls")),
     path("contacts/", include("apps.contacts.urls")),
     path("vendors/", include("apps.vendors.urls")),

@@ -76,7 +76,7 @@
      amount box, which the server then refused. `remaining` is what is still owed. {% endcomment %}
   {% comment %} Billed to an account: invoiced, never charged (APC-105). To take a card,
      switch the order back to card first. {% endcomment %}
-  {% if lead.status != 'lost' and balances.remaining and not lead.on_account %}
+  {% if not lead.is_closed and balances.remaining and not lead.on_account %}
   <!-- Take payment (Stripe Payment Element) -->
   <div class="mt-4 pt-4 border-t border-line"
        x-data="adminCardPay({

@@ -386,7 +386,21 @@ def _podium_text(row: MessageTemplate, channel: str, texts: dict[str, str]) -> s
     return f"{subject}\n\n{body}" if subject else body
 
 
-def _uid(resp) -> str:
+def _wording(
+    tp: TouchPoint,
+    row: MessageTemplate,
+    channel: str,
+    ctx: dict,
+    blocks: dict[str, Block] | None = None,
+) -> str:
+    """What this send says, for the order's history. A send tied to no order keeps none:
+    an invite or a password reset carries a link nobody else may read."""
+    if tp.lead_id is None:
+        return ""
+    return _podium_text(row, channel, rendering.texts(for_channel(ctx, channel), blocks or {}))
+
+
+def podium_uid(resp) -> str:
     """Podium's message id from its answer; "" for an answer that carries none."""
     if not isinstance(resp, dict):
         return ""
@@ -453,7 +467,7 @@ def _transport(
         body=_podium_text(row, channel, texts),
         internal=row.audience == _A.STAFF,
     )
-    return _uid(resp)
+    return podium_uid(resp)
 
 
 # --- sending ---------------------------------------------------------------------------
@@ -472,11 +486,12 @@ def _record(
     *,
     line=None,
     covers=None,
+    wording="",
 ):
     """A Delivery for this send; ``line`` is the queued one an earlier run left for this
     address (a text held for quiet hours), which this run settles rather than doubles, so
     the order's history keeps one line per address. ``covers`` names the trips a sent
-    combined message listed (APC-131)."""
+    combined message listed (APC-131); ``wording`` is what a sent one said."""
     values = {
         "recipient_label": person.label[:160],
         "address": address,
@@ -485,6 +500,7 @@ def _record(
         "reason": reason[:255],
         "provider_id": (provider_id or "")[:64],
         "covers": list(covers or []),
+        "wording": wording,
     }
     if line is None:
         return Delivery.objects.create(touchpoint=tp, message=row, channel=channel, **values)
@@ -778,6 +794,7 @@ def _send(
                     provider_id,
                     line=line,
                     covers=contexts[person].get(COVERS),
+                    wording=_wording(tp, row, channel, contexts[person], blocks),
                 )
             )
     if click is None:
@@ -880,8 +897,21 @@ def _review(
             review.delivery_status = Review.DeliveryStatus.FAILED
             review.save(update_fields=["delivery_status", "updated_at"])
         else:
+            wording = _wording(tp, row, "sms", ctx)
             sent_now.append(
-                _record(tp, row, "sms", person, phone, "", "sent", "", provider_id, line=line)
+                _record(
+                    tp,
+                    row,
+                    "sms",
+                    person,
+                    phone,
+                    "",
+                    "sent",
+                    "",
+                    provider_id,
+                    line=line,
+                    wording=wording,
+                )
             )
     _close(waiting)
     _alert(tp, row.name, failed_now, reached=bool(sent_now or sent_here))

@@ -117,14 +117,14 @@ def test_order_and_workspace_pages_show_the_history(logged_in_client):
     )
     for name in ("order_detail", "lead_detail"):
         body = logged_in_client.get(reverse(name, args=[lead.pk])).content.decode()
-        assert "Message history" in body
+        assert "order-messages" in body
         assert "Quiet hours until 08:00 PST" in body
 
 
 def test_pages_show_an_empty_state(logged_in_client):
     lead = LeadFactory(status="booked")
     body = logged_in_client.get(reverse("order_detail", args=[lead.pk])).content.decode()
-    assert "No messages sent or scheduled" in body
+    assert "No messages sent, received or scheduled" in body
 
 
 def test_blank_trip_zone_still_shows_the_office_zone_abbreviation(settings):

@@ -118,6 +118,7 @@ _DESCRIPTIONS: dict[str, list[str]] = {
     "tp2_lead_followup": [
         "Stops once the order is booked, waiting on confirmation or lost",
         "Stops once a quote has been sent",
+        "Not sent for a website request",
     ],
     "payment_reminder": [
         "Skips orders billed to an account",
@@ -657,8 +658,8 @@ def check(tp: TouchPoint, row: MessageTemplate, *, master: bool | None = None) -
     # trip's when the whole order was cancelled (spec section 3, "unless the trigger is the
     # cancellation itself").
     cancellation = row.trigger in _CANCELLATIONS
-    if lead.status == lead.Status.LOST and not cancellation:
-        return "skip", "lead LOST"
+    if lead.is_closed and not cancellation:
+        return "skip", f"lead {lead.status.upper()}"
 
     if built_in and row.key == "review_request":
         held = _review_hold_reason(lead)
@@ -857,7 +858,7 @@ def payment_status(lead, *, preview: bool = False) -> dict[str, str]:
     def both(text: str) -> dict[str, str]:
         return {"sms": text, "email": text}
 
-    live = preview and lead.status != lead.Status.LOST
+    live = preview and not lead.is_closed
     back = money_back(getattr(lead, "payment", None), if_cancelled_now=live)
     if back.collected <= 0:
         if back.hold_released:

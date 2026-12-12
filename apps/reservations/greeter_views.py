@@ -285,7 +285,8 @@ def order_greeter_context(lead: Lead, user) -> dict:
     can_add = (
         not lead.imported_history
         and lead.farm_in is None
-        and lead.status not in (Lead.Status.LOST, Lead.Status.DRAFT)
+        and lead.status != Lead.Status.DRAFT
+        and not lead.is_closed
         and has_live_trip(lead)
     )
     first = (

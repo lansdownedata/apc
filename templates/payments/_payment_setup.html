@@ -54,7 +54,7 @@
        when that link has expired or a send since keeps it working. An expired link on an
        order that owes nothing has nothing to send. {% endcomment %}
     <div class="mt-4" x-data="{ linkLine: {{ link_status.line|default:''|json_string }} }">
-      {% if user.has_payments_access and lead.status != 'lost' and not link_status.nothing_to_send %}
+      {% if user.has_payments_access and not lead.is_closed and not link_status.nothing_to_send %}
       <div x-data="sendPayLink('{% url 'order_send_pay_link' lead.pk %}')">
         <button
           type="button"
@@ -86,7 +86,7 @@
       {% else %}
         <span class="text-muted">Not billed to an account.</span>
       {% endif %}
-      {% if user.has_payments_access and billing_groups and lead.status != 'lost' %}
+      {% if user.has_payments_access and billing_groups and not lead.is_closed %}
         {{ billing_picker|json_script:"billing-picker" }}
         <button type="button"
                 class="ml-auto text-[12px] font-medium text-goldd hover:underline focus-visible:underline focus-gold rounded"

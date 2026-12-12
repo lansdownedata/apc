@@ -5170,6 +5170,42 @@ function inbox(opts = {}) {
 }
 window.inbox = inbox;
 
+/* -------------------------------------------------- an order's Messages card
+ * Text or email the customer from their order. The answer is the card's rows, redrawn, so
+ * the page (and anything being edited on it) stays as it is. */
+function orderMessages(url, channel) {
+  return {
+    channel,
+    body: "",
+    sending: false,
+
+    async send() {
+      const body = this.body.trim();
+      if (!body || this.sending) return;
+      this.sending = true;
+      try {
+        const r = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRFToken": getCookie("csrftoken") },
+          body: JSON.stringify({ body, channel: this.channel }),
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!data.ok) throw new Error(data.error || "Please try again.");
+        this.$refs.rows.innerHTML = data.html;
+        this.body = "";
+        Alpine.store("toast").push({ type: "success", title: "Message sent" });
+      } catch (e) {
+        Alpine.store("toast").push({
+          type: "danger", title: "Couldn't send message", message: e.message,
+        });
+      } finally {
+        this.sending = false;
+      }
+    },
+  };
+}
+window.orderMessages = orderMessages;
+
 /* -------------------------------------------------- order confirmations (APC-26)
  * Confirm captures a real authorization; Cancel releases it. Both are one-way and both
  * touch the customer's money, so each states plainly what is about to happen and what the
@@ -5249,24 +5285,23 @@ function pipelineBoard() {
       const id = this.dragId;
       const from = this.dragFrom;
       this.dragId = this.dragFrom = null;
-      if (!id || from === to) return;
+      if (!id || from === to || (from === "engaged" && to === "booked")) return;
       if (to === "lost" && (from === "new" || from === "quoted")) return this.markLost(id);
       if (to === "new" && from === "lost") return this.post(`/portal/leads/${id}/reopen/`);
       if (to === "booked" && (from === "quoted" || from === "new")) return this.markBooked(id);
       const why = {
         new: "Leads return to New only by reopening a lost lead.",
         quoted: "Quoted happens when a quote is sent from the workspace.",
-        engaged: "Engaged happens when the customer authorizes their deposit at checkout.",
         booked: "Booked happens when the deposit is captured or an admin books the lead.",
-        lost: "Mark a quote lost from the workspace, or cancel an engaged order from Orders.",
+        lost: "Mark a quote lost from the workspace, or cancel an order awaiting confirmation from Orders.",
       }[to];
-      // An engaged order holds real money: confirming captures it and cancelling releases
+      // An order awaiting confirmation (engaged) holds real money: confirming captures it and cancelling releases
       // it, so both are deliberate actions with their own confirmation, never a drag.
       const message =
         from === "booked"
           ? "Booked orders are cancelled from the Orders console."
           : from === "engaged"
-            ? "Confirm or cancel an engaged order from the Orders console."
+            ? "Open the order to confirm or cancel it."
             : why;
       Alpine.store("toast").push({ type: "info", title: "Can't move quote", message });
     },

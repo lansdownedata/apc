@@ -111,7 +111,7 @@
         {% comment %} The modal shows these where it renders (payments/_payment_modal.html has
            the same gate); without it they read here, so a lost or trip-less order still
            says where its invoices go. {% endcomment %}
-        {% if not reservations or lead.status == 'lost' %}
+        {% if not reservations or lead.is_closed %}
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-3 mb-3">
           {% include "payments/_account_billing.html" %}
         </div>
@@ -141,7 +141,7 @@
             <div class="num text-ink text-[13px]">{{ payment.balance_due_date|date:"M j, Y" }}</div>
           </div>
           {% endif %}
-          {% if payment.card_last4 and not reservations or payment.card_last4 and lead.status == 'lost' %}
+          {% if payment.card_last4 and not reservations or payment.card_last4 and lead.is_closed %}
           {% include "payments/_card_on_file.html" %}
           {% endif %}
         </div>

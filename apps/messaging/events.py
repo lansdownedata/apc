@@ -23,7 +23,7 @@ once the transaction commits (`sender.send_due`), not on the next cron run: that
 catch-up of spec section 5.
 """
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta
 
 from django.db import transaction
@@ -217,14 +217,19 @@ def _greeter_already_told(lead, values: dict) -> bool:
 
 
 def emit(
-    trigger_key: str, lead, reservation=None, *, values: dict[str, str] | None = None
+    trigger_key: str,
+    lead,
+    reservation=None,
+    *,
+    values: dict[str, str] | None = None,
+    without: Collection[str] = (),
 ) -> list[TouchPoint]:
     """An event happened: queue every live, enabled row on it whose service types match,
     at the moment plus the row's timing. Returns the TouchPoints created.
 
     ``values`` are the placeholders the event itself fills (a charge's amount and card,
     `rules.card_charge_values`), kept on each TouchPoint so a send made later still says
-    what happened then.
+    what happened then. ``without`` names rows this event leaves out, by key.
 
     A trip-level trigger needs the trip; an order-level one ignores it. `quote_sent`
     withdraws the quote program still queued (sent, viewed and expiry nudges), queues its
@@ -254,7 +259,7 @@ def emit(
     trip = reservation if trigger.level == "trip" else None
     rule = _REPEATS.get(trigger_key, ONCE)
     at = _moment(trigger_key, lead, timezone.now())
-    rows = [row for row in _rows_on([trigger_key]) if not _retired(row)]
+    rows = [row for row in _rows_on([trigger_key]) if row.key not in without and not _retired(row)]
     thanked = any(_is_wedding_thank_you(r) for r in rows) and _thanked(lead)
     created = []
     for row in rows:

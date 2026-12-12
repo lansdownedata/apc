@@ -361,6 +361,10 @@ class Delivery(TimeStampedModel):
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.QUEUED)
     reason = models.CharField(max_length=255, blank=True)
     provider_id = models.CharField(max_length=64, blank=True)
+    # What an order's message said, for its history: an email starts with its subject line,
+    # as the Inbox records one. Blank for a send tied to no order (an invite, a password
+    # reset: their links must not be kept) and for sends from before 2026-12-12.
+    wording = models.TextField(blank=True)
 
     class Meta:
         indexes = [models.Index(fields=["message", "address", "combine_key", "status"])]
