@@ -390,9 +390,130 @@ def test_the_preview_counts_greeters_and_offers_the_choice(client, admin):
 
 
 def test_saving_a_vehicle_as_greeter_recounts_the_preview(client, admin):
-    run = preview([trip_pair("50001", -30), trip_pair("50002", -30)], user=admin)
+    run_of([trip_pair("50001", -30)], admin)
+    run = preview([trip_pair("50002", -30), trip_pair("50003", -30)], user=admin)
     assert run.preview_counts["greeters"] == 0
     entry = run.filters["mapping"]["vehicles"]["luxury sedans"]
     client.post(reverse("la_mapping", args=[run.pk]), {f"vehicles-{entry['id']}": "greeter"})
     run.refresh_from_db()
-    assert (run.preview_counts["greeters"], run.preview_counts["trips"]) == (2, 0)
+    counts = run.preview_counts
+    assert (counts["greeters"], counts["greeters_attached"], counts["trips"]) == (2, 2, 0)
+
+
+# ---- fix round 1 ---------------------------------------------------------------------
+
+
+def test_undoing_an_attaching_run_is_refused_after_a_payment_on_its_order(user):
+    from apps.payments.models import PaymentPlan
+
+    run_of([trip_pair("50001", 10, **{"Payment Status": "UNPAID", "Total Payments": "0"})], user)
+    attach = run_of([greeter_pair("50009", 10)], user)
+    PaymentPlan.objects.create(lead=Lead.objects.get())
+    with pytest.raises(ApplyRefused, match="added a greeter to has a payment"):
+        la_import.undo(attach.pk, user=user)
+    assert Greeter.objects.exists()
+
+
+def test_a_future_greeter_never_attaches_to_a_history_order(user):
+    run_of([trip_pair("50001", -1)], user)
+    assert Lead.objects.get().imported_history is True
+    run = preview([greeter_pair("50009", 1)], user=user)
+    (problem,) = run.preview_counts["greeter_errors"]
+    assert (problem["conf"], problem["reason"]) == ("50009", la_import.NO_HISTORY)
+    assert (run.preview_counts["greeters"], run.preview_counts["greeters_attached"]) == (0, 0)
+    run = apply_all(run, user)
+    assert (run.rows[0]["outcome"], run.rows[0]["reason"]) == ("error", la_import.NO_HISTORY)
+    assert la_import.NO_HISTORY == (
+        "The order for this greeter is closed history. Add the greeter by hand."
+    )
+    assert not Greeter.objects.exists()
+
+
+def test_undo_puts_back_shares_that_were_out_of_date_order(user):
+    run_of(
+        [
+            trip_pair("50001", 10, **{"Payment Status": "UNPAID", "Total Payments": "0"}),
+            trip_pair("50002", 11),
+        ],
+        user,
+    )
+    early = Reservation.objects.get(la_confirmation="50001")
+    late = Reservation.objects.get(la_confirmation="50002")
+    assert (early.paid_outside_amount, late.paid_outside_amount) == (0, TRIP)
+    attach = run_of(
+        [greeter_pair("50009", 10, **{"Payment Status": "UNPAID", "Total Payments": "0"})], user
+    )
+    early.refresh_from_db()
+    late.refresh_from_db()
+    assert (early.paid_outside_amount, late.paid_outside_amount) == (TRIP, 0)
+    la_import.undo(attach.pk, user=user)
+    early.refresh_from_db()
+    late.refresh_from_db()
+    assert (early.paid_outside_amount, late.paid_outside_amount) == (0, TRIP)
+    assert Lead.objects.get().paid_outside_amount == TRIP
+
+
+def test_billing_flags_follow_the_greeters_still_on_the_order(user):
+    run_of([trip_pair("50001", 10)], user)
+    unpaid = {"Payment Status": "UNPAID", "Total Payments": "0"}
+    first = run_of([greeter_pair("50008", 10, **unpaid, **{"Invoice #": "91"})], user)
+    second = run_of([greeter_pair("50009", 10, **unpaid, **{"Invoice #": "92"})], user)
+    lead = Lead.objects.get()
+    assert (lead.awaiting_billing_account, lead.outside_invoice_number) == (True, "91, 92")
+    la_import.undo(first.pk, user=user)
+    lead.refresh_from_db()
+    assert (lead.awaiting_billing_account, lead.outside_invoice_number) == (True, "92")
+    la_import.undo(second.pk, user=user)
+    lead.refresh_from_db()
+    assert (lead.awaiting_billing_account, lead.outside_invoice_number) == (False, "")
+
+
+def test_the_preview_lists_a_greeter_with_no_order_as_an_error(client, admin):
+    run = preview([greeter_pair("50009", -30)], user=admin)
+    counts = run.preview_counts
+    assert (counts["greeters"], counts["greeters_attached"]) == (0, 0)
+    assert [(e["conf"], e["reason"]) for e in counts["greeter_errors"]] == [
+        ("50009", la_import.NO_ORDER)
+    ]
+    page = client.get(reverse("import_run", args=[run.pk])).content.decode()
+    assert "1 error" in page and la_import.NO_ORDER in page
+
+
+def test_a_future_greeter_makes_its_new_order_live(user):
+    run = preview([trip_pair("50001", -1), greeter_pair("50009", 1)], user=user)
+    assert (run.preview_counts["history_orders"], run.preview_counts["live_orders"]) == (0, 1)
+    apply_all(run, user)
+    assert Lead.objects.get().imported_history is False
+
+
+def test_a_tie_goes_to_the_order_made_first(user):
+    run_of(
+        [
+            trip_pair("50001", 10),
+            trip_pair("50002", 10, **{"Date Time Created": "03/02/2025 09:15 AM"}),
+        ],
+        user,
+    )
+    first = Reservation.objects.get(la_confirmation="50001").lead
+    run = preview([greeter_pair("50009", 10)], user=user)
+    assert run.preview_counts["greeters_attached"] == 1
+    apply_all(run, user)
+    assert Greeter.objects.get().lead == first
+
+
+def test_a_greeter_in_another_zone_is_matched_on_the_real_moment(user):
+    run_of(
+        [
+            trip_pair("50001", 10, **{"PU Time": "01:00 PM"}),
+            trip_pair(
+                "50002", 10, **{"PU Time": "04:00 PM", "Date Time Created": "03/02/2025 09:15 AM"}
+            ),
+        ],
+        user,
+    )
+    later = Reservation.objects.get(la_confirmation="50002").lead
+    west = {"PU Time": "01:00 PM", "State": "CA", "Pickup Latitude": "", "Pickup Longitude": ""}
+    apply_all(preview([greeter_pair("50009", 10, **west)], user=user), user)
+    greeter = Greeter.objects.get()
+    assert greeter.timezone == "America/Los_Angeles"
+    assert greeter.lead == later

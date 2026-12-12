@@ -475,6 +475,10 @@ def _la_run(request: HttpRequest, run: ImportRun) -> HttpResponse:
     orders = run.lookups.get("orders", []) if not failed else []
     made = sum(1 for o in orders if o.get("lead") and not o.get("attached"))
     to_go = [r for r in run.rows if r["outcome"] == "new"] if not failed else []
+    # A greeter the preview found no order for is listed with the errors, not imported.
+    greeter_errors = (counts or {}).get("greeter_errors", []) if previewed else []
+    unmatched = {e["conf"] for e in greeter_errors}
+    to_go = [r for r in to_go if r["conf"] not in unmatched]
     greeters_to_go = sum(1 for r in to_go if la_match.is_greeter(mapping, r))
     trips_to_go = len(to_go) - greeters_to_go
     # Groups with a trip become orders; a group of greeters only attaches to existing ones.
@@ -509,7 +513,11 @@ def _la_run(request: HttpRequest, run: ImportRun) -> HttpResponse:
             "counts": counts,
             "largest": largest,
             **trip_lists,
-            "errors": [r for r in run.rows if r["outcome"] == "error"] if not failed else [],
+            "errors": (
+                [r for r in run.rows if r["outcome"] == "error"] + greeter_errors
+                if not failed
+                else []
+            ),
             "sections": sections,
             "matched_customers": matched_customers,
             "unresolved": unresolved,

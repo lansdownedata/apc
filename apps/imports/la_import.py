@@ -70,6 +70,7 @@ SKIPPED_LATE = "Imported from LimoAnywhere after its send time"
 NOT_READY = "Some names still need a decision. Choose them above, then import."
 NEED_BOTH = "Upload both exports: the trip report and the address report."
 NO_ORDER = "No order to attach this greeter to"
+NO_HISTORY = "The order for this greeter is closed history. Add the greeter by hand."
 NOT_SAVED_GREETER = "This greeter couldn't be saved."
 # How far from an imported trip of the same customer a greeter row may be to attach to its
 # order: the grouping rule's gap (`la_group`), a wedding's own.
@@ -253,17 +254,35 @@ def _money(value) -> str:
 
 def summary(run: ImportRun, now: datetime | None = None) -> dict:
     """The preview's numbers and the lists staff read before importing. Orders and trips
-    count vehicle rows only; greeter rows are counted apart, and a group with no trip
-    attaches its greeters to orders already in the portal."""
+    count vehicle rows only; greeter rows are counted apart. A group with no trip attaches
+    its greeters to orders already there, so each is matched now (`_preview_targets`): one
+    with no order is listed in `greeter_errors` and left out of the counts. An order is
+    history only when every row on it, its greeters included, is past (`_create_order`)."""
     mapping = run.filters["mapping"]
     by_conf = {r["conf"]: r for r in run.rows if r["outcome"] in ("new", "added")}
     groups = [[by_conf[c] for c in o["confs"] if c in by_conf] for o in run.lookups["orders"]]
+    targets = _preview_targets(run, groups, now)
+    unmatched = {conf for conf, (order, _reason) in targets.items() if order is None}
+    greeter_errors = [
+        {
+            "row": r.get("row", 0),
+            "conf": r["conf"],
+            "customer": r["customer"],
+            "reason": targets[r["conf"]][1],
+        }
+        for g in groups
+        for r in g
+        if r["conf"] in unmatched
+    ]
+    groups = [[r for r in g if r["conf"] not in unmatched] for g in groups]
     orders = [[t for t in g if not la_match.is_greeter(mapping, t)] for g in groups]
     greeters = [t for g in groups for t in g if la_match.is_greeter(mapping, t)]
     attached = sum(len(g) - len(o) for g, o in zip(groups, orders, strict=True) if not o)
+    history = sum(
+        1 for g, o in zip(groups, orders, strict=True) if o and all(is_past(t, now) for t in g)
+    )
     orders = [o for o in orders if o]
     sizes = [len(o) for o in orders]
-    history = sum(1 for o in orders if o and all(is_past(t, now) for t in o))
     trips = [t for o in orders for t in o]
     rows = trips + greeters
     largest = sorted(orders, key=len, reverse=True)[:LARGEST]
@@ -283,6 +302,7 @@ def summary(run: ImportRun, now: datetime | None = None) -> dict:
         "future_trips": sum(1 for t in trips if not is_past(t, now)),
         "greeters": len(greeters),
         "greeters_attached": attached,
+        "greeter_errors": greeter_errors,
         "largest": [
             {
                 "customer": o[0]["customer"],
@@ -784,46 +804,164 @@ def _apply_order(ctx: _Context, order: dict, trips: list[dict]) -> None:
         trip["outcome"] = "added"
 
 
-def _attach_target(contact_id: int, row: dict) -> int | None:
-    """The booked order a greeter-only row belongs to: the customer's order with a live
-    imported trip nearest the row's pickup, within 2 days (7 for a wedding), as its pk.
-    None if there is none."""
-    day = date.fromisoformat(row["date"])
-    at = datetime.combine(day, clock.fromisoformat(row["time"]))
+def _reach(row: dict) -> int:
     wedding = row["service"].strip().casefold() == la_group.WEDDING
-    reach = timedelta(days=WEDDING_ATTACH_DAYS if wedding else ATTACH_DAYS)
-    near = (
+    return WEDDING_ATTACH_DAYS if wedding else ATTACH_DAYS
+
+
+def _db_candidates(contact_ids, rows: list[dict]) -> dict:
+    """{contact pk: [candidate]}: the booked orders' live imported trips near `rows`, each as
+    a candidate `_pick` reads (its day, real moment, order pk, history flag, tie-break)."""
+    if not rows or not contact_ids:
+        return {}
+    days = [date.fromisoformat(r["date"]) for r in rows]
+    reach = timedelta(days=WEDDING_ATTACH_DAYS)
+    trips = (
         Reservation.objects.filter(
-            lead__in=Lead.objects.real().filter(contact_id=contact_id, status=Lead.Status.BOOKED),
-            pickup_date__range=(day - reach, day + reach),
+            lead__in=Lead.objects.real().filter(
+                contact_id__in=contact_ids, status=Lead.Status.BOOKED
+            ),
+            pickup_date__range=(min(days) - reach, max(days) + reach),
         )
         .exclude(la_confirmation="")
         .exclude(trip_status__in=CANCELLED_STATUSES)
+        .select_related("lead")
     )
+    out: dict = {}
+    for trip in trips:
+        out.setdefault(trip.lead.contact_id, []).append(
+            {
+                "day": trip.pickup_date,
+                "at": _aware(trip.pickup_date, trip.pickup_time or clock.min, trip.pickup_timezone),
+                "order": trip.lead_id,
+                "history": trip.lead.imported_history,
+                "tie": (0, trip.pk),
+            }
+        )
+    return out
 
-    def distance(trip: Reservation) -> tuple:
-        when = datetime.combine(trip.pickup_date, trip.pickup_time or clock.min)
-        return (abs((trip.pickup_date - day).days), abs(when - at), trip.pk)
 
-    nearest = min(near, key=distance, default=None)
-    return nearest.lead_id if nearest else None
+def _pick(row: dict, candidates: list[dict], now: datetime | None) -> tuple[object, str]:
+    """(the order a greeter-only row attaches to, "") or (None, why not): the candidate trip
+    nearest the row's pickup, within 2 days (7 for a wedding), nearest day, then nearest
+    real moment (each in its own zone), then the order made first. A future row never goes
+    to a closed history order."""
+    day = date.fromisoformat(row["date"])
+    at = _aware(day, clock.fromisoformat(row["time"]), row["zone"])
+    near = [c for c in candidates if abs((c["day"] - day).days) <= _reach(row)]
+    if not near:
+        return None, NO_ORDER
+    best = min(near, key=lambda c: (abs((c["day"] - day).days), abs(c["at"] - at), c["tie"]))
+    if best["history"] and not is_past(row, now):
+        return None, NO_HISTORY
+    return best["order"], ""
 
 
-def _attach(ctx: _Context, row: dict) -> tuple[Lead, Greeter, Decimal, dict] | None:
+def _preview_targets(run: ImportRun, groups: list[list[dict]], now: datetime | None) -> dict:
+    """{conf: (order, reason)} for the new greeter rows of groups with no trip, read before
+    Import: against the orders in the portal and the orders this run will make (with the
+    customer as the mapping decides it). Apply decides again, against what is saved."""
+    mapping = run.filters["mapping"]
+
+    def who(row: dict):
+        decided = la_match.choice(mapping, "customers", row["customer"])
+        if decided == la_match.NEW:
+            return ("new", row["customer_key"])
+        return ("pk", int(decided)) if decided else None
+
+    def greeter(row: dict) -> bool:
+        return la_match.is_greeter(mapping, row)
+
+    lonely = [
+        r for g in groups if not any(not greeter(t) for t in g) for r in g if r["outcome"] == "new"
+    ]
+    if not lonely:
+        return {}
+    candidates: dict = {}
+    pks = {w[1] for r in lonely if (w := who(r)) and w[0] == "pk"}
+    for contact_id, found in _db_candidates(pks, lonely).items():
+        candidates[("pk", contact_id)] = found
+    for index, group in enumerate(groups):
+        trips = [t for t in group if not greeter(t) and t["outcome"] == "new"]
+        if not trips:
+            continue
+        rows = [t for t in group if t["outcome"] == "new"]
+        history = all(is_past(t, now) for t in rows)
+        for position, trip in enumerate(trips):
+            candidates.setdefault(who(trips[0]), []).append(
+                {
+                    "day": date.fromisoformat(trip["date"]),
+                    "at": _aware(
+                        date.fromisoformat(trip["date"]),
+                        clock.fromisoformat(trip["time"]),
+                        trip["zone"],
+                    ),
+                    "order": ("run", index),
+                    "history": history,
+                    "tie": (1, index, position),
+                }
+            )
+    out = {}
+    for row in lonely:
+        identity = who(row)
+        if identity is None:
+            continue
+        out[row["conf"]] = _pick(row, candidates.get(identity, []), now)
+    return out
+
+
+def _attach_target(contact_id: int, row: dict, now: datetime) -> tuple[int | None, str]:
+    """(the pk of the order a greeter-only row attaches to, "") or (None, why not)."""
+    found = _db_candidates([contact_id], [row]).get(contact_id, [])
+    return _pick(row, found, now)
+
+
+def _claimant_key(row) -> str:
+    return f"g{row.pk}" if isinstance(row, Greeter) else f"r{row.pk}"
+
+
+def _snapshot(run: ImportRun, lead: Lead) -> dict:
+    """The order as it stood before `run` first attached to it: its LimoAnywhere figure,
+    each trip's and greeter's share, and its billing flags before any run attached to it
+    (`base`, carried from an earlier attaching run still on it)."""
+    earlier = (
+        Greeter.objects.filter(lead=lead, imported_run__isnull=False)
+        .exclude(imported_run=lead.imported_run)
+        .exclude(imported_run=run)
+        .order_by("imported_run_id")
+        .values_list("imported_run_id", flat=True)
+        .first()
+    )
+    base = None
+    if earlier is not None:
+        prior = ImportRun.objects.get(pk=earlier).lookups.get("attached", {})
+        base = prior.get("orders", {}).get(str(lead.pk), {}).get("base")
+    return {
+        "base": base
+        or {"awaiting": lead.awaiting_billing_account, "invoice": lead.outside_invoice_number},
+        "figure": str(lead.paid_outside_amount),
+        "shares": {_claimant_key(r): str(r.paid_outside_amount) for r in _claimants(lead)},
+    }
+
+
+def _attach(ctx: _Context, row: dict) -> tuple[Lead, Greeter, dict, dict] | str:
     """Attach one greeter row to its order: the greeter, the row's LimoAnywhere money added
     to the order's figure and spread again, and the order waiting on a billing account when
-    the row is still owed. Returns (order, greeter, money added, the order's billing flags
-    before), or None when no order is found."""
+    the row is still owed. Returns (order, greeter, what Undo needs of the greeter, the
+    order before), or the reason it can't attach."""
     contact_id = ctx.existing_contact(row)
-    lead_id = _attach_target(contact_id, row) if contact_id else None
+    if not contact_id:
+        return NO_ORDER
+    lead_id, reason = _attach_target(contact_id, row, ctx.now)
     if lead_id is None:
-        return None
+        return reason
     lead = Lead.objects.select_for_update().get(pk=lead_id)
-    flags = {"awaiting": lead.awaiting_billing_account, "invoice": lead.outside_invoice_number}
+    before = _snapshot(ctx.run, lead)
     past = is_past(row, ctx.now)
     paid = _paid_outside(row, past)
+    owed = not past and _owed(row) > 0
     greeter = _greeter(ctx, lead, row, past, ZERO)
-    if not past and _owed(row) > 0:
+    if owed:
         invoices = [i for i in lead.outside_invoice_number.split(", ") if i]
         if row["invoice"] and row["invoice"] not in invoices:
             invoices.append(row["invoice"])
@@ -833,13 +971,14 @@ def _attach(ctx: _Context, row: dict) -> tuple[Lead, Greeter, Decimal, dict] | N
             update_fields=["awaiting_billing_account", "outside_invoice_number", "updated_at"]
         )
     set_paid_outside(lead, lead.paid_outside_amount + paid)
-    return lead, greeter, paid, flags
+    kept = {"paid": str(paid), "owed": owed, "invoice": row["invoice"] if owed else ""}
+    return lead, greeter, kept, before
 
 
 def _attach_greeters(ctx: _Context, order: dict, rows: list[dict]) -> None:
     """A group with no trip: each greeter row attaches to the order `_attach_target` finds,
-    or is a row error. The run keeps what each added and each order's billing flags before,
-    for Undo (`_detach_greeters`)."""
+    or is a row error. The run keeps, for Undo (`_detach_greeters`), what each greeter
+    added and each order as it stood before the run first attached to it."""
     attached = ctx.run.lookups.setdefault("attached", {"greeters": {}, "orders": {}})
     order["attached"] = True
     for row in rows:
@@ -852,12 +991,12 @@ def _attach_greeters(ctx: _Context, order: dict, rows: list[dict]) -> None:
             ctx.created.update(before)
             row.update(outcome="error", reason=NOT_SAVED_GREETER)
             continue
-        if done is None:
-            row.update(outcome="error", reason=NO_ORDER)
+        if isinstance(done, str):
+            row.update(outcome="error", reason=done)
             continue
-        lead, greeter, paid, flags = done
-        attached["greeters"][str(greeter.pk)] = str(paid)
-        attached["orders"].setdefault(str(lead.pk), flags)
+        lead, greeter, kept, snapshot = done
+        attached["greeters"][str(greeter.pk)] = kept
+        attached["orders"].setdefault(str(lead.pk), snapshot)
         row.update(outcome="added", lead=lead.pk)
         order["lead"] = order["lead"] or lead.pk
     if order["lead"] is None:
@@ -872,6 +1011,7 @@ UNDO_INVOICED = "A trip from this import is on an invoice, so it can't be undone
 UNDO_PROCESSED = "A trip from this import has been processed, so it can't be undone."
 UNDO_MESSAGED = "A message went out for an order from this import, so it can't be undone."
 UNDO_CHANGED = "An order from this import was changed since, so it can't be undone."
+UNDO_ATTACHED_PAID = "An order this import added a greeter to has a payment, so it can't be undone."
 UNDO_GREETER_CHANGED = "A greeter from this import was changed since, so it can't be undone."
 UNDO_GREETER_BOOKED = "A greeter from this import has its revenue booked, so it can't be undone."
 UNDO_GREETER_BILLED = "A greeter from this import is on a vendor bill, so it can't be undone."
@@ -890,18 +1030,25 @@ def _attached(run: ImportRun, lead_ids: list[int]):
 
 
 def _attach_refusal(run: ImportRun, lead_ids: list[int]) -> str:
-    """Why the greeters `run` attached to other orders can't come off again: changed since
-    (the greeter, or its order's LimoAnywhere figure), revenue booked, or a vendor bill of
-    its own beyond the one the import closed as paid."""
+    """Why the greeters `run` attached to other orders can't come off again: their order
+    took a payment (it may have paid for them), they or the order's LimoAnywhere figure
+    changed since, their revenue was booked, or one has a vendor bill of its own beyond the
+    one the import closed as paid."""
     from django.contrib.contenttypes.models import ContentType
 
     from apps.audit.models import AuditEntry
+    from apps.payments.models import Charge, PaymentPlan
 
     greeters = _attached(run, lead_ids)
     greeter_ids = list(greeters.values_list("pk", flat=True))
     if not greeter_ids:
         return ""
     order_ids = set(greeters.values_list("lead_id", flat=True))
+    if (
+        PaymentPlan.objects.filter(lead_id__in=order_ids).exists()
+        or Charge.objects.filter(reservation__lead_id__in=order_ids).exists()
+    ):
+        return UNDO_ATTACHED_PAID
     others = AuditEntry.objects.exclude(cid__in=_la_cids())
     if (
         others.filter(
@@ -988,29 +1135,79 @@ def _delete_orders(lead_ids: list[int]) -> None:
     Lead.objects.filter(pk__in=lead_ids).delete()
 
 
+def _put_back(lead: Lead, snapshot: dict, added: Decimal) -> None:
+    """The order's LimoAnywhere money as it stood before the run attached to it: the exact
+    figure and shares, while its trips and greeters are the ones it had then; otherwise (a
+    later run's greeter is still on it, or a trip was added) the figure less what the run
+    added, spread again."""
+    rows = _claimants(lead)
+    shares = snapshot.get("shares", {})
+    if {_claimant_key(r) for r in rows} != set(shares):
+        set_paid_outside(lead, max(lead.paid_outside_amount - added, ZERO))
+        return
+    figure = Decimal(snapshot["figure"])
+    lead.paid_outside_amount = figure
+    lead.paid_outside_source = SOURCE if figure else ""
+    lead.paid_outside_at = timezone.now() if figure else None
+    lead.save(
+        update_fields=[
+            "paid_outside_amount",
+            "paid_outside_source",
+            "paid_outside_at",
+            "updated_at",
+        ]
+    )
+    for row in rows:
+        share = Decimal(shares[_claimant_key(row)])
+        if row.paid_outside_amount != share:
+            row.paid_outside_amount = share
+            row.save(update_fields=["paid_outside_amount", "updated_at"])
+
+
+def _billing_flags(lead: Lead, base: dict) -> None:
+    """Waiting on a billing account, and the LimoAnywhere invoice numbers, from what still
+    owes on the order: its flags before any run attached to it, and each greeter an
+    attaching run left on it that was still owed in LimoAnywhere."""
+    awaiting = base["awaiting"]
+    invoices = [i for i in base["invoice"].split(", ") if i]
+    greeters = (
+        Greeter.objects.filter(lead=lead, imported_run__isnull=False)
+        .exclude(imported_run=lead.imported_run)
+        .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
+        .select_related("imported_run")
+        .order_by("pk")
+    )
+    for greeter in greeters:
+        kept = greeter.imported_run.lookups.get("attached", {}).get("greeters", {})
+        kept = kept.get(str(greeter.pk), {})
+        if kept.get("owed"):
+            awaiting = True
+            if kept["invoice"] and kept["invoice"] not in invoices:
+                invoices.append(kept["invoice"])
+    lead.awaiting_billing_account = awaiting
+    lead.outside_invoice_number = ", ".join(invoices)[:64]
+    lead.save(update_fields=["awaiting_billing_account", "outside_invoice_number", "updated_at"])
+
+
 def _detach_greeters(run: ImportRun, lead_ids: list[int]) -> None:
     """Take the greeters `run` attached to other orders off them: each greeter (and the
-    payable the import closed as paid) goes, its order's LimoAnywhere figure loses what the
-    run added and is spread again, and its billing flags are put back."""
+    payable the import closed as paid) goes, its order's LimoAnywhere money goes back as it
+    was (`_put_back`), and its billing flags follow what still owes (`_billing_flags`)."""
     greeters = list(_attached(run, lead_ids))
     if not greeters:
         return
     attached = run.lookups.get("attached", {"greeters": {}, "orders": {}})
     added: dict[int, Decimal] = {}
     for greeter in greeters:
-        paid = Decimal(attached["greeters"].get(str(greeter.pk), "0"))
+        paid = Decimal(attached["greeters"].get(str(greeter.pk), {}).get("paid", "0"))
         added[greeter.lead_id] = added.get(greeter.lead_id, ZERO) + paid
         AffiliatePayable.objects.filter(greeter=greeter).delete()
         greeter.delete()
     for lead in Lead.objects.select_for_update().filter(pk__in=added).order_by("pk"):
-        flags = attached["orders"].get(str(lead.pk))
-        if flags is not None:
-            lead.awaiting_billing_account = flags["awaiting"]
-            lead.outside_invoice_number = flags["invoice"]
-            lead.save(
-                update_fields=["awaiting_billing_account", "outside_invoice_number", "updated_at"]
-            )
-        set_paid_outside(lead, max(lead.paid_outside_amount - added[lead.pk], ZERO))
+        snapshot = attached["orders"].get(str(lead.pk), {})
+        _put_back(lead, snapshot, added[lead.pk])
+        if snapshot.get("base"):
+            _billing_flags(lead, snapshot["base"])
 
 
 def _delete_created(run: ImportRun) -> None:
