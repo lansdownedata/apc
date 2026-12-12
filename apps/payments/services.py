@@ -16,7 +16,7 @@ from django.utils import timezone
 from apps.core import outbound
 from apps.core.choices import Account
 from apps.leads.models import HISTORY_CLOSED
-from apps.messaging import events
+from apps.messaging import events, rules
 from apps.notifications.models import Notification
 from apps.reservations.models import Reservation
 
@@ -492,6 +492,7 @@ def refund_payment(
     user=None,
     receipt: bool = False,
     recorded: list | None = None,
+    notify: bool = False,
 ):
     """Refund `amount` to the card — this trip's charges (APC-101) or the final bill first,
     then the balance, then the deposit (APC-75). Real Stripe refunds. `reservation` and
@@ -508,6 +509,9 @@ def refund_payment(
     once the refund is recorded. Order-console refunds pass nothing and send no receipt.
     `recorded`, when given, collects the rows this call itself created — a concurrent
     duplicate is counted in the return value but recorded by the other request.
+    `notify` (the order console's Refund button only) tells the customer: one
+    `refund_issued` for the rows this call made, with their total. A cancellation's refund
+    is told by its own message, a processing refund by its receipt.
     """
     from . import receipts
 
@@ -517,6 +521,7 @@ def refund_payment(
     amount = min(Decimal(amount), refundable_total(plan, trip=reservation))
     remaining = amount
     heads: list[Charge] = []  # the first row this call creates: the receipt
+    mine: list[Charge] = recorded if recorded is not None else []
     try:
         total_refunded = _refund_sources(
             plan,
@@ -525,12 +530,15 @@ def refund_payment(
             note=note,
             receipt=receipt,
             heads=heads,
-            recorded=recorded if recorded is not None else [],
+            recorded=mine,
         )
     finally:
-        # Even when a later Stripe call fails, the part that did move gets its receipt.
+        # Even when a later Stripe call fails, the part that did move gets its receipt,
+        # and its notice.
         if heads:
             receipts.queue(heads[0])
+        if notify and mine:
+            events.emit("refund_issued", plan.lead, values=rules.refund_values(mine))
     return total_refunded
 
 
@@ -965,6 +973,9 @@ def record_payment(
 
     with transaction.atomic():
         charge = _charge_for(plan, intent, payment_intent_id, kind)
+        # Whether this call is the one that settles it: the webhook and the inline caller
+        # both reconcile one intent, and only the first tells the customer.
+        newly = charge.status != Charge.Status.SUCCEEDED
         if (
             charge.kind == Charge.Kind.HOLD
             and charge.reservation_id is None
@@ -1009,12 +1020,30 @@ def record_payment(
         # After the booking and the plan's flags: a message due now goes out on commit,
         # which outside a transaction is right here, and must read the order as it stands.
         events.emit(paid_event, plan.lead)
+    if newly and _charged_without_customer(charge):
+        events.emit("card_charged", plan.lead, values=rules.card_charge_values(charge))
     if receipt_now:
         # Last, so the card `_store_card` just wrote is on the row the receipt reads.
         from . import receipts
 
         receipts.queue(charge)
     return charge
+
+
+def _charged_without_customer(charge: Charge) -> bool:
+    """A card charge the customer wasn't there for, with no receipt of its own: off-session
+    (no client secret: the balance run, Charge card, a restore's charge-back), order or trip
+    money, and not a processing charge, which sends its receipt (`receipts.is_receipt`).
+    A payment the customer made on the pay page, or staff took through the Payment
+    Element, carries a client secret."""
+    from . import receipts
+
+    return (
+        charge.kind in (Charge.Kind.BALANCE, Charge.Kind.TRIP)
+        and charge.status == Charge.Status.SUCCEEDED
+        and not charge.stripe_client_secret
+        and not receipts.is_receipt(charge)
+    )
 
 
 # --- authorize → confirm → capture (APC-26) -------------------------------------------

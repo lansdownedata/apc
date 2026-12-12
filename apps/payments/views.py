@@ -230,7 +230,7 @@ def order_refund(request, lead_id):
             messages.error(request, f"You can refund at most ${refundable:,.2f} to the card.")
             return redirect("lead_detail", pk=lead_id)
         try:
-            refunded = services.refund_payment(plan, amount)
+            refunded = services.refund_payment(plan, amount, notify=True)
         except stripe.error.StripeError as exc:
             messages.error(request, f"Stripe refused the refund: {exc.user_message or exc}")
             return redirect("lead_detail", pk=lead_id)
