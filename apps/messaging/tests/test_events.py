@@ -1571,8 +1571,16 @@ def test_a_row_not_yet_due_waits_for_the_cron(live, django_capture_on_commit_cal
 # --- cancel --------------------------------------------------------------------------------
 
 
+# The kinds the old scheduler knew: the payment messages came after it (go-live fix round).
+_OLD_KINDS = [
+    k
+    for k in K.values
+    if k not in {"card_payment_receipt", "refund_notice", "trip_cancelled_customer"}
+]
+
+
 def _every_kind(lead, trip):
-    for kind in [*K.values, "thank_you_wedding"]:
+    for kind in [*_OLD_KINDS, "thank_you_wedding"]:
         TouchPointFactory(
             lead=lead,
             reservation=trip if kind in touchpoints._RESERVATION_KINDS else None,
@@ -1587,14 +1595,14 @@ def test_parity_cancel(clock, sweep):
     lead = _lead()
     trip = _trip(lead)
     _every_kind(lead, trip)
-    kinds = None if sweep == "default" else list(K.values)
+    kinds = None if sweep == "default" else list(_OLD_KINDS)
     triggers = None if sweep == "default" else events.EVERY
 
     old, new = _parity(
         lead,
         lambda x: touchpoints.cancel_pending(x, kinds=kinds),
         lambda x: events.cancel(x, triggers=triggers),
-        list(K.values),
+        list(_OLD_KINDS),
     )
     assert old == new
 

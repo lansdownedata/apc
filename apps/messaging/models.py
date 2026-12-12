@@ -130,6 +130,10 @@ class TouchPoint(TimeStampedModel):
         ORDER_AUTH_EXPIRED = "order_auth_expired", "Deposit hold released"
         ORDER_CONFIRMED = "order_confirmed", "Order confirmed"
         ORDER_CANCELLED = "order_cancelled", "Order cancelled"
+        # Money moved without the customer there (go-live fix round, 2026-12-11).
+        CARD_PAYMENT_RECEIPT = "card_payment_receipt", "Card payment receipt"
+        REFUND_NOTICE = "refund_notice", "Refund notice"
+        TRIP_CANCELLED_CUSTOMER = "trip_cancelled_customer", "Trip cancelled (customer)"
 
     class Status(models.TextChoices):
         SCHEDULED = "scheduled", "Scheduled"
@@ -173,6 +177,10 @@ class TouchPoint(TimeStampedModel):
     # The driver / vehicle details a driver_released send carried (name, cell, vehicle_desc,
     # vehicle_number), so a later change can be compared against what the customer was told.
     driver_details = models.JSONField(null=True, blank=True)
+    # What the event that queued it handed over (`events.emit(..., values=...)`): the
+    # amount and card of a charge or refund, worked out when the money moved, so a send held
+    # for quiet hours still says what happened rather than reading the order as it stands.
+    values = models.JSONField(default=dict, blank=True)
 
     @property
     def is_due(self) -> bool:

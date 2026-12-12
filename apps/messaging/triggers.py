@@ -154,6 +154,25 @@ _ALL: tuple[Trigger, ...] = (
     _t("deposit_paid", "Deposit paid", "event", "order", _PEOPLE, _ORDER_FIELDS),
     _t("balance_paid", "Balance paid", "event", "order", _PEOPLE, _ORDER_FIELDS),
     _t("all_trips_done", "All trips done", "event", "order", _PEOPLE, _ORDER_FIELDS),
+    # Money moved without the customer there: a card charge with no processing receipt of
+    # its own, a refund from the order console. Each event hands over its amount and card
+    # (`TouchPoint.values`); what the charge paid for is the payment link's own field.
+    _t(
+        "card_charged",
+        "Card charged",
+        "event",
+        "order",
+        _PEOPLE,
+        _ORDER_FIELDS | {"Card", "Card charge", "Payment link"},
+    ),
+    _t(
+        "refund_issued",
+        "Refund issued",
+        "event",
+        "order",
+        _PEOPLE,
+        _ORDER_FIELDS | {"Card", "Refund"},
+    ),
     # Events, trip level
     _t(
         "affiliate_accepted",
@@ -173,7 +192,7 @@ _ALL: tuple[Trigger, ...] = (
         "event",
         "trip",
         {CUSTOMER, AFFILIATE, PLANNER, STAFF},
-        _TRIP_FIELDS | {"Affiliate", "Payout"},
+        _TRIP_FIELDS | {"Affiliate", "Payout", "Trip cancellation"},
     ),
     _t("trip_done", "Trip done", "event", "trip", _PEOPLE, _DRIVER_FIELDS),
     # The driver link (`dispatch.driver_link.send_link`): sent by the dispatch service the

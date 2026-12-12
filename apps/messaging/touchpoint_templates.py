@@ -502,6 +502,70 @@ TEMPLATES: dict[str, TouchPointTemplate] = {
             "Call {company_phone} if you'd like us to look at other options."
         ),
     ),
+    # DRAFT COPY (go-live fix round, 2026-12-11) until the client signs it off; the rows
+    # ship switched off. Money moved while the customer wasn't there to see it: a card
+    # charge with no processing receipt of its own (the balance run, Charge card, a restore),
+    # a refund from the order console, one trip of a larger order cancelled. The amount, the
+    # card and the date come from the event (`TouchPoint.values`); the trip's money sentence
+    # from the trip's own cancellation refund (`rules.trip_payment_status`).
+    "card_payment_receipt": TouchPointTemplate(
+        kind="card_payment_receipt",
+        anchor="triggered",
+        offset=timedelta(0),
+        channels=("email", "sms"),
+        subject="Your {company_name} payment — {quote_no}",
+        email_body=(
+            "{first_name},\n\n"
+            "We charged {amount_charged} to your {card_label} on {charged_on} for "
+            "{payment_for}. There's nothing you need to do.\n\n"
+            "If you have a question about this charge, call us at {company_phone}.\n\n"
+            "{company_name}"
+        ),
+        sms_body=(
+            "{first_name}, it's {company_name}. We charged {amount_charged} to your "
+            "{card_label} on {charged_on} for {payment_for}. Questions? Call {company_phone}."
+        ),
+    ),
+    "refund_notice": TouchPointTemplate(
+        kind="refund_notice",
+        anchor="triggered",
+        offset=timedelta(0),
+        channels=("email", "sms"),
+        subject="Your {company_name} refund — {quote_no}",
+        email_body=(
+            "{first_name},\n\n"
+            "We've refunded {amount_refunded} to your {card_label} for reservation "
+            "{quote_no}. Please allow 5–10 business days for it to appear on your "
+            "statement.\n\n"
+            "If you have a question about this refund, call us at {company_phone}.\n\n"
+            "{company_name}"
+        ),
+        sms_body=(
+            "{first_name}, it's {company_name}. We've refunded {amount_refunded} to your "
+            "{card_label} for reservation {quote_no}. Please allow 5–10 business days for it "
+            "to appear on your statement. Questions? Call {company_phone}."
+        ),
+    ),
+    "trip_cancelled_customer": TouchPointTemplate(
+        kind="trip_cancelled_customer",
+        anchor="triggered",
+        offset=timedelta(0),
+        channels=("email", "sms"),
+        subject="Your trip on {trip_pickup_date} was cancelled — {quote_no}",
+        email_body=(
+            "{first_name},\n\n"
+            "Your trip on {trip_pickup_when} has been cancelled. The rest of your booking "
+            "{quote_no} is unchanged.\n\n"
+            "{trip_payment_status}\n\n"
+            "If you have a question, call us at {company_phone}.\n\n"
+            "{company_name}"
+        ),
+        sms_body=(
+            "{first_name}, it's {company_name}. Your trip on {trip_pickup_when} has been "
+            "cancelled; the rest of your booking {quote_no} is unchanged. "
+            "{trip_payment_status} Questions? Call {company_phone}."
+        ),
+    ),
 }
 
 
@@ -718,10 +782,18 @@ def build_context(lead, reservation=None) -> dict[str, str]:
         "balance_due_date": f"{balance_due:%b %-d, %Y}" if balance_due else "",
         "card_last4": plan.card_last4 if plan else "",
         "payment_status": "",  # filled for a message that uses it (`rules.fill_payment_status`)
+        # Filled from the queued row's event values (`TouchPoint.values`).
+        **dict.fromkeys(_EVENT_KEYS, ""),
+        # Filled for a message that uses it (`rules.fill_trip_payment_status`).
+        "trip_payment_status": "",
         **_trip_context(reservation),
         # Filled by a staff click's caller (`sender.send_now`), on its own trigger only.
         **dict.fromkeys(_CLICK_KEYS, ""),
     }
+
+
+# The values a money event hands over (`fields._EVENT_GROUPS`), kept on its queued row.
+_EVENT_KEYS = ("card_label", "amount_charged", "charged_on", "amount_refunded")
 
 
 # The values and generated parts a staff click hands over (`fields._GROUPS`, the click
