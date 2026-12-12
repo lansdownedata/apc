@@ -26,6 +26,17 @@ def page(client):
     return _get
 
 
+@pytest.fixture
+def money_page(client):
+    """The workspace as someone with payments access reads it: the money card is filled in."""
+    client.force_login(UserFactory(can_manage_payments=True))
+
+    def _get(lead) -> str:
+        return client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
+
+    return _get
+
+
 def test_agent_select_sits_in_the_header_beside_source(page):
     html = page(LeadFactory())
     source, agent = html.index('id="hdr-channel"'), html.index('id="hdr-agent"')
@@ -44,17 +55,17 @@ def test_reservations_own_a_full_width_row(page):
     assert "lg:col-span-2" not in html
 
 
-def test_payment_plan_lives_inside_the_ledger_card(page):
+def test_payment_plan_lives_inside_the_ledger_card(money_page):
     lead = LeadFactory(status=Lead.Status.QUOTED)
     ReservationFactory(lead=lead)
     payment_services.ensure_plan(lead)
-    html = page(lead)
+    html = money_page(lead)
     assert html.index("Payments &amp; Ledger") < html.index("Payment plan")
     assert "Deposit (50%)" in html
 
 
-def test_an_unsent_quote_explains_the_deposit_inside_the_ledger_card(page):
-    html = page(LeadFactory())
+def test_an_unsent_quote_explains_the_deposit_inside_the_ledger_card(money_page):
+    html = money_page(LeadFactory())
     assert html.index("Payments &amp; Ledger") < html.index("No deposit requested yet")
 
 

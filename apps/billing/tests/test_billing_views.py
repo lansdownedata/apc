@@ -79,18 +79,8 @@ def test_page_defaults_to_first_group_with_ready_trips(accountant) -> None:
     assert resp.context["ready_count"] == 1
 
 
-def test_page_without_payments_access_hides_create(staff) -> None:
-    group = AccountGroupFactory()
-    _processed_trip(group, accountant=UserFactory(can_manage_payments=True))
-    resp = staff.get(reverse("billing"))
-    assert resp.status_code == 200
-    html = resp.content.decode()
-    assert reverse("billing_invoice_create", args=[group.pk]) not in html
-    assert "Creating invoices needs payments access." in html
-
-
-def test_empty_state(staff) -> None:
-    resp = staff.get(reverse("billing"))
+def test_empty_state(accountant) -> None:
+    resp = accountant.get(reverse("billing"))
     assert resp.status_code == 200
     assert resp.context["group"] is None
     assert "Nothing is ready to invoice." in resp.content.decode()
@@ -190,12 +180,12 @@ def test_void_endpoint_gated(client) -> None:
     assert invoice.status == Invoice.Status.OPEN
 
 
-def test_nav_shows_billing_count(staff) -> None:
-    html = staff.get(reverse("dashboard")).content.decode()
+def test_nav_shows_billing_count(accountant) -> None:
+    html = accountant.get(reverse("dashboard")).content.decode()
     assert reverse("billing") in html
     assert "data-billing-badge" not in html
-    _processed_trip(accountant=UserFactory(can_manage_payments=True))
-    html = staff.get(reverse("dashboard")).content.decode()
+    _processed_trip(accountant=accountant.user)
+    html = accountant.get(reverse("dashboard")).content.decode()
     assert reverse("billing") in html
     assert 'data-billing-badge="1"' in html
 
@@ -424,14 +414,6 @@ def test_row_shows_label_chip_and_retry_on_error(accountant) -> None:
     assert ">Retry<" in html
 
 
-def test_retry_is_hidden_without_payments_access(staff) -> None:
-    invoice = _open_invoice(qbo_sync_state=SyncState.ERROR, qbo_sync_error="Customer is inactive.")
-    with patch(CONNECTED, return_value=True):
-        html = staff.get(reverse("billing"), {"group": invoice.group_id}).content.decode()
-    assert "Customer is inactive." in html
-    assert ">Retry<" not in html
-
-
 def test_row_without_connection_shows_no_quickbooks_text(accountant) -> None:
     invoice = _open_invoice(qbo_sync_state=SyncState.ERROR, qbo_sync_error="Customer is inactive.")
     with patch(CONNECTED, return_value=False):
@@ -582,14 +564,6 @@ def test_group_pane_void_section_hidden_without_voids_or_connection(accountant) 
     assert "Voids waiting for QuickBooks" not in html
 
 
-def test_retry_on_a_waiting_void_needs_payments_access(staff) -> None:
-    invoice = _refused_void()
-    with patch(CONNECTED, return_value=True):
-        html = staff.get(reverse("billing"), {"group": invoice.group_id}).content.decode()
-    assert "Voids waiting for QuickBooks" in html
-    assert "retryQboSync(" not in html
-
-
 # --- APC-109: Edit and Void and replace on the row -----------------------------------------
 
 
@@ -718,18 +692,6 @@ def test_closed_period_rows_hide_actions_and_show_tag(accountant) -> None:
         assert reverse(name, args=[closed.pk]) not in html
         assert reverse(name, args=[current.pk]) in html
     assert ">Edit<" in html and ">Void and replace<" in html
-
-
-def test_row_actions_need_payments_access(staff) -> None:
-    accountant = UserFactory(can_manage_payments=True)
-    group = AccountGroupFactory()
-    trip = _processed_trip(group, accountant=accountant)
-    invoice = invoices.create_invoice(
-        group, [trip.pk], invoice_date=date(2026, 11, 1), po_number="", memo="", user=accountant
-    )
-    html = staff.get(reverse("billing"), {"group": group.pk}).content.decode()
-    assert f'id="invoice-{invoice.pk}"' in html
-    assert ">Edit<" not in html and ">Void and replace<" not in html
 
 
 def test_row_shows_edited_and_replaced_links(accountant) -> None:
@@ -878,3 +840,14 @@ def test_labels_everywhere_use_resolve(accountant, connected_terms, term, label)
     paid_by = selectors.paid_by_context(first.lead)
     assert paid_by["billed_terms"] == label
     assert label in paid_by["billing_picker"][0]["detail"]
+
+
+def test_billing_page_refuses_a_user_without_payments_access(staff) -> None:
+    assert staff.get(reverse("billing")).status_code == 403
+
+
+def test_nav_hides_billing_without_payments_access(staff) -> None:
+    _processed_trip(accountant=UserFactory(can_manage_payments=True))
+    html = staff.get(reverse("dashboard")).content.decode()
+    assert reverse("billing") not in html
+    assert "data-billing-badge" not in html

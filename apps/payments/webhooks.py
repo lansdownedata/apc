@@ -186,6 +186,11 @@ def _balance_failed(intent) -> None:
         # An earlier attempt's failure arriving after the same intent succeeded or was
         # authorized (Stripe does not promise order): the money is real, nothing failed.
         return
+    if (intent.get("metadata") or {}).get("restore_trip"):
+        # A Restore trip charge-back the card refused (`services._charge_back`): whoever
+        # pressed Restore was shown the reason and nothing was restored. No balance failed.
+        _mark_failed(plan, pi_id, intent)
+        return
     if kind == Charge.Kind.DEPOSIT or (kind == Charge.Kind.BALANCE and _on_page(plan, intent)):
         # PAY-03: a deposit attempt fails with the customer on the pay page, who sees the
         # error and tries again. Record the attempt; the balance, the lead's alert and the
@@ -202,10 +207,14 @@ def _balance_failed(intent) -> None:
         Charge.Kind.FINAL: "Final bill charge failed",
         Charge.Kind.TRIP: "Trip charge failed",
     }.get(kind, "Balance charge failed")
-    reason = ((intent.get("last_payment_error") or {}).get("message")) or default
-    reason = reason[:255]
+    error = intent.get("last_payment_error") or {}
+    reason = (error.get("message") or default)[:255]
+    # Staff read Stripe's decline message only for a card error; any other text is
+    # developer wording (see `services.staff_reason`).
+    is_card_message = error.get("type") == "card_error" and error.get("message")
+    staff = reason if is_card_message else services.STAFF_CHARGE_FAILURE
 
-    plan.fail_reason = reason
+    plan.fail_reason = staff
     fields = ["fail_reason", "updated_at"]
     if not final:
         plan.balance_status = PaymentPlan.BalanceStatus.FAILED
@@ -226,7 +235,7 @@ def _balance_failed(intent) -> None:
         # An inline off-session decline already raised this alert; the webhook that follows
         # it is the same decline, not a second one.
         Notification.notify(
-            plan.lead, Notification.Kind.BALANCE_FAILED, title=default, detail=reason
+            plan.lead, Notification.Kind.BALANCE_FAILED, title=default, detail=staff
         )
 
 

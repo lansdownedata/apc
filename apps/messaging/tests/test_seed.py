@@ -75,6 +75,27 @@ TABLE = {
         "customer",
         BOOKING,
     ),
+    "card_payment_receipt": (
+        "card_charged",
+        (0, "minutes", "after"),
+        "booking_payments",
+        "customer",
+        BOOKING,
+    ),
+    "refund_notice": (
+        "refund_issued",
+        (0, "minutes", "after"),
+        "booking_payments",
+        "customer",
+        BOOKING,
+    ),
+    "trip_cancelled_customer": (
+        "trip_cancelled",
+        (0, "minutes", "after"),
+        "booking_payments",
+        "customer",
+        BOOKING,
+    ),
     "order_auth_expired": (
         "deposit_hold_released",
         (0, "minutes", "after"),
@@ -144,7 +165,9 @@ TABLE = {
     "review_request": ("all_trips_done", (1, "days", "after"), "after_trip", "customer", BOOKING),
 }
 WEDDING_ONLY = {"wed_final_details", "thank_you_wedding"}
-OFF = {"status_dispatched", "status_on_the_way", "status_arrived"}
+# Seeded later, by 0038, in draft wording: switched off until the client signs them off.
+PAYMENT_MESSAGES = {"card_payment_receipt", "refund_notice", "trip_cancelled_customer"}
+OFF = {"status_dispatched", "status_on_the_way", "status_arrived"} | PAYMENT_MESSAGES
 
 
 def _template(key):
@@ -422,7 +445,7 @@ def _migration_0022():
 def test_0022_seeds_a_frozen_list_of_todays_keys():
     keys = _migration_0022().KEYS
     assert isinstance(keys, tuple)
-    assert set(keys) == set(TouchPoint.Kind.values) | {"thank_you_wedding"}
+    assert set(keys) == (set(TouchPoint.Kind.values) | {"thank_you_wedding"}) - PAYMENT_MESSAGES
     assert len(keys) == len(set(keys)) == 24
 
 

@@ -1,4 +1,3 @@
-import json
 import logging
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -89,7 +88,12 @@ def order_detail(request, lead_id):
     reservations = task_selectors.attach_green_lit(
         dispatch_selectors.attach_coverage(lead.reservations.all())
     )
+    # A cancelled trip's Restore button and what its dialog says (no query without one).
+    services.attach_restore(lead, reservations, request.user)
     plan = getattr(lead, "payment", None)
+    # The totals, journal, charges and cards: empty without payments access.
+    money = reports.money_context(lead, request.user)
+    owed = money["balances"]["remaining"] if money["balances"] else None
     return render(
         request,
         "orders/order_detail.html",
@@ -110,26 +114,27 @@ def order_detail(request, lead_id):
             # The cleaning hold's line on the money card (APC-95).
             **reports.cleaning_hold(lead),
             "payment": plan,
-            "balances": reports.order_balances_with_remaining(lead),
-            # The money card's Cancel & refund dialog reads this, here as on the workspace
-            # (PAY-16: without it the button parsed "" and never opened).
-            "cancel_options_json": json.dumps(services.cancel_options(lead, request.user)),
+            **money,
             "stripe_pk": settings.STRIPE_PUBLISHABLE_KEY,
-            "ledger_entries": lead.journal_entries.prefetch_related("lines").order_by(
-                "posted_at", "id"
-            ),
-            "charges": list(plan.charges.all()) if plan else [],
             **billing_selectors.paid_by_context(lead),
             # The header's Payment button and the modal behind it (spec 2026-12-04 §5.5).
             **reports.payment_summary(lead),
-            "profile_cards": reports.profile_cards(lead),
+            # Whether the customer's quote and pay link has expired, beside what sends it.
+            "link_status": lead_services.link_status(lead, remaining=owed),
             "message_history": message_history.for_lead(lead),
         },
     )
 
 
+# Filters that sort orders by their money; they mean nothing to a user who cannot see it.
+_MONEY_FILTERS = ("failed", "ar", "recognized")
+
+
 @login_required
 def orders_list(request):
+    """Booked orders. Every agent sees the orders, their customers and their totals; the
+    finance strip, the money columns and the money filters need payments access."""
+    can_see_money = request.user.has_payments_access
     leads = (
         Lead.objects.filter(status=Lead.Status.BOOKED)
         .select_related("contact", "payment")
@@ -137,10 +142,28 @@ def orders_list(request):
         .order_by("-created_at")
     )
     status_filter = request.GET.get("filter", "all")
+    if not can_see_money and status_filter in _MONEY_FILTERS:
+        status_filter = "all"
     # The engaged queue is a different shape from the finance table — a time-boxed
     # worklist, not a money ledger — so it renders its own rows rather than being squeezed
     # into nine columns of totals.
     awaiting = reports.awaiting_confirmation_rows()
+    if not can_see_money:
+        return render(
+            request,
+            "orders/order_list.html",
+            {
+                "orders": [{"lead": lead} for lead in leads],
+                "awaiting": awaiting,
+                "awaiting_summary": reports.awaiting_confirmation_summary(rows=awaiting),
+                "filter": status_filter,
+                "nav": "orders",
+                "page_title": "Orders",
+                "summary": None,
+                "channels": Channel.choices,
+                "agent_options": lead_services.agent_options(),
+            },
+        )
     orders = []
     for lead in leads:
         bals = ledger.order_balances(lead)
@@ -207,7 +230,7 @@ def order_refund(request, lead_id):
             messages.error(request, f"You can refund at most ${refundable:,.2f} to the card.")
             return redirect("lead_detail", pk=lead_id)
         try:
-            refunded = services.refund_payment(plan, amount)
+            refunded = services.refund_payment(plan, amount, notify=True)
         except stripe.error.StripeError as exc:
             messages.error(request, f"Stripe refused the refund: {exc.user_message or exc}")
             return redirect("lead_detail", pk=lead_id)
@@ -272,6 +295,46 @@ def order_cancel_refund(request, lead_id):
             }
         )
     return redirect("lead_detail", pk=lead_id)
+
+
+@login_required
+@payment_access_required
+@require_POST
+def order_restore_trip(request, lead_id, trip_id):
+    """Restore one cancelled trip; ``charge=1`` first charges the saved card what its
+    cancellation refunded (`services.restore_trip`). JSON for the page's dialog: 409 for a
+    trip that is not, or is no longer, cancelled; 400 with the reason for anything else
+    refused, a decline included (nothing was restored). The flash is the toast the page
+    shows after it reloads."""
+    lead = get_object_or_404(Lead, pk=lead_id)
+    trip = get_object_or_404(lead.reservations, pk=trip_id)
+    try:
+        result = services.restore_trip(
+            lead, trip, user=request.user, charge=request.POST.get("charge") in ("1", "on", "true")
+        )
+    except services.TripNotCancelled as exc:
+        return _json_error(str(exc), status=409)
+    except services.PaymentError as exc:
+        return _json_error(str(exc))
+    if result.charged:
+        card = result.card[:1].upper() + result.card[1:]
+        said = f"Trip restored and ${result.charged:,.2f} charged to {card}."
+    elif result.owed:
+        said = f"Trip restored. ${result.owed:,.2f} was added to what the order owes."
+    else:
+        said = "Trip restored."
+    if result.order_rebooked:
+        said += " The order is booked again."
+    messages.success(request, said, extra_tags="toast")
+    return JsonResponse(
+        {
+            "ok": True,
+            "charged": f"{result.charged:.2f}",
+            "owed": f"{result.owed:.2f}",
+            "order_rebooked": result.order_rebooked,
+            "message": said,
+        }
+    )
 
 
 @login_required
@@ -473,11 +536,19 @@ def order_send_pay_link(request, lead_id):
     record it as an outbound message on the conversation."""
     lead = get_object_or_404(Lead.objects.select_related("contact"), pk=lead_id)
     try:
-        channel = services.send_pay_link(
+        sent = services.send_pay_link(
             lead,
             base_url=request.build_absolute_uri("/")[:-1],
             sender_name=request.user.get_full_name() or request.user.username,
         )
+    except services.PayLinkNotSent as exc:
+        # The raw reasons (which can carry a settings path) go to the log, not the screen;
+        # the link is the office's to hand over.
+        logger.warning("pay link for lead %s reached nobody: %s", lead.pk, exc.errors)
+        message = "The link could not be sent by text or email."
+        if exc.texting_not_connected:
+            message += " Texting is not connected: Settings → Integrations."
+        return JsonResponse({"ok": False, "error": message, "link": exc.link}, status=502)
     except services.PaymentError as exc:
         return _json_error(str(exc))
     except (PodiumAPIError, PodiumNotConnected) as exc:
@@ -487,7 +558,11 @@ def order_send_pay_link(request, lead_id):
         # A timeout or refused connection never reaches PodiumAPIError (that wraps HTTP
         # errors only); report it as the gateway failure it is, not a 500.
         return _json_error("Could not reach Podium. Please try again.", status=502)
-    return JsonResponse({"ok": True, "channel": channel, **_payment_button(lead.pk)})
+    answer = {"ok": True, "channel": sent.channel, "link": sent.link, **_payment_button(lead.pk)}
+    # The send may have brought an expired link back: the panel's line says until when.
+    if line := lead_services.link_status(lead).line:
+        answer["link_line"] = line
+    return JsonResponse(answer)
 
 
 @login_required

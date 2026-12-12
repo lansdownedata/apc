@@ -18,12 +18,12 @@ _OVERDUE = Notification.Kind.TASK_OVERDUE
 
 @pytest.fixture
 def ana():
-    return UserFactory()
+    return UserFactory(can_manage_payments=True)
 
 
 @pytest.fixture
 def ben():
-    return UserFactory()
+    return UserFactory(can_manage_payments=True)
 
 
 def _tray(client, user) -> list[str]:
@@ -182,3 +182,35 @@ def test_the_page_costs_the_same_however_many_notifications_there_are(client, an
         client.get(reverse("dashboard"))
 
     assert len(many) == len(few)
+
+
+# --- money alerts need payments access -------------------------------------------------
+
+
+def test_the_bell_hides_money_notifications_without_payments_access(client):
+    agent_no_pay = UserFactory()
+    agent_pay = UserFactory(can_manage_payments=True)
+    NotificationFactory(kind=Notification.Kind.BALANCE_FAILED, title="x", detail="y")
+    NotificationFactory(kind=Notification.Kind.NEW_LEAD, title="New lead")
+
+    assert (
+        not Notification.objects.unread_for(agent_no_pay)
+        .filter(kind__in=Notification.MONEY_KINDS)
+        .exists()
+    )
+    assert Notification.objects.unread_for(agent_pay).count() == 2
+    assert _tray(client, agent_no_pay) == ["New lead"]
+    assert _count(client, agent_no_pay) == 1
+    assert sorted(_tray(client, agent_pay)) == ["New lead", "x"]
+
+
+def test_a_money_notification_cannot_be_opened_without_payments_access():
+    note = NotificationFactory(kind=Notification.Kind.BALANCE_PAID, title="Balance paid")
+    user = UserFactory()
+
+    assert not Notification.objects.for_user(user).filter(pk=note.pk).exists()
+    assert (
+        Notification.objects.for_user(UserFactory(can_manage_payments=True))
+        .filter(pk=note.pk)
+        .exists()
+    )

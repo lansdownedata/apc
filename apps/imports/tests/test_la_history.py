@@ -189,8 +189,48 @@ def test_no_message_is_queued_or_sent(history, control):
     events.schedule_dates(lead)
     events.reschedule_trip(trip)
     assert not TouchPoint.objects.filter(lead=lead).exists()
-    row = MessageTemplate.objects.filter(archived_at__isnull=True).first()
+    # A switched-on row: a row that is off skips as disabled before the order is read.
+    row = MessageTemplate.objects.live().filter(enabled=True).first()
     tp = TouchPoint.objects.create(
         lead=lead, reservation=trip, kind=row.key, message=row, scheduled_for=timezone.now()
     )
     assert rules.check(tp, row, master=True) == ("skip", rules.HISTORY)
+
+
+PAYMENT_ROWS = {
+    "card_payment_receipt": "card_charged",
+    "refund_notice": "refund_issued",
+    "trip_cancelled_customer": "trip_cancelled",
+}
+
+
+def test_the_payment_messages_switched_on_send_nothing_for_a_history_order(history, settings):
+    """The three payment rows ship switched off; once signed off and switched on, an order
+    closed in LimoAnywhere still hears nothing from them."""
+    from apps.messaging import sender
+
+    settings.TOUCHPOINTS_ENABLED = True
+    settings.OUTBOUND_ENABLED = True
+    lead, trip = history
+    rows = {row.key: row for row in MessageTemplate.objects.live().filter(key__in=PAYMENT_ROWS)}
+    assert rows.keys() == PAYMENT_ROWS.keys()
+    for row in rows.values():
+        row.enabled = True
+        row.save(update_fields=["enabled", "updated_at"])
+
+    for trigger in PAYMENT_ROWS.values():
+        assert events.emit(trigger, lead, trip) == []
+    assert not TouchPoint.objects.filter(lead=lead).exists()
+
+    with (
+        patch("apps.integrations.podium.send_message") as text,
+        patch("apps.notifications.email.deliver_html_email") as mail,
+    ):
+        for row in rows.values():
+            tp = TouchPoint.objects.create(
+                lead=lead, reservation=trip, kind=row.key, message=row, scheduled_for=timezone.now()
+            )
+            assert rules.check(tp, row, master=True) == ("skip", rules.HISTORY)
+            assert sender.deliver(tp) is False
+    text.assert_not_called()
+    mail.assert_not_called()

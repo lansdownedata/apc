@@ -319,11 +319,14 @@ def test_send_terms_sends_its_row():
     assert list(_trail("send_terms_link").deliveries.values_list("channel", flat=True)) == ["email"]
 
 
-def test_a_failed_link_send_is_a_podium_error_and_records_nothing():
+def test_a_failed_link_send_reaches_nobody_and_records_nothing():
     from apps.integrations.podium import PodiumAPIError
 
-    lead, _ = _booked()
-    with patch(SEND, side_effect=PodiumAPIError("500 boom")), pytest.raises(PodiumAPIError):
+    lead, _ = _booked(email="")
+    with (
+        patch(SEND, side_effect=PodiumAPIError("500 boom")),
+        pytest.raises(payments.PayLinkNotSent),
+    ):
         payments.send_pay_link(lead, base_url=BASE_URL, sender_name="Sam")
 
     assert not Message.objects.filter(conversation__contact=lead.contact).exists()
@@ -483,8 +486,13 @@ def test_an_sms_off_attempt_leaves_the_pay_link_routing_alone(client):
     by_email, _ = _booked(phone="", email="pat@example.com")
 
     with patch(SEND, return_value={"uid": "p"}) as send:
-        assert payments.send_pay_link(by_text, base_url=BASE_URL, sender_name="Sam") == "sms"
-        assert payments.send_pay_link(by_email, base_url=BASE_URL, sender_name="Sam") == "email"
+        assert (
+            payments.send_pay_link(by_text, base_url=BASE_URL, sender_name="Sam").channel == "sms"
+        )
+        assert (
+            payments.send_pay_link(by_email, base_url=BASE_URL, sender_name="Sam").channel
+            == "email"
+        )
     assert [c.kwargs["channel_type"] for c in send.call_args_list] == ["phone"]
     assert mail.outbox[-1].to == ["pat@example.com"]
 
@@ -560,7 +568,7 @@ def test_the_pay_link_goes_to_everyone_the_row_lists_text_first():
     row.save()
 
     with patch(SEND, return_value={"uid": "p"}) as send:
-        assert payments.send_pay_link(lead, base_url=BASE_URL, sender_name="Sam") == "sms"
+        assert payments.send_pay_link(lead, base_url=BASE_URL, sender_name="Sam").channel == "sms"
 
     sent = sorted((c.kwargs["channel_type"], c.kwargs["identifier"]) for c in send.call_args_list)
     assert sent == [("phone", "+12025550101")]

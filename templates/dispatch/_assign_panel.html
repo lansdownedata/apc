@@ -42,6 +42,9 @@
   {% if trip.is_cancelled and trip.cancelled_at %}
   <div class="mb-4">{% include "components/cancel_line.html" %}</div>
   {% endif %}
+  {% if trip.restore_json %}
+  <div class="mb-4">{% include "components/restore_trip.html" %}</div>
+  {% endif %}
 
   {% if checklist %}
   {% comment %} The trip's checklist (APC-54) — where dispatch ticks off trip-level checks.

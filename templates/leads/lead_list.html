@@ -46,6 +46,8 @@
        open tab. The tabs themselves are links: setting an Alpine value and submitting in
        the same tick sent the old status, and no tab did anything. {% endcomment %}
     <input type="hidden" name="status" value="{% if status_filter != 'all' %}{{ status_filter }}{% endif %}">
+    {% for name, value in came_in.params.items %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    {% if archive_hidden %}<input type="hidden" name="archive" value="hide">{% endif %}
 
     <div class="flex items-center gap-0.5 bg-surface rounded-full p-1 ring-1 ring-line shadow-sm">
       {% for tab in status_tabs %}
@@ -79,6 +81,14 @@
   </form>
 
   {% include "leads/_new_lead_modal.html" %}
+
+  {% if came_in.active or archive_hidden %}
+  <p class="flex flex-wrap items-center gap-x-2 gap-y-1 mb-3 text-[12.5px] text-muted" data-narrowed>
+    <i class="ti ti-filter text-[14px]" aria-hidden="true"></i>
+    <span>{% if came_in.active %}Came in: <span class="font-medium text-ink">{{ came_in.label }}</span>{% if archive_hidden %}, archive left out{% endif %}{% else %}Archive left out{% endif %}</span>
+    <a href="{{ narrowed_clear_url }}" class="font-medium text-goldd rounded hover:underline focus-gold">Clear</a>
+  </p>
+  {% endif %}
 
   <!-- table -->
   <div class="card overflow-hidden">
@@ -127,7 +137,7 @@
           {% empty %}
           <tr><td colspan="7" class="px-5 py-16 text-center text-muted">
             <i class="ti ti-files-off text-[28px] text-slate-300"></i>
-            <div class="mt-2 text-[13px]">No leads match these filters.</div>
+            <div class="mt-2 text-[13px]">{% if status_filter == "archived" and not q and not channel_filter %}Nothing is archived.{% else %}No leads match these filters.{% endif %}</div>
           </td></tr>
           {% endfor %}
         </tbody>

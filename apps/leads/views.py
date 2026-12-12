@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from decimal import Decimal
+from functools import wraps
 from urllib.parse import urlencode
 
 import stripe
@@ -16,8 +16,8 @@ from django.core.paginator import Paginator
 from django.core.signing import BadSignature
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
-from django.db.models import CharField, F, Prefetch, Q, Value
-from django.db.models.functions import Cast, Concat
+from django.db.models import CharField, Count, F, Prefetch, Q, Value, Window
+from django.db.models.functions import Cast, Concat, RowNumber
 from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -52,6 +52,7 @@ from apps.reservations.models import Reservation, Stop
 from apps.tasks import schedule as task_schedule
 from apps.tasks import selectors as task_selectors
 
+from . import came_in as came_in_filter
 from . import contact_roles, services
 from .forms import ChangeCustomerForm, NewLeadForm, PortalWeddingForm
 from .models import (
@@ -60,11 +61,14 @@ from .models import (
     QUOTE_PREFIX,
     Lead,
     LeadContact,
-    pipeline_value,
 )
 
 ZERO = Decimal("0.00")
 LEADS_PAGE_SIZE = 50
+# How many cards a pipeline column renders; the rest are a link to the Leads list.
+PIPELINE_COLUMN_CARDS = 100
+# The Leads list's tab of archived orders (`LeadQuerySet.archived`): not a status.
+ARCHIVED = "archived"
 ENGAGED_BOOK_REFUSED = "The deposit is on hold: book this order with Confirm & capture."
 ENGAGED_LOST_REFUSED = "The deposit is on hold: use Cancel order to release it."
 
@@ -84,14 +88,28 @@ def lead_list(request):
     # A draft shows only under its own tab: every other view, the counts included, reads
     # `real()`.
     drafts = Lead.objects.filter(status=Lead.Status.DRAFT)
+    everything = Lead.objects.real()
+    if status == Lead.Status.DRAFT:
+        leads = drafts
+    elif status == ARCHIVED:
+        leads = everything.archived()
+    else:
+        leads = everything
     leads = (
-        (drafts if status == Lead.Status.DRAFT else Lead.objects.real())
-        .select_related("contact__company", "assigned_agent")
+        leads.select_related("contact__company", "assigned_agent")
         .prefetch_related(_TRIPS_FOR_ROWS)
         .order_by("-created_at")
     )
     if status in Lead.Status.values:
         leads = leads.filter(status=status)
+
+    # What a pipeline column's "Show all N in the list" link carries, so the list it opens
+    # is that column: the board's date filter, and the archive left out.
+    came_in = came_in_filter.resolve(request.GET, timezone.localdate())
+    leads = leads.came_in(came_in.start, came_in.end)
+    archive_hidden = request.GET.get("archive") == "hide" and status != ARCHIVED
+    if archive_hidden:
+        leads = leads.not_archived()
 
     channel = request.GET.get("channel", "").strip().lower()
     if channel in Channel.values:
@@ -120,14 +138,15 @@ def lead_list(request):
             .distinct()
         )
 
-    everything = Lead.objects.real()
     counts = {
         "all": everything.count(),
         "new": everything.filter(status=Lead.Status.NEW).count(),
         "quoted": everything.filter(status=Lead.Status.QUOTED).count(),
+        "engaged": everything.filter(status=Lead.Status.ENGAGED).count(),
         "booked": everything.filter(status=Lead.Status.BOOKED).count(),
         "lost": everything.filter(status=Lead.Status.LOST).count(),
         "draft": drafts.count(),
+        ARCHIVED: everything.archived().count(),
     }
 
     page_obj = Paginator(leads, LEADS_PAGE_SIZE).get_page(request.GET.get("page"))
@@ -148,6 +167,9 @@ def lead_list(request):
         "status_filter": status or "all",
         "channel_filter": channel or "",
         "q": query,
+        "came_in": came_in,
+        "archive_hidden": archive_hidden,
+        "narrowed_clear_url": _without(request, "range", "from", "to", "archive", "page"),
         "channels": Channel.choices,
         "agent_options": services.agent_options(),
     }
@@ -161,11 +183,19 @@ def _page_link(request: HttpRequest, page: int) -> str:
     return "?" + urlencode({k: v for k, v in query.items() if v})
 
 
+def _without(request: HttpRequest, *names: str) -> str:
+    """This list's URL with `names` dropped from its query string."""
+    query = {k: v for k, v in request.GET.items() if v and k not in names}
+    return request.path + ("?" + urlencode(query) if query else "")
+
+
 def _status_tabs(request: HttpRequest, current: str, counts: dict[str, int]) -> list[dict]:
     """The Leads list's status tabs as plain links, each keeping the search and channel (and
-    starting again at page one). The Drafts tab shows only while there are drafts."""
-    tabs = [("all", "All"), ("new", "New"), ("quoted", "Quoted"), ("booked", "Booked")]
+    starting again at page one). The Drafts and Archived tabs show only while there are any."""
+    tabs = [("all", "All"), ("new", "New"), ("quoted", "Quoted")]
+    tabs += [("engaged", "Engaged"), ("booked", "Booked")]
     tabs += [("lost", "Lost")] + ([("draft", "Drafts")] if counts["draft"] else [])
+    tabs += [(ARCHIVED, "Archived")] if counts[ARCHIVED] else []
     rows = []
     for value, label in tabs:
         query = request.GET.copy()
@@ -185,42 +215,95 @@ def _status_tabs(request: HttpRequest, current: str, counts: dict[str, int]) -> 
 
 @login_required
 def pipeline(request: HttpRequest) -> HttpResponse:
-    """Kanban of leads by status with per-column value (spec 2026-07-12 §1)."""
-    leads = (
-        Lead.objects.real()
-        .select_related("contact", "payment")
-        .prefetch_related(_TRIPS_FOR_ROWS)
-        .order_by("-created_at")
-    )
-    # A draft has no column: it isn't in the pipeline until its first trip makes it New.
-    statuses = [(s, label) for s, label in Lead.Status.choices if s != Lead.Status.DRAFT]
-    by_status: dict[str, list[Lead]] = {s: [] for s, _ in statuses}
-    for lead in leads:
-        by_status[lead.status].append(lead)
-    columns = [
-        {
-            "status": status,
-            "label": label,
-            "leads": by_status[status],
-            "value": pipeline_value(by_status[status]),
-        }
-        for status, label in statuses
-    ]
-    # New + Quoted, from the cards already loaded rather than a second pass over the orders.
-    open_value = sum(
-        (c["value"] for c in columns if c["status"] in (Lead.Status.NEW, Lead.Status.QUOTED)),
-        Decimal("0.00"),
-    )
+    """Kanban of leads by status with per-column value (spec 2026-07-12 §1).
+
+    Archived orders never show; `?range=` or `?from=`/`?to=` narrows the rest by the day
+    they came in."""
+    came_in = came_in_filter.resolve(request.GET, timezone.localdate())
     return render(
         request,
         "leads/pipeline.html",
         {
             "nav": "pipeline",
             "page_title": "Pipeline",
-            "columns": columns,
-            "open_value": open_value,
+            "came_in": came_in,
+            "came_in_chips": came_in_filter.chips(came_in, request.path),
+            "archive_url": _list_link(status=ARCHIVED),
+            **_pipeline_board(came_in),
         },
     )
+
+
+def _pipeline_board(came_in: came_in_filter.CameIn) -> dict:
+    """The board's columns, its open value and how many orders sit in the archive.
+
+    A column holds its newest `PIPELINE_COLUMN_CARDS` cards, while its count and value are
+    the whole column's. Five queries however many leads there are: the counts, the trips
+    behind the values, the cards, the cards' trips, the archive count."""
+    board = Lead.objects.real().not_archived().came_in(came_in.start, came_in.end)
+    # A draft has no column: it isn't in the pipeline until its first trip makes it New.
+    statuses = [(s, label) for s, label in Lead.Status.choices if s != Lead.Status.DRAFT]
+    counts = dict(board.values_list("status").annotate(n=Count("pk")))
+    values = _column_values(board)
+    newest = Window(
+        RowNumber(), partition_by=F("status"), order_by=[F("created_at").desc(), F("pk").desc()]
+    )
+    cards: dict[str, list[Lead]] = {s: [] for s, _ in statuses}
+    for lead in (
+        board.annotate(place=newest)
+        .filter(place__lte=PIPELINE_COLUMN_CARDS)
+        .select_related("contact", "payment")
+        .prefetch_related(_TRIPS_FOR_ROWS)
+        .order_by("-created_at", "-pk")
+    ):
+        cards[lead.status].append(lead)
+    columns = [
+        {
+            "status": status,
+            "label": label,
+            "leads": cards[status],
+            "count": counts.get(status, 0),
+            "value": values.get(status, ZERO),
+            "more_url": (
+                _list_link(status=status, archive="hide", **came_in.params)
+                if counts.get(status, 0) > len(cards[status])
+                else ""
+            ),
+        }
+        for status, label in statuses
+    ]
+    return {
+        "columns": columns,
+        "open_value": sum(
+            (values.get(s, ZERO) for s in (Lead.Status.NEW, Lead.Status.QUOTED)), ZERO
+        ),
+        "archived_count": Lead.objects.real().archived().count(),
+    }
+
+
+def _column_values(board) -> dict[str, Decimal]:
+    """What each status's orders on `board` add up to: the sum of `Lead.quote_total`.
+
+    One query for the trips, added up here. A trip's `line_total` is not a column: it is
+    rate x hours, travel and garage time, a flat-or-percent discount, overtime at the
+    discounted rate and gratuity, each rounded to the cent and the whole floored at zero.
+    Rebuilding that in SQL would be a second copy of the pricing rules, free to drift from
+    the one every quote and invoice uses. So the trip rows are read, never the orders."""
+    values: dict[str, Decimal] = {}
+    trips = (
+        Reservation.objects.filter(lead__in=board)
+        .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
+        .annotate(lead_status=F("lead__status"))
+        .order_by()
+    )
+    for trip in trips.iterator(chunk_size=2000):
+        values[trip.lead_status] = values.get(trip.lead_status, ZERO) + trip.line_total
+    return values
+
+
+def _list_link(**params: str) -> str:
+    """The Leads list with these filters."""
+    return reverse("lead_list") + "?" + urlencode(params)
 
 
 def _wedding_state(lead) -> dict | None:
@@ -277,11 +360,16 @@ def lead_detail(request, pk):
         dispatch_selectors.attach_coverage(reservations)
         # The trip line's checklist icon (APC-54) — three queries for the whole order.
         task_selectors.attach_green_lit(reservations)
+    # A cancelled trip's Restore button and what its dialog says (no query without one).
+    payment_services.attach_restore(lead, reservations, request.user)
     # A linked set is several trips in the database and one line on the screen (APC-14).
     reservation_lines = groups.as_lines(reservations)
 
     wedding_state = _wedding_state(lead)
     payment_summary = payment_reports.payment_summary(lead)
+    # The totals, journal, charges and cards: empty without payments access.
+    money = payment_reports.money_context(lead, request.user)
+    owed = money["balances"]["remaining"] if money["balances"] else None
     farm_in_req = lead.farm_in
     context = {
         "can_discard": services.can_discard(lead),
@@ -304,24 +392,19 @@ def lead_detail(request, pk):
         # Book now needs a trip still to run (a reopened order's trips stay cancelled).
         "has_live_trip": any(not r.is_cancelled for r in reservations),
         "payment": getattr(lead, "payment", None),
-        "balances": payment_reports.order_balances_with_remaining(lead),
-        # The Cancel & refund dialog's trips (APC-127), as a JSON string for the attribute.
-        "cancel_options_json": json.dumps(payment_services.cancel_options(lead, request.user)),
+        **money,
         "stripe_pk": settings.STRIPE_PUBLISHABLE_KEY,
-        "ledger_entries": lead.journal_entries.prefetch_related("lines").order_by(
-            "posted_at", "id"
-        ),
-        "charges": [c for p in [getattr(lead, "payment", None)] if p for c in p.charges.all()],
         **billing_selectors.paid_by_context(lead),
         # The header's Payment button and the modal behind it (spec 2026-12-04 §5.5).
         **payment_summary,
+        # Whether the customer's quote and pay link has expired, beside what sends it.
+        "link_status": services.link_status(lead, remaining=owed),
         "progress_items": [
             (key, key.capitalize(), state)
             for key, state in services.completion(
                 lead, reservations, payment_summary["payment_state"]
             ).items()
         ],
-        "profile_cards": payment_reports.profile_cards(lead),
         "channels": Channel.choices,
         "agents": services.agent_options(),
         "reservation_lines": reservation_lines,
@@ -599,6 +682,40 @@ def lead_send_quote(request, pk: int) -> JsonResponse:
     return JsonResponse(result.as_dict(), status=result.http_status)
 
 
+class _LinkExpired(Exception):
+    """The token is genuine but its order's link has run out (`Lead.link_expired`)."""
+
+
+def _expiring_link(*, as_json: bool = False):
+    """Every public quote and pay view: once the order's link has expired (31 days after
+    its final trip, or after the last send of it), answer the expired page instead, or for
+    the pay page's own calls the error line its script shows. 410, and nothing about the
+    order: a forwarded link must stop showing the trips. Forged tokens still 404."""
+
+    def decorate(view):
+        @wraps(view)
+        def wrapped(request, token: str, *args, **kwargs):
+            try:
+                return view(request, token, *args, **kwargs)
+            except _LinkExpired:
+                if as_json:
+                    return JsonResponse({"ok": False, "error": services.LINK_EXPIRED}, status=410)
+                return render(
+                    request,
+                    "public/link_expired.html",
+                    {
+                        "company_phone": settings.COMPANY_PHONE,
+                        "company_email": settings.COMPANY_EMAIL,
+                    },
+                    status=410,
+                )
+
+        return wrapped
+
+    return decorate
+
+
+@_expiring_link()
 def quote_deposit_success(request, token: str) -> HttpResponse:
     """The landing page after a successful confirm. Also the `return_url` for a 3-D Secure
     challenge — Stripe appends `?payment_intent=…&redirect_status=succeeded`, and the
@@ -623,7 +740,9 @@ def quote_deposit_success(request, token: str) -> HttpResponse:
             except payment_services.PaymentError:
                 pass
 
-    paid_in_full = plan is not None and payment_services.remaining_balance(lead) <= ZERO
+    balance_amount = payment_services.remaining_balance(lead) if plan is not None else ZERO
+    paid_in_full = plan is not None and balance_amount <= ZERO
+    due = plan.balance_due_date if plan else None
     return render(
         request,
         "public/deposit_success.html",
@@ -632,18 +751,20 @@ def quote_deposit_success(request, token: str) -> HttpResponse:
             "deposit_amount": plan.deposit_amount if plan else None,
             "paid_in_full": paid_in_full,
             "deposit_paid": plan is not None and plan.deposit_status == plan.DepositStatus.PAID,
-            "balance_due": plan.balance_due_date if plan else None,
+            "balance_due": due,
+            "balance_soon": due is not None and due <= plan._today() and balance_amount > ZERO,
+            "balance_amount": balance_amount,
         },
     )
 
 
 def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
     plan = getattr(lead, "payment", None)
-    deposit_unpaid = plan is None or plan.deposit_status != plan.DepositStatus.PAID
     is_expired = lead.status == Lead.Status.QUOTED and lead.quote_expired
-    is_active = (lead.status == Lead.Status.QUOTED and not lead.quote_expired) or (
-        lead.status == Lead.Status.BOOKED and deposit_unpaid and not lead.on_account
-    )
+    # A booked order is paid for, not quoted: its button follows what the pay page asks for.
+    pay_kind, _ = payment_services.pay_state(lead)
+    owes_on_booking = lead.status == Lead.Status.BOOKED and pay_kind is not None
+    is_active = (lead.status == Lead.Status.QUOTED and not lead.quote_expired) or owes_on_booking
     # LimoAnywhere history (APC-146): paid and closed there, so no Book, Pay or terms here.
     closed = HISTORY_CLOSED_CUSTOMER if lead.imported_history else ""
     return {
@@ -669,7 +790,9 @@ def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
         "quote_total": lead.quote_total,
         "is_active": is_active and not closed,
         "is_expired": is_expired,
-        "is_booked": lead.status == Lead.Status.BOOKED and (not deposit_unpaid or lead.on_account),
+        "is_booked": lead.status == Lead.Status.BOOKED and not owes_on_booking,
+        "is_booking": lead.status == Lead.Status.BOOKED,
+        "pay_button": "Pay deposit" if pay_kind == "deposit" else "Pay balance",
         "closed": closed,
         # APC-105: no deposit and no pay step; Book accepts the terms and books.
         "on_account": lead.on_account,
@@ -683,14 +806,12 @@ def _quote_page_opens(lead: Lead) -> bool:
 
 
 @require_GET
+@_expiring_link()
 def quote_page(request, token: str) -> HttpResponse:
     """The customer-facing quote page a `send_quote` link points to. Forged/stale
     tokens 404; NEW/LOST leads (never quoted / dead) 404 too — only QUOTED and
     BOOKED are shown."""
-    try:
-        lead = services.read_deposit_token(token)
-    except (BadSignature, Lead.DoesNotExist):
-        raise Http404 from None
+    lead = _lead_from_token(token)
     if not _quote_page_opens(lead):
         raise Http404
 
@@ -728,6 +849,8 @@ def _lead_from_token(token: str) -> Lead:
         raise Http404 from None
     if lead.status == Lead.Status.DRAFT:
         raise Http404
+    if lead.link_expired:
+        raise _LinkExpired
     return lead
 
 
@@ -742,6 +865,7 @@ def _hold_was_released(lead: Lead) -> bool:
 
 
 @require_http_methods(["GET", "POST"])
+@_expiring_link()
 def quote_terms(request, token: str) -> HttpResponse:
     """APC-93 — the customer accepts the T&Cs by link (staff and phone bookings never see
     the pay page). Stamps exactly what the pay page's checkbox stamps, then re-evaluates the
@@ -787,6 +911,7 @@ def quote_terms(request, token: str) -> HttpResponse:
 
 
 @require_POST
+@_expiring_link()
 def quote_book_on_account(request, token: str) -> HttpResponse:
     """APC-105: an order billed to an account books from its quote page with no pay step.
     The terms checkbox is still the contract (APC-55), stamped exactly as the pay page
@@ -820,6 +945,7 @@ def quote_book_on_account(request, token: str) -> HttpResponse:
 
 
 @require_GET
+@_expiring_link()
 def quote_pay(request, token: str) -> HttpResponse:
     """The customer pay page — deposit or balance, whichever is owed."""
     lead = _lead_from_token(token)
@@ -864,6 +990,7 @@ def quote_pay(request, token: str) -> HttpResponse:
 
 
 @require_POST
+@_expiring_link(as_json=True)
 def quote_pay_intent(request, token: str) -> JsonResponse:
     """Mint (or reuse) the PaymentIntent for whatever is owed. Token-keyed; CSRF still on."""
     lead = _lead_from_token(token)
@@ -905,6 +1032,7 @@ def quote_pay_intent(request, token: str) -> JsonResponse:
 
 
 @require_POST
+@_expiring_link(as_json=True)
 def quote_pay_complete(request, token: str) -> JsonResponse:
     """Reconcile immediately after the customer confirms (the no-redirect path)."""
     lead = _lead_from_token(token)

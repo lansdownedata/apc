@@ -265,7 +265,8 @@ def test_balance_task_opens_on_the_balance_date_at_midnight_in_the_first_pickups
 
     task = _task(lead, "final_balance_paid")
     balance_day = first - timedelta(days=settings.BALANCE_CHARGE_DAYS_BEFORE)
-    assert balance_day == PaymentPlanFactory(lead=lead).balance_due_date
+    with patch("django.utils.timezone.now", return_value=BOOKED_AT):
+        assert balance_day == PaymentPlanFactory(lead=lead).balance_due_date
     assert task.status == Task.Status.SCHEDULED
     assert task.opens_at == datetime.combine(balance_day, time(0, 0), tzinfo=LA)
     assert task.due_at == task.opens_at + timedelta(days=2)

@@ -5,7 +5,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Quote {{ quote_no }} · All Pro Charter</title>
+<title>{% if is_booking %}Booking{% else %}Quote{% endif %} {{ quote_no }} · All Pro Charter</title>
 <link rel="icon" href="{% static 'brand/favicon.svg' %}" type="image/svg+xml">
 <link rel="apple-touch-icon" href="{% static 'brand/apple-touch-icon.png' %}">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -91,7 +91,7 @@
   <div class="wrap">
     <div class="card">
       <img class="logo" src="{% static 'brand/apc-logo-color.svg' %}" alt="All Pro Charter">
-      <h1>Quote {{ quote_no }}</h1>
+      <h1>{% if is_booking %}Booking{% else %}Quote{% endif %} {{ quote_no }}</h1>
 
       {% if error %}
         <div class="alert">{{ error }}</div>
@@ -201,8 +201,8 @@
         <div class="expiry">This quote is valid until {{ lead.quote_expires_at|customer_datetime_tz:expiry_trip }}.</div>
         {% endif %}
       {% elif is_active %}
-        <a href="{% url 'quote_pay' token %}" class="btn-gold">Book Now</a>
-        {% if lead.quote_expires_at %}
+        <a href="{% url 'quote_pay' token %}" class="btn-gold">{% if is_booking %}{{ pay_button }}{% else %}Book Now{% endif %}</a>
+        {% if lead.quote_expires_at and not is_booking %}
         <div class="expiry">This quote is valid until {{ lead.quote_expires_at|customer_datetime_tz:expiry_trip }}.</div>
         {% endif %}
       {% endif %}

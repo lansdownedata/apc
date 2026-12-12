@@ -7,7 +7,7 @@
 <div class="px-6 py-3.5 border-t border-line bg-surface2"
      x-data="processingPane({
        difference: '{{ difference|floatformat:2 }}',
-       card: '{{ card_label|default:"the card on file"|escapejs }}',
+       card: '{% if can_pay %}{{ card_label|default:"the card on file"|escapejs }}{% endif %}',
        cardOnFile: {% if card_on_file %}true{% else %}false{% endif %},
        onAccount: {% if invoice_note %}true{% else %}false{% endif %},
        cardRefundable: '{{ card_refundable|floatformat:2 }}',
@@ -30,7 +30,8 @@
   {% comment %} Save errors from the pane above (times, overtime, issues) land here: the old
      footer that showed them is replaced in processing mode. {% endcomment %}
   <p x-show="error" x-cloak class="mb-2 text-[12px] text-rose-600" x-text="error"></p>
-  {% if hold.status == 'succeeded' %}
+  {% if not can_pay %}
+  {% elif hold.status == 'succeeded' %}
   <p class="mb-2 text-[12px] text-muted">Cleaning hold captured ${{ hold.amount|floatformat:2|intcomma }} on {{ hold.captured_at|trip_clock_tz:trip }}.</p>
   {% elif hold and not review.is_processed %}
   <p class="mb-2 text-[12px] text-muted">Cleaning hold ${{ hold.amount|floatformat:2|intcomma }} is on the card. A cleaning fee comes out of it first.</p>
@@ -57,6 +58,8 @@
     <div class="flex items-center gap-2.5 flex-wrap">
       {% if invoice_note and difference > 0 %}
       <span class="text-[12px] text-muted">{{ invoice_note }} Processing locks the customer side of this trip.</span>
+      {% elif not can_pay %}
+      <span class="text-[12px] text-muted">Processing locks the customer side of this trip.</span>
       {% else %}
       <span class="text-[12px] text-muted">{% if difference > 0 and from_hold > 0 %}To collect <b class="num text-ink">${{ difference|floatformat:2|intcomma }}</b>: ${{ from_hold|floatformat:2|intcomma }} from the cleaning hold{% if from_card > 0 %}, ${{ from_card|floatformat:2|intcomma }} charged to {{ card_label|default:"the card on file" }}.{% else %}; the card isn't charged again.{% endif %}{% elif difference > 0 %}To charge now <b class="num text-ink">${{ difference|floatformat:2|intcomma }}</b>.{% elif difference < 0 %}Overpaid by <b class="num text-ink">${{ owed_back|floatformat:2|intcomma }}</b>.{% else %}Nothing owed.{% endif %} Processing locks the customer side of this trip.</span>
       {% endif %}

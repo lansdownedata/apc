@@ -41,8 +41,14 @@ def _new_order(*, rate=Decimal("400.00"), staff=False, **kw):
     return lead
 
 
+def _drop_email(lead):
+    """A contact with a mobile only: a failed text has no email to fall back to."""
+    lead.contact.email = ""
+    lead.contact.save(update_fields=["email"])
+
+
 def _send(lead):
-    return services.send_pay_link(lead, base_url="https://x", sender_name="A")
+    return services.send_pay_link(lead, base_url="https://x", sender_name="A").channel
 
 
 def test_pay_link_on_new_order_creates_the_plan_and_stamps_it(podium_stub):
@@ -155,9 +161,10 @@ def test_a_podium_failure_puts_the_stamp_back():
     """The pay link's own stamp is cleared. (The failed send's touch-point still counts as
     touched for Discard: that is `can_discard`'s own rule.)"""
     lead = _new_order(staff=True)
+    _drop_email(lead)
     with (
         patch("apps.integrations.podium.send_message", side_effect=PodiumAPIError("boom")),
-        pytest.raises(PodiumAPIError),
+        pytest.raises(services.PayLinkNotSent),
     ):
         _send(lead)
 
@@ -166,11 +173,12 @@ def test_a_podium_failure_puts_the_stamp_back():
 
 def test_a_failed_send_keeps_an_earlier_links_stamp():
     lead = _new_order(staff=True)
+    _drop_email(lead)
     earlier = timezone.now() - timedelta(days=1)
     PaymentPlanFactory(lead=lead, quote_total=Decimal("400.00"), pay_link_sent_at=earlier)
     with (
         patch("apps.integrations.podium.send_message", side_effect=PodiumAPIError("boom")),
-        pytest.raises(PodiumAPIError),
+        pytest.raises(services.PayLinkNotSent),
     ):
         _send(lead)
 
@@ -283,6 +291,7 @@ def test_a_failed_send_does_not_undo_another_senders_stamp():
     """Two staff press Send at once; the second one's stamp lands while the first is
     sending, and the first then fails. The first must not wipe the second's stamp."""
     lead = _new_order(staff=True)
+    _drop_email(lead)
     other = timezone.now() + timedelta(seconds=5)
 
     def _other_sender_lands_then_we_fail(**_):
@@ -296,7 +305,7 @@ def test_a_failed_send_does_not_undo_another_senders_stamp():
             "apps.integrations.podium.send_message",
             side_effect=_other_sender_lands_then_we_fail,
         ),
-        pytest.raises(PodiumAPIError),
+        pytest.raises(services.PayLinkNotSent),
     ):
         _send(lead)
 

@@ -32,7 +32,7 @@ from apps.messaging import events, rendering, sender
 from apps.messaging.models import Delivery
 from apps.payments.models import PaymentPlan
 
-from .models import HISTORY_CLOSED
+from .models import HISTORY_CLOSED, LINK_VALID_DAYS
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +144,96 @@ def reissue_quote(lead: Lead) -> datetime:
     return lead.quote_expires_at
 
 
+# What the customer reads on a link that has outlived its order (`Lead.link_expired`): the
+# expired page, and the pay page's own error line for a tab left open past the expiry.
+LINK_EXPIRED = "This link has expired. Please contact our office and we'll send you a new one."
+# What staff read when they try to send the link of an order with nothing left to pay.
+LINK_NOTHING_OWED = (
+    "This order is paid in full and its customer link has expired, so there is nothing to send."
+)
+# A booked order is paid for with its payment link; the quote page is for the order before that.
+BOOKED_SEND_QUOTE = "This order is booked. Send the payment link instead."
+
+
+def link_owes(lead: Lead) -> bool:
+    """Whether the order still owes money: what makes its expired link worth sending again."""
+    from apps.payments import services as payment_services
+
+    return payment_services.remaining_balance(lead) > 0
+
+
+def link_send_refusal(lead: Lead) -> str:
+    """Why the customer's quote, pay or terms link can't be sent, "" when it can: once the
+    link has expired it goes out again only while the order still owes money."""
+    if lead.link_expired and not link_owes(lead):
+        return LINK_NOTHING_OWED
+    return ""
+
+
+def _link_extension(lead: Lead) -> datetime | None:
+    """What a send now moves `link_valid_until` to: `LINK_VALID_DAYS` days from now, when
+    that outlives the link's own expiry. None when it adds nothing (the final trip's own
+    days run longer, or the order has no dated trip and so no expiry at all)."""
+    expires = lead.link_expires_at
+    until = timezone.now() + timedelta(days=LINK_VALID_DAYS)
+    return until if expires is not None and until > expires else None
+
+
+def extend_link(lead: Lead) -> None:
+    """A send of the quote or pay link keeps the customer's link working for
+    `LINK_VALID_DAYS` more days. The signed token is unchanged: the link already in the
+    customer's inbox is the one that works again."""
+    until = _link_extension(lead)
+    if until is None:
+        return
+    lead.link_valid_until = until
+    lead.save(update_fields=["link_valid_until", "updated_at"])
+
+
+def extend_link_while_owed(lead: Lead) -> None:
+    """`extend_link` for a message nobody clicked: an automated send that hands the customer
+    their quote or pay link keeps it working only while the order still owes money, so a
+    message asking for money never carries a dead link and a thank-you revives nothing."""
+    if lead.imported_history or _link_extension(lead) is None or not link_owes(lead):
+        return
+    extend_link(lead)
+
+
+@dataclass(frozen=True)
+class LinkStatus:
+    """What staff are told about the customer's link beside the buttons that send it."""
+
+    expired: bool
+    can_resend: bool
+    line: str
+
+    @property
+    def nothing_to_send(self) -> bool:
+        """Expired with nothing owed: the screens drop their send buttons."""
+        return self.expired and not self.can_resend
+
+
+def link_status(lead: Lead, *, remaining: Decimal | None = None) -> LinkStatus:
+    """The one line staff read about the customer's link: that it has expired and when, or
+    how long a send since keeps it working; "" while the original link is simply live.
+    Dates are the final trip's own. `can_resend` is false only for an expired link on an
+    order that owes nothing. An order imported as history never had a link: no line, and
+    its screens already offer no send. `remaining` is what the order still owes, from a
+    caller that has already read it (the screens' money card), to save reading it twice."""
+    expires = lead.link_expires_at
+    if expires is None:
+        return LinkStatus(expired=False, can_resend=True, line="")
+    day = date_filter(expires, "M j, Y")
+    if expires <= timezone.now():
+        if lead.imported_history:
+            return LinkStatus(expired=True, can_resend=False, line="")
+        owes = link_owes(lead) if remaining is None else remaining > 0
+        return LinkStatus(expired=True, can_resend=owes, line=f"Customer link expired {day}")
+    extended = expires != lead.link_natural_expiry
+    line = f"Customer link valid until {day}" if extended else ""
+    return LinkStatus(expired=False, can_resend=True, line=line)
+
+
 def make_quote_page_url(lead: Lead, *, base_url: str) -> str:
     return f"{base_url}{reverse('quote_page', args=[make_deposit_token(lead)])}"
 
@@ -232,23 +322,17 @@ def send_quote(lead: Lead, *, base_url: str, channels: set[str] | None = None) -
             http_status=400,
             error="This quote is already lost.",
         )
-    existing_plan = getattr(lead, "payment", None)
-    if (
-        lead.status == lead.Status.BOOKED
-        and existing_plan is not None
-        and existing_plan.is_paid_in_full
-    ):
-        return SendQuoteResult(
-            ok=False,
-            http_status=400,
-            error="This quote is already booked.",
-        )
+    if lead.status == lead.Status.BOOKED:
+        # A booked order asks for money with its payment link, never with quote wording.
+        return SendQuoteResult(ok=False, http_status=400, error=BOOKED_SEND_QUOTE)
     if lead.quote_total <= 0:
         return SendQuoteResult(
             ok=False,
             http_status=400,
             error="Add at least one reservation before sending the quote.",
         )
+    if refusal := link_send_refusal(lead):
+        return SendQuoteResult(ok=False, http_status=400, error=refusal)
     if not has_live_trip(lead):
         return SendQuoteResult(ok=False, http_status=400, error=NO_LIVE_TRIP)
     # Who the Send-quote row reaches on this order (APC-129); each chosen channel needs
@@ -285,7 +369,12 @@ def send_quote(lead: Lead, *, base_url: str, channels: set[str] | None = None) -
     lead.quote_sent_at = timezone.now()
     lead.quote_expires_at = compute_quote_expiry(lead)
     lead.quote_viewed_at = None
-    lead.save(update_fields=["quote_sent_at", "quote_expires_at", "quote_viewed_at", "updated_at"])
+    fields = ["quote_sent_at", "quote_expires_at", "quote_viewed_at", "updated_at"]
+    # A quote sent after the final trip keeps the customer's link working (`extend_link`).
+    if until := _link_extension(lead):
+        lead.link_valid_until = until
+        fields.append("link_valid_until")
+    lead.save(update_fields=fields)
     if lead.status != lead.Status.BOOKED:
         events.emit("quote_sent", lead)
 

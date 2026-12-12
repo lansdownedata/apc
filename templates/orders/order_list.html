@@ -4,6 +4,10 @@
 {% block content %}
 <div class="max-w-[1280px] mx-auto px-4 sm:px-6 py-6" x-data="{ newLeadOpen: false, newLeadIntent: 'booking' }">
 
+  {% comment %} The finance strip, the money columns and the money filters need payments
+     access (the view sends no balances without it); the orders themselves are for every
+     agent. {% endcomment %}
+  {% if user.has_payments_access %}
   <!-- finance summary strip -->
   <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-5 stagger">
     <div class="card p-4">
@@ -39,6 +43,7 @@
       <div class="text-[11px] text-muted mt-1.5">total refunded</div>
     </div>
   </div>
+  {% endif %}
 
   {% comment %}
     Awaiting confirmation (APC-26) — money on hold, a customer waiting, and a deadline the
@@ -61,6 +66,7 @@
        class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition {% if filter == 'all' %}bg-charcoal text-white{% else %}text-muted hover:text-ink{% endif %}">
       All
     </a>
+    {% if user.has_payments_access %}
     <a href="?filter=failed"
        class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition {% if filter == 'failed' %}bg-rose-600 text-white{% else %}text-muted hover:text-ink{% endif %}">
       Failed
@@ -73,6 +79,7 @@
        class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition {% if filter == 'recognized' %}bg-charcoal text-white{% else %}text-muted hover:text-ink{% endif %}">
       Fully recognized
     </a>
+    {% endif %}
   </div>
     <button type="button" class="btn-gold ml-auto flex items-center gap-1.5 text-[12.5px] font-semibold rounded-full px-3.5 py-2"
             @click="newLeadOpen = true">
@@ -100,7 +107,7 @@
             <th class="font-medium px-5 py-3">Order #</th>
             <th class="font-medium px-3 py-3">Customer</th>
             <th class="font-medium px-3 py-3">Service date</th>
-            <th class="font-medium px-3 py-3 text-right">Held</th>
+            {% if user.has_payments_access %}<th class="font-medium px-3 py-3 text-right">Held</th>{% endif %}
             <th class="font-medium px-3 py-3">Expires in</th>
             <th class="font-medium px-5 py-3 text-right">Decision</th>
           </tr>
@@ -123,7 +130,7 @@
               {% if r.earliest_pickup %}{{ r.earliest_pickup|date:"M j, Y" }}{% else %}<span class="text-muted/50">no date</span>{% endif %}
               <span class="text-muted/60">· {{ r.trips }} trip{{ r.trips|pluralize }}</span>
             </td>
-            <td class="px-3 py-3.5 text-right num font-semibold text-ink">${{ r.held|floatformat:2|intcomma }}</td>
+            {% if user.has_payments_access %}<td class="px-3 py-3.5 text-right num font-semibold text-ink">${{ r.held|floatformat:2|intcomma }}</td>{% endif %}
             <td class="px-3 py-3.5 num {% if r.tier == 'critical' %}text-rose-600 font-semibold{% elif r.tier == 'warning' %}text-amber-700 font-medium{% else %}text-muted{% endif %}"
                 title="Authorized {{ r.authorized_at|staff_datetime }}">
               {% if r.hours_left == None %}—
@@ -165,18 +172,20 @@
   <!-- table -->
   <div class="card overflow-hidden">
     <div class="overflow-x-auto">
-      <table class="w-full text-[12.5px] min-w-[980px]">
+      <table class="w-full text-[12.5px] {% if user.has_payments_access %}min-w-[980px]{% endif %}">
         <thead>
           <tr class="text-muted text-left bg-surface2 border-b border-line">
             <th class="font-medium px-5 py-3">Order #</th>
             <th class="font-medium px-3 py-3">Customer</th>
             <th class="font-medium px-3 py-3 text-center">Trips</th>
             <th class="font-medium px-3 py-3 text-right">Order total</th>
+            {% if user.has_payments_access %}
             <th class="font-medium px-3 py-3 text-right">Collected</th>
             <th class="font-medium px-3 py-3 text-right">Deferred</th>
             <th class="font-medium px-3 py-3 text-right">Recognized</th>
             <th class="font-medium px-3 py-3 text-right">A/R</th>
             <th class="font-medium px-5 py-3">Status / next</th>
+            {% endif %}
           </tr>
         </thead>
         <tbody class="stagger">
@@ -205,6 +214,7 @@
               ${{ o.lead.quote_total|floatformat:2|intcomma }}
             </td>
 
+            {% if user.has_payments_access %}
             <!-- Collected -->
             <td class="px-3 py-3.5 text-right num text-emerald-700">
               ${{ o.balances.collected|floatformat:2|intcomma }}
@@ -241,6 +251,7 @@
                 <span class="text-slate-400 text-[12px]">No payment plan</span>
               {% endif %}
             </td>
+            {% endif %}
           </tr>
           {% empty %}
           <tr>

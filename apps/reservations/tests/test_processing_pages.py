@@ -708,3 +708,65 @@ def test_edit_price_opens_the_trip_editor_on_its_price_step(staff):
     body = _page(staff, trip=trip.pk).content.decode()
 
     assert f"$dispatch('reservation-edit', {{ id: {trip.pk}, step: 4 }})" in body
+
+
+def _two_clients(client):
+    """A signed-in agent without payments access and one with it, on separate sessions."""
+    from django.test import Client
+
+    client.force_login(UserFactory())
+    paying = Client()
+    paying.force_login(UserFactory(can_manage_payments=True))
+    return client, paying
+
+
+def test_processing_pane_hides_money_without_payments_access(client):
+    staff, accountant = _two_clients(client)
+    trip = _trip()
+    plan = _paid(trip)
+    plan.charges.create(
+        kind=Charge.Kind.REFUND,
+        amount=Decimal("300"),
+        status=Charge.Status.SUCCEEDED,
+        reservation=trip,
+        card_last4="4242",
+        idempotency_key=f"refund-{trip.pk}",
+    )
+
+    paying = _page(accountant, trip=trip.pk).content.decode()
+    html = _page(staff, trip=trip.pk).content.decode()
+
+    assert "••4242" in paying and "Charges on this trip" in paying
+    assert "Payment details need payments access." in html
+    assert "Already paid" not in html and "••" not in html
+    assert "Charges on this trip" not in html and "Paid with the order" not in html
+    assert "data-trip-money" in html and "Trip total" in html
+    for figure in ("720.00", "600.00", "300.00"):
+        assert figure not in html.split("data-trip-money")[1].split("</section>")[0]
+
+
+def test_review_fragment_hides_paid_money_without_payments_access(client):
+    staff, accountant = _two_clients(client)
+    trip = _trip()
+    _paid(trip)
+
+    html = staff.get(reverse("trip_review_trip", args=[trip.pk])).content.decode()
+    paying = accountant.get(reverse("trip_review_trip", args=[trip.pk])).content.decode()
+
+    assert "Already paid" in paying
+    assert "Payment details need payments access." in html and "Already paid" not in html
+
+
+def test_saving_a_review_answers_without_paid_money_for_a_user_without_payments_access(client):
+    staff, accountant = _two_clients(client)
+    trip = _trip()
+    _paid(trip)
+    url = reverse("trip_review_save", args=[trip.pk])
+
+    decision = {"billable_minutes": "0", "waived": "0"}
+
+    money = staff.post(url, decision).json()["money"]
+    paying = accountant.post(url, decision).json()["money"]
+
+    assert money == {"line_total": paying["line_total"]}
+    assert {"allocated", "difference"} <= paying.keys()

@@ -478,8 +478,9 @@ TEMPLATES: dict[str, TouchPointTemplate] = {
         ),
     ),
     # CLIENT COPY PENDING (APC-27). Built from the confirmation, as the client asked. The
-    # hard part is the money: they authorized days ago, so the first thing to say is that
-    # nothing was taken — before they go looking for a charge to dispute.
+    # hard part is the money: `{payment_status}` says what became of it (a released hold,
+    # a refund, nothing ever taken), from the order's own charges, before they go looking
+    # for a charge to dispute.
     "order_cancelled": TouchPointTemplate(
         kind="order_cancelled",
         anchor="triggered",
@@ -490,17 +491,79 @@ TEMPLATES: dict[str, TouchPointTemplate] = {
             "{first_name},\n\n"
             "I'm sorry — after checking availability we aren't able to cover your trip on "
             "{pickup_date}, so we've had to release your booking.\n\n"
-            "**You have not been charged.** The hold placed on your card has been released "
-            "and nothing was taken; there's nothing for you to cancel or dispute.\n\n"
+            "{payment_status}\n\n"
             "If your plans are flexible on timing or vehicle, we'd genuinely like another "
             "go at it — call us at {company_phone} and we'll see what we can do.\n\n"
             "With apologies,\n{company_name}"
         ),
         sms_body=(
             "{first_name}, it's {company_name}. We're sorry — we couldn't cover your trip "
-            "on {pickup_date} and have released the booking. You have NOT been charged; "
-            "the hold on your card is gone. Call {company_phone} if you'd like us to look "
-            "at other options."
+            "on {pickup_date} and have released the booking. {payment_status} "
+            "Call {company_phone} if you'd like us to look at other options."
+        ),
+    ),
+    # DRAFT COPY (go-live fix round, 2026-12-11) until the client signs it off; the rows
+    # ship switched off. Money moved while the customer wasn't there to see it: a card
+    # charge with no processing receipt of its own (the balance run, Charge card, a restore),
+    # a refund from the order console, one trip of a larger order cancelled. The amount, the
+    # card and the date come from the event (`TouchPoint.values`); the trip's money sentence
+    # from the trip's own cancellation refund (`rules.trip_payment_status`).
+    "card_payment_receipt": TouchPointTemplate(
+        kind="card_payment_receipt",
+        anchor="triggered",
+        offset=timedelta(0),
+        channels=("email", "sms"),
+        subject="Your {company_name} payment — {quote_no}",
+        email_body=(
+            "{first_name},\n\n"
+            "We charged {amount_charged} to your {card_label} on {charged_on} for "
+            "{payment_for}. There's nothing you need to do.\n\n"
+            "If you have a question about this charge, call us at {company_phone}.\n\n"
+            "{company_name}"
+        ),
+        sms_body=(
+            "{first_name}, it's {company_name}. We charged {amount_charged} to your "
+            "{card_label} on {charged_on} for {payment_for}. Questions? Call {company_phone}."
+        ),
+    ),
+    "refund_notice": TouchPointTemplate(
+        kind="refund_notice",
+        anchor="triggered",
+        offset=timedelta(0),
+        channels=("email", "sms"),
+        subject="Your {company_name} refund — {quote_no}",
+        email_body=(
+            "{first_name},\n\n"
+            "We've refunded {amount_refunded} to your {card_label} for reservation "
+            "{quote_no}. Please allow 5–10 business days for it to appear on your "
+            "statement.\n\n"
+            "If you have a question about this refund, call us at {company_phone}.\n\n"
+            "{company_name}"
+        ),
+        sms_body=(
+            "{first_name}, it's {company_name}. We've refunded {amount_refunded} to your "
+            "{card_label} for reservation {quote_no}. Please allow 5–10 business days for it "
+            "to appear on your statement. Questions? Call {company_phone}."
+        ),
+    ),
+    "trip_cancelled_customer": TouchPointTemplate(
+        kind="trip_cancelled_customer",
+        anchor="triggered",
+        offset=timedelta(0),
+        channels=("email", "sms"),
+        subject="Your trip on {trip_pickup_date} was cancelled — {quote_no}",
+        email_body=(
+            "{first_name},\n\n"
+            "Your trip on {trip_pickup_when} has been cancelled. The rest of your booking "
+            "{quote_no} is unchanged.\n\n"
+            "{trip_payment_status}\n\n"
+            "If you have a question, call us at {company_phone}.\n\n"
+            "{company_name}"
+        ),
+        sms_body=(
+            "{first_name}, it's {company_name}. Your trip on {trip_pickup_when} has been "
+            "cancelled; the rest of your booking {quote_no} is unchanged. "
+            "{trip_payment_status} Questions? Call {company_phone}."
         ),
     ),
 }
@@ -697,6 +760,10 @@ def build_context(lead, reservation=None) -> dict[str, str]:
     pickup_time = _clock(first_res) if first_res else ""
     plan = getattr(lead, "payment", None)
     balance_due = plan.balance_due_date if plan else None
+    if balance_due:
+        # The stored date floors at the deposit's capture day; once that day has passed the
+        # balance goes on the next run, so a message never states a day already gone.
+        balance_due = max(balance_due, plan._today())
     return {
         "first_name": first,
         "agent_first": agent_first,
@@ -718,10 +785,19 @@ def build_context(lead, reservation=None) -> dict[str, str]:
         "balance_amount": f"${plan.balance_amount:,.2f}" if plan else "",
         "balance_due_date": f"{balance_due:%b %-d, %Y}" if balance_due else "",
         "card_last4": plan.card_last4 if plan else "",
+        "payment_status": "",  # filled for a message that uses it (`rules.fill_payment_status`)
+        # Filled from the queued row's event values (`TouchPoint.values`).
+        **dict.fromkeys(_EVENT_KEYS, ""),
+        # Filled for a message that uses it (`rules.fill_trip_payment_status`).
+        "trip_payment_status": "",
         **_trip_context(reservation),
         # Filled by a staff click's caller (`sender.send_now`), on its own trigger only.
         **dict.fromkeys(_CLICK_KEYS, ""),
     }
+
+
+# The values a money event hands over (`fields._EVENT_GROUPS`), kept on its queued row.
+_EVENT_KEYS = ("card_label", "amount_charged", "charged_on", "amount_refunded")
 
 
 # The values and generated parts a staff click hands over (`fields._GROUPS`, the click
@@ -774,6 +850,17 @@ _CLICK_KEYS = (
     "critical_note",
     "report_table",
 )
+
+
+# The context's values that read differently by channel: {channel: {field: value}}, laid
+# over the context for that channel's wording (`for_channel`); never a placeholder.
+BY_CHANNEL = "_by_channel"
+
+
+def for_channel(ctx: dict, channel: str) -> dict:
+    """The context as one channel's wording reads it."""
+    own = ctx.get(BY_CHANNEL, {}).get(channel)
+    return {**ctx, **own} if own else ctx
 
 
 def render(text: str, ctx: dict[str, str]) -> str:

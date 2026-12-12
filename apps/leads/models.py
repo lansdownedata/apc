@@ -1,3 +1,4 @@
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from functools import cached_property
 from typing import TYPE_CHECKING
@@ -6,6 +7,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models import Exists, OuterRef, Q
 from django.db.models.functions import Lower
 from django.utils import dateformat, timezone
 
@@ -135,6 +137,24 @@ HISTORY_CLOSED = "This order was imported from LimoAnywhere as history; it's clo
 # ...and what the customer's own pages (quote, pay, terms) say about the same order.
 HISTORY_CLOSED_CUSTOMER = "This reservation is closed and paid in full. Nothing further is due."
 
+# How long the customer's quote and pay link outlives the order's final trip, and how long
+# a send of that link keeps it working (`Lead.link_expires_at`).
+LINK_VALID_DAYS = 31
+
+
+def archive_cutoff(today: date) -> date:
+    """One year before `today`: an order last active before this date is archived. Feb 28
+    stands in for a Feb 29 that the year before doesn't have."""
+    try:
+        return today.replace(year=today.year - 1)
+    except ValueError:
+        return today.replace(year=today.year - 1, day=28)
+
+
+def _local_midnight(day: date) -> datetime:
+    """The start of `day` on the business's own clock (`settings.TIME_ZONE`)."""
+    return datetime.combine(day, time.min, tzinfo=timezone.get_default_timezone())
+
 
 class LeadQuerySet(models.QuerySet):
     def real(self):
@@ -145,6 +165,39 @@ class LeadQuerySet(models.QuerySet):
         """Everything a job, queue, message or push may act on: not an order imported from
         LimoAnywhere as history (APC-146). History still counts wherever history shows."""
         return self.exclude(imported_history=True)
+
+    def _archived(self, today: date | None) -> Q:
+        """The archive rule, in one place: a closed order (`Lead.ARCHIVE_STATUSES`) whose
+        last activity is more than a year before `today` (default: the business's date).
+        Last activity is the later of the day it came in and its latest trip's pickup date;
+        a trip with no date doesn't count. So: it came in before the cutoff and no trip of
+        its own is on or after it. Plain column comparisons, no per-row date math."""
+        cutoff = archive_cutoff(today or timezone.localdate())
+        trips = self.model._meta.get_field("reservations").related_model.objects
+        trip_since = trips.filter(lead=OuterRef("pk"), pickup_date__gte=cutoff)
+        return Q(
+            ~Exists(trip_since),
+            status__in=Lead.ARCHIVE_STATUSES,
+            created_at__lt=_local_midnight(cutoff),
+        )
+
+    def archived(self, today: date | None = None):
+        """Old closed orders: off the pipeline, listed under the Leads list's Archived tab."""
+        return self.filter(self._archived(today))
+
+    def not_archived(self, today: date | None = None):
+        """Everything `archived()` leaves out."""
+        return self.exclude(self._archived(today))
+
+    def came_in(self, start: date | None, end: date | None):
+        """Leads that came in from `start` to `end`, both inclusive and either open-ended,
+        as dates on the business's own clock."""
+        leads = self
+        if start:
+            leads = leads.filter(created_at__gte=_local_midnight(start))
+        if end:
+            leads = leads.filter(created_at__lt=_local_midnight(end + timedelta(days=1)))
+        return leads
 
     def open(self):
         """Leads still in play (new or quoted)."""
@@ -178,6 +231,11 @@ class Lead(TimeStampedModel):
         BOOKED = "booked", "Booked"
         LOST = "lost", "Lost"
 
+    # The closed statuses that archive once their last activity is over a year old (see
+    # `LeadQuerySet.archived`). The client asked for Lost; Booked is included because the
+    # LimoAnywhere history is mostly Booked. Narrow the rule here and nowhere else.
+    ARCHIVE_STATUSES = (Status.BOOKED, Status.LOST)
+
     contact = models.ForeignKey("contacts.Contact", related_name="leads", on_delete=models.PROTECT)
     started_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -203,6 +261,9 @@ class Lead(TimeStampedModel):
     # First time the public quote page was opened (not every view — see quote_view_count).
     quote_viewed_at = models.DateTimeField(null=True, blank=True)
     quote_expires_at = models.DateTimeField(null=True, blank=True)
+    # A send of the quote or pay link after the final trip keeps the customer's link working
+    # until then (`leads.services.extend_link`). Only ever lengthens `link_natural_expiry`.
+    link_valid_until = models.DateTimeField(null=True, blank=True)
     billing_contact = models.ForeignKey(
         "contacts.Contact",
         related_name="billing_leads",
@@ -316,6 +377,36 @@ class Lead(TimeStampedModel):
         if self.status in (self.Status.ENGAGED, self.Status.BOOKED):
             return False
         return self.quote_expires_at is not None and self.quote_expires_at <= timezone.now()
+
+    @property
+    def link_natural_expiry(self) -> datetime | None:
+        """When the customer's quote and pay link dies on its own: `LINK_VALID_DAYS` days
+        after the end of the final trip's last day, in that trip's zone. The final trip is
+        the latest dated trip that isn't cancelled (the latest dated one when all are).
+        None while no trip has a date: nothing to count from, so no expiry."""
+        dated = [r for r in self.reservations.all() if r.pickup_date is not None]
+        ends = [r.last_day_ends_at for r in dated if not r.is_cancelled] or [
+            r.last_day_ends_at for r in dated
+        ]
+        return max(ends) + timedelta(days=LINK_VALID_DAYS) if ends else None
+
+    @property
+    def link_expires_at(self) -> datetime | None:
+        """When the public quote and pay pages stop opening for this order's link: the
+        later of `link_natural_expiry` and `link_valid_until` (a send since). None while
+        the order has no dated trip. Read in the final trip's zone either way. Not
+        `quote_expires_at`, which only stops a quote being booked."""
+        natural = self.link_natural_expiry
+        if natural is None:
+            return None
+        if self.link_valid_until is None or self.link_valid_until <= natural:
+            return natural
+        return self.link_valid_until.astimezone(natural.tzinfo)
+
+    @property
+    def link_expired(self) -> bool:
+        expires = self.link_expires_at
+        return expires is not None and expires <= timezone.now()
 
     def _order_day(self, at) -> str:
         """`at` as a date in the order's own zone (its first trip's), e.g. `Sep 4, 2026`."""

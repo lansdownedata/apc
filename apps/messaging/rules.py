@@ -21,6 +21,7 @@ from apps.reservations.models import Reservation
 from . import defaults, fields, triggers
 from .models import Delivery, MessageTemplate, NotificationConfig, TouchPoint
 from .recipients import Recipient, _person, resolve
+from .touchpoint_templates import BY_CHANNEL
 
 logger = logging.getLogger(__name__)
 
@@ -83,11 +84,16 @@ DETAILS_IN = "wedding details already received"
 DAY_LIST = "trip_sheet"
 DRIVER_LIST = "trip_sheet_drivers"
 DRIVER_TO_FOLLOW = "Driver: details to follow"
+# The Order cancelled message's sentence about the customer's money (`payment_status`).
+PAYMENT_STATUS = "payment_status"
 # How a combine key covering a whole order starts (`combine_key`).
 ORDER_KEY = "order:"
 # Seeded rows that wait for a condition their trigger doesn't carry.
 _WAITS = {"driver_updated": "dispatched_with_driver"}
 _CANCELLATIONS = frozenset({"trip_cancelled", "order_cancelled"})
+# The customer's notice that one trip of their order was cancelled, and its money sentence.
+TRIP_CANCELLED_CUSTOMER = "trip_cancelled_customer"
+TRIP_PAYMENT_STATUS = "trip_payment_status"
 # Placeholders built on PUBLIC_BASE_URL; `review_link` comes from Podium instead.
 _SITE_LINKS = frozenset({"quote_link", "pay_link", "confirm_link", "ack_link"})
 
@@ -159,6 +165,18 @@ _DESCRIPTIONS: dict[str, list[str]] = {
     "payment_receipt": ["Goes to the booking contact when the billing contact has no email"],
     "affiliate_offer": ["Goes to the affiliate being offered the trip"],
     "affiliate_cancel": ["Goes to the affiliate the trip is taken back from"],
+    "card_payment_receipt": [
+        "Card charges made without the customer: the balance run, Charge card, a restore",
+        "Not for a payment on the pay page, or a trip charge with its own receipt",
+    ],
+    "refund_notice": [
+        "Refunds from the order's Refund button",
+        "Not for a cancellation's refund, or a trip refund with its own receipt",
+    ],
+    TRIP_CANCELLED_CUSTOMER: [
+        "Plain cancellations only, never a no-show or late cancel",
+        "Skips a trip of a wholly cancelled order: Order cancelled tells them",
+    ],
 }
 
 
@@ -575,6 +593,11 @@ def _built_in_skip(tp: TouchPoint, row: MessageTemplate) -> str:
             return "wedding thank-you sends instead"
     elif key == "trip_confirm_affiliate":
         return _affiliate_coverage_skip(tp.reservation)
+    elif key == TRIP_CANCELLED_CUSTOMER:
+        if tp.reservation.trip_status != Reservation.TripStatus.CANCELLED:
+            return "not a plain cancellation"
+        if lead.status == lead.Status.LOST:
+            return "whole order cancelled: Order cancelled tells them"
     elif key == "wed_final_details":
         if _wedding_details_in(lead):
             return DETAILS_IN
@@ -787,3 +810,155 @@ def fill_links(tp: TouchPoint, row: MessageTemplate, ctx: dict, base_url: str) -
         ctx["confirm_link"] = order_day_ack_url(lead, res.pickup_date, base_url=base_url)
     elif row.audience != row.Audience.AFFILIATE:
         ctx["confirm_link"] = trip_day_ack_url(lead.contact, res.pickup_date, base_url=base_url)
+
+
+# --- what became of the money on a cancelled order ------------------------------------------
+
+# CLIENT COPY PENDING. A released hold reads as the Order cancelled message always said it,
+# the text and the email each in their own words; every other case is one wording for both.
+_HOLD_RELEASED = {
+    "sms": "You have NOT been charged; the hold on your card is gone.",
+    "email": (
+        "**You have not been charged.** The hold placed on your card has been released "
+        "and nothing was taken; there's nothing for you to cancel or dispute."
+    ),
+}
+_NOT_CHARGED = "You have NOT been charged."
+_ON_ACCOUNT = "This order is billed to your account; no card was charged."
+_REFUNDED = (
+    "We've refunded {amount} to your card. Please allow 5–10 business days for it to "
+    "appear on your statement."
+)
+_ALSO_OFF_CARD = "A further {amount} was paid back to you separately."
+_ONLY_OFF_CARD = (
+    "We've paid {amount} back to you separately, so no refund will appear on your card."
+)
+_PART_KEPT = "The remaining {amount} you paid has not been refunded."
+_ALL_KEPT = "The {amount} you paid has not been refunded."
+
+
+def payment_status(lead, *, preview: bool = False) -> dict[str, str]:
+    """What a cancelled order's customer is told about their money, by channel, from the
+    order's charges and refunds as they stand (`payments.services.money_back`): never a
+    refund that didn't happen, never "not charged" when money was taken.
+
+    ``preview``: an order not yet cancelled reads as its whole cancellation would leave
+    it, so the editor shows what cancelling it now would say."""
+    from apps.payments.services import money_back
+
+    def money(amount) -> str:
+        return f"${amount:,.2f}"
+
+    def both(text: str) -> dict[str, str]:
+        return {"sms": text, "email": text}
+
+    live = preview and lead.status != lead.Status.LOST
+    back = money_back(getattr(lead, "payment", None), if_cancelled_now=live)
+    if back.collected <= 0:
+        if back.hold_released:
+            return dict(_HOLD_RELEASED)
+        return both(_ON_ACCOUNT if lead.on_account else _NOT_CHARGED)
+    said = []
+    if back.to_card > 0:
+        said.append(_REFUNDED.format(amount=money(back.to_card)))
+    if back.off_card > 0:
+        wording = _ALSO_OFF_CARD if said else _ONLY_OFF_CARD
+        said.append(wording.format(amount=money(back.off_card)))
+    if back.kept > 0:
+        wording = _PART_KEPT if said else _ALL_KEPT
+        said.append(wording.format(amount=money(back.kept)))
+    return both(" ".join(said))
+
+
+def fill_payment_status(lead, row: MessageTemplate, ctx: dict, *, preview: bool = False) -> None:
+    """Put the money sentence into `ctx` for a row whose wording uses it; the email's own
+    wording, where it differs, goes under `BY_CHANNEL`. Any other row reads no money."""
+    if not uses_field(row, PAYMENT_STATUS):
+        return
+    said = payment_status(lead, preview=preview)
+    ctx[PAYMENT_STATUS] = said["sms"]
+    if said["email"] != said["sms"]:
+        ctx.setdefault(BY_CHANNEL, {})["email"] = {PAYMENT_STATUS: said["email"]}
+
+
+# --- a cancelled trip's money, and a money event's values -------------------------------------
+
+# DRAFT COPY (go-live fix round, 2026-12-11): the trip-cancelled notice's money sentence.
+_TRIP_NOT_CHARGED = "You have not been charged for this trip."
+_TRIP_KEPT = "No refund was made for this trip; what you have paid stays on your booking."
+
+
+def _money(amount) -> str:
+    return f"${amount:,.2f}"
+
+
+def trip_payment_status(lead, trip) -> str:
+    """What one cancelled trip's customer is told about its money: the refund its
+    cancellation made (`Reservation.cancel_refund`), else whether the order still keeps
+    any of their money net of refunds (`money_back(...).kept`, as the order-level sentence
+    reads it). Never "not charged" on an order that holds their money, never "stays on
+    your booking" once it has all gone back; an order billed to an account says so."""
+    from decimal import Decimal
+
+    from apps.payments.services import money_back
+
+    refunded = Decimal(trip.cancel_refund or 0)
+    if refunded > 0:
+        return _REFUNDED.format(amount=_money(refunded))
+    if money_back(getattr(lead, "payment", None)).kept > 0:
+        return _TRIP_KEPT
+    return _ON_ACCOUNT if lead.on_account else _TRIP_NOT_CHARGED
+
+
+def fill_trip_payment_status(tp: TouchPoint, row: MessageTemplate, ctx: dict) -> None:
+    """Put the trip's money sentence into `ctx` for a trip-level row whose wording uses it."""
+    if tp.reservation is None or not uses_field(row, TRIP_PAYMENT_STATUS):
+        return
+    ctx[TRIP_PAYMENT_STATUS] = trip_payment_status(tp.lead, tp.reservation)
+
+
+def card_text(brand: str, last4: str) -> str:
+    """The card as a customer message names it: "Visa ending 4242", else "card on file"."""
+    from apps.payments.receipts import card_brand
+
+    return f"{card_brand(brand)} ending {last4}" if last4 else "card on file"
+
+
+def _order_zone(lead):
+    """The zone a customer's order-level date is told in: its first live trip's own (a
+    cancelled order's first trip), else the company's."""
+    from zoneinfo import ZoneInfo
+
+    trips = sorted(
+        lead.reservations.all(),
+        key=lambda t: (t.is_cancelled, t.pickup_at is None, t.pickup_at or timezone.now()),
+    )
+    zone = trips[0].pickup_timezone if trips else ""
+    return ZoneInfo(zone or settings.TIME_ZONE)
+
+
+def card_charge_values(charge) -> dict[str, str]:
+    """`card_charged`'s values, from the charge as it succeeded: the amount, the card (the
+    charge's own, else the plan's), the day in the order's zone and what it paid for."""
+    plan = charge.plan
+    lead = plan.lead
+    brand, last4 = charge.card_brand, charge.card_last4
+    if not last4:
+        brand, last4 = plan.card_brand, plan.card_last4
+    trip = charge.reservation if charge.reservation_id else None
+    return {
+        "amount_charged": _money(charge.amount),
+        "card_label": card_text(brand, last4),
+        "charged_on": f"{timezone.now().astimezone(_order_zone(lead)):%b %-d, %Y}",
+        "payment_for": f"trip {trip.reference}" if trip else f"reservation {lead.quote_no}",
+    }
+
+
+def refund_values(rows) -> dict[str, str]:
+    """`refund_issued`'s values for one refund action, which may have gone back over
+    several charges (one REFUND row each): the total, and the first row's card."""
+    first = rows[0]
+    return {
+        "amount_refunded": _money(sum(row.amount for row in rows)),
+        "card_label": card_text(first.card_brand, first.card_last4),
+    }

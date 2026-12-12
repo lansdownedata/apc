@@ -4,7 +4,8 @@ Every message row names a trigger (`triggers.CATALOG`). This module turns a trig
 TouchPoints, one per row on it that is on and whose service types match
 (`rules.matches`), each carrying its row (`message=row`, `kind=row.key`):
 
-- `emit(trigger, lead, reservation=None)`: an app event happened now.
+- `emit(trigger, lead, reservation=None, values=None)`: an app event happened now; a money
+  event hands over its amount and card as `values`, kept on each TouchPoint it queues.
 - `schedule_dates(lead, reservation=None)`: make sure every date row (pickup, quote expiry,
   balance due) has its TouchPoint, timed from its anchor.
 - `reschedule_trip(reservation)`: a trip moved or its sheet changed; its pickup rows and
@@ -75,6 +76,7 @@ EVER = "ever"  # anything at all: a held (cancelled) review request stays held
 SWITCHED_OFF = "Switched off"
 PENDING = "pending"  # only a queued one: a second lapse is told a second time
 FRESH = "fresh"  # nothing: the trigger withdraws its queued sends and starts over
+EVERY_TIME = "every time"  # nothing: each event is news of its own (another charge, refund)
 
 _REPEATS: dict[str, str] = {
     "quote_sent": FRESH,
@@ -86,6 +88,8 @@ _REPEATS: dict[str, str] = {
     "trip_cancelled": PENDING,
     "affiliate_accepted": PENDING,
     "all_trips_done": EVER,
+    "card_charged": EVERY_TIME,
+    "refund_issued": EVERY_TIME,
 }
 
 
@@ -118,7 +122,7 @@ def _of_row(row: MessageTemplate) -> Q:
 
 
 def _blocked(row: MessageTemplate, lead, reservation, rule: str) -> bool:
-    if rule == FRESH:
+    if rule in (FRESH, EVERY_TIME):
         return False
     qs = TouchPoint.objects.filter(_of_row(row), lead=lead, reservation=reservation)
     if rule == PENDING:
@@ -128,9 +132,16 @@ def _blocked(row: MessageTemplate, lead, reservation, rule: str) -> bool:
     return qs.exists()
 
 
-def _create(row: MessageTemplate, lead, reservation, at: datetime) -> TouchPoint:
+def _create(
+    row: MessageTemplate, lead, reservation, at: datetime, values: dict | None = None
+) -> TouchPoint:
     return TouchPoint.objects.create(
-        lead=lead, reservation=reservation, message=row, kind=row.key, scheduled_for=at
+        lead=lead,
+        reservation=reservation,
+        message=row,
+        kind=row.key,
+        scheduled_for=at,
+        values=values or {},
     )
 
 
@@ -190,9 +201,15 @@ def _moment(trigger_key: str, lead, now: datetime) -> datetime:
     return now
 
 
-def emit(trigger_key: str, lead, reservation=None) -> list[TouchPoint]:
+def emit(
+    trigger_key: str, lead, reservation=None, *, values: dict[str, str] | None = None
+) -> list[TouchPoint]:
     """An event happened: queue every live, enabled row on it whose service types match,
     at the moment plus the row's timing. Returns the TouchPoints created.
+
+    ``values`` are the placeholders the event itself fills (a charge's amount and card,
+    `rules.card_charge_values`), kept on each TouchPoint so a send made later still says
+    what happened then.
 
     A trip-level trigger needs the trip; an order-level one ignores it. `quote_sent`
     withdraws the quote program still queued (sent, viewed and expiry nudges), queues its
@@ -230,7 +247,7 @@ def emit(trigger_key: str, lead, reservation=None) -> list[TouchPoint]:
             continue
         if _website_worded_for_portal(row, lead):
             continue
-        created.append(_create(row, lead, trip, at + row.offset))
+        created.append(_create(row, lead, trip, at + row.offset, values))
     if trigger_key in ("quote_sent", "deposit_hold_released"):
         created += _quote_expiry(lead)
     _send_on_commit(created + retimed)

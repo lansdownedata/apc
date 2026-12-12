@@ -471,6 +471,43 @@ def record_cancellation(
         return set_trip_status(trip, status, user=user, emit=emit)
 
 
+def record_restoration(
+    trip: Reservation, *, status: str | None = None, user=None
+) -> TripStatusEvent | None:
+    """Bring a plainly cancelled trip back, saying who and when: the reverse of
+    `record_cancellation`, and the one writer that clears the cancel fields.
+
+    Only a Cancelled trip: a late cancel or no-show is chargeable and keeps its status.
+    The trip returns to ``status``, by default the one a new trip on its order starts at
+    (Unassigned on a booked order: the cancel let its coverage go, so no later status
+    would be true). The status goes through `set_trip_status`, so the restore leaves a
+    `TripStatusEvent`; Unassigned and Pending fire no message and report nothing to GNet.
+    Raises ValueError when the trip is not Cancelled (a second restore finds it live)."""
+    with transaction.atomic():
+        locked = Reservation.objects.select_for_update().get(pk=trip.pk)
+        if locked.trip_status != Reservation.TripStatus.CANCELLED:
+            raise ValueError("This trip is not cancelled.")
+        locked.cancel_reason = ""
+        locked.cancel_covid = False
+        locked.cancelled_at = None
+        locked.cancelled_by = None
+        locked.restored_at = dj_timezone.now()
+        locked.restored_by = user
+        fields = [
+            "cancel_reason",
+            "cancel_covid",
+            "cancelled_at",
+            "cancelled_by",
+            "restored_at",
+            "restored_by",
+        ]
+        locked.save(update_fields=[*fields, "updated_at"])
+        for field in ("cancel_reason", "cancel_covid", "cancelled_at", "cancelled_by_id"):
+            setattr(trip, field, getattr(locked, field))
+        trip.restored_at, trip.restored_by_id = locked.restored_at, locked.restored_by_id
+        return set_trip_status(trip, status or initial_status(trip.lead), user=user)
+
+
 # --- trip window -----------------------------------------------------------------------
 
 

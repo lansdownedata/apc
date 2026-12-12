@@ -9,20 +9,22 @@
   Requires from the view: lead, payment, reservations, profile_cards
   (payments.reports.profile_cards) and the "Paid by" keys (billing.selectors.paid_by_context).
   Every control that changes anything gates itself on `user.has_payments_access`; without
-  it the panel only reads.
+  it the panel only reads, and the cards are not shown at all.
 {% endcomment %}
 <div data-payment-setup class="divide-y divide-line">
 
   {% if not lead.on_account %}
   <section class="px-6 py-5">
     <h3 class="font-display text-[13.5px] font-semibold text-ink mb-3">Card</h3>
-    {% if payment.card_last4 %}
+    {% if not user.has_payments_access %}
+    <p class="text-[12.5px] text-muted">Payment details need payments access.</p>
+    {% elif payment.card_last4 %}
     {% include "payments/_card_on_file.html" %}
     {% else %}
     <p class="text-[12.5px] text-muted">No card on this order yet.</p>
     {% endif %}
 
-    {% if profile_cards %}
+    {% if profile_cards and user.has_payments_access %}
     {% comment %} A card saved on the profile is only this order's once it is chosen here
        (spec 2026-12-04 §5.5); choosing it goes through order_save_card. {% endcomment %}
     <p class="text-[11px] font-semibold uppercase tracking-wide text-muted mt-4 mb-1">Saved on the customer's profile</p>
@@ -48,20 +50,25 @@
     </ul>
     {% endif %}
 
-    <!-- The pay page link (the customer settles it themselves) -->
-    {% if user.has_payments_access and lead.status != 'lost' %}
-    <div class="mt-4" x-data="sendPayLink('{% url 'order_send_pay_link' lead.pk %}')">
-      <button
-        type="button"
-        class="btn-ghost inline-flex items-center gap-1.5 text-[12px] font-medium text-ink rounded-lg px-3 py-1.5 ring-1 ring-line bg-surface hover:bg-black/5 disabled:opacity-50"
-        :disabled="busy"
-        @click="send().then((r) => refresh(r))"
-      >
-        <i class="ti ti-send text-[14px]"></i>
-        <span x-text="busy ? 'Sending…' : 'Send payment link'"></span>
-      </button>
+    {% comment %} The pay page link (the customer settles it themselves), and one quiet line
+       when that link has expired or a send since keeps it working. An expired link on an
+       order that owes nothing has nothing to send. {% endcomment %}
+    <div class="mt-4" x-data="{ linkLine: {{ link_status.line|default:''|json_string }} }">
+      {% if user.has_payments_access and lead.status != 'lost' and not link_status.nothing_to_send %}
+      <div x-data="sendPayLink('{% url 'order_send_pay_link' lead.pk %}')">
+        <button
+          type="button"
+          class="btn-ghost inline-flex items-center gap-1.5 text-[12px] font-medium text-ink rounded-lg px-3 py-1.5 ring-1 ring-line bg-surface hover:bg-black/5 disabled:opacity-50"
+          :disabled="busy"
+          @click="send().then((r) => { refresh(r); if (r && r.link_line) linkLine = r.link_line; })"
+        >
+          <i class="ti ti-send text-[14px]"></i>
+          <span x-text="busy ? 'Sending…' : 'Send payment link'"></span>
+        </button>
+      </div>
+      {% endif %}
+      <p data-link-expiry class="mt-2 text-[11.5px] text-muted num" x-show="linkLine" x-text="linkLine">{{ link_status.line }}</p>
     </div>
-    {% endif %}
   </section>
   {% endif %}
 

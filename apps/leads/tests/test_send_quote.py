@@ -113,30 +113,14 @@ def test_send_quote_blocks_when_no_email():
     assert "email" in result.error.lower()
 
 
-def test_send_quote_allows_booked_when_unpaid():
+def test_send_quote_blocks_a_booked_order_and_points_to_the_payment_link():
     lead = LeadFactory(status=Lead.Status.BOOKED, contact=ContactFactory(email="a@b.com"))
     TransferReservationFactory(lead=lead, rate=Decimal("185.00"))
-    with (
-        patch("apps.notifications.email.deliver_html_email", return_value="pm-1"),
-        patch("apps.integrations.podium.send_message"),
-    ):
-        result = services.send_quote(lead, base_url=BASE_URL)
-    assert result.ok
-    lead.refresh_from_db()
-    assert lead.status == Lead.Status.BOOKED
-
-
-def test_send_quote_blocks_when_booked_and_paid_in_full():
-    lead = LeadFactory(status=Lead.Status.BOOKED, contact=ContactFactory(email="a@b.com"))
-    TransferReservationFactory(lead=lead, rate=Decimal("185.00"))
-    PaymentPlan.objects.create(
-        lead=lead,
-        quote_total=Decimal("185.00"),
-        deposit_status=PaymentPlan.DepositStatus.PAID,
-        balance_status=PaymentPlan.BalanceStatus.PAID,
-    )
     result = services.send_quote(lead, base_url=BASE_URL)
     assert not result.ok and result.http_status == 400
+    assert result.error == "This order is booked. Send the payment link instead."
+    lead.refresh_from_db()
+    assert lead.status == Lead.Status.BOOKED and lead.quote_sent_at is None
 
 
 def test_send_quote_blocks_when_lost():

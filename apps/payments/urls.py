@@ -9,6 +9,11 @@ urlpatterns = [
     path("<int:lead_id>/cancel/", views.order_cancel, name="order_cancel"),
     path("<int:lead_id>/refund/", views.order_refund, name="order_refund"),
     path("<int:lead_id>/cancel-refund/", views.order_cancel_refund, name="order_cancel_refund"),
+    path(
+        "<int:lead_id>/trips/<int:trip_id>/restore/",
+        views.order_restore_trip,
+        name="order_restore_trip",
+    ),
     path("<int:lead_id>/retry-balance/", views.order_retry_balance, name="order_retry_balance"),
     path("<int:lead_id>/admin-intent/", views.order_admin_intent, name="order_admin_intent"),
     path("<int:lead_id>/admin-complete/", views.order_admin_complete, name="order_admin_complete"),

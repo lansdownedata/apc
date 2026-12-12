@@ -93,7 +93,7 @@ def test_lead_list_status_tabs_are_links_that_keep_the_other_filters(client, age
     resp = client.get(reverse("lead_list"), {"status": "quoted", "q": "wanda", "channel": "phone"})
     html = resp.content.decode()
     tabs = _status_tabs(html)
-    assert list(tabs) == ["all", "new", "quoted", "booked", "lost", "draft"]
+    assert list(tabs) == ["all", "new", "quoted", "engaged", "booked", "lost", "draft"]
     for status, attrs in tabs.items():
         query = parse_qs(urlsplit(attrs["href"]).query)
         assert query.get("status", [""]) == ["" if status == "all" else status], status
@@ -160,6 +160,8 @@ def test_lead_detail_shows_ledger_and_balances(client, agent):
         kind=JournalEntry.Kind.DEPOSIT_CAPTURED,
         idempotency_key="cap-x",
     )
+    agent.can_manage_payments = True  # the totals and the journal need payments access
+    agent.save(update_fields=["can_manage_payments"])
     client.force_login(agent)
     resp = client.get(reverse("lead_detail", args=[lead.pk]))
     assert resp.status_code == 200

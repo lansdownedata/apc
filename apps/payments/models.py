@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import models
@@ -85,17 +86,38 @@ class PaymentPlan(TimeStampedModel):
         ]
         return min(dates) if dates else None
 
+    def _zone(self) -> ZoneInfo:
+        """The first trip's stored IANA zone, else the project's. Balance days are trip days."""
+        for r in self.lead.reservations.all():
+            if r.pickup_timezone:
+                return ZoneInfo(r.pickup_timezone)
+        return ZoneInfo(settings.TIME_ZONE)
+
+    def _today(self) -> date:
+        """Today's date in the first trip's zone."""
+        return timezone.now().astimezone(self._zone()).date()
+
     @property
     def balance_due_date(self):
+        """Pickup less the charge window, never earlier than the booking day: the day the first
+        succeeded deposit was captured (else today), both in the trip's zone. An order booked
+        inside the window is charged on the next balance run, so it must not show a past date."""
         pickup = self.earliest_pickup
         if pickup is None:
             return None
-        return pickup - timedelta(days=settings.BALANCE_CHARGE_DAYS_BEFORE)
+        zone = self._zone()
+        deposits = [
+            c.captured_at or c.created_at
+            for c in self.charges.all()
+            if c.kind == Charge.Kind.DEPOSIT and c.status == Charge.Status.SUCCEEDED
+        ]
+        floor = min(deposits).astimezone(zone).date() if deposits else self._today()
+        return max(pickup - timedelta(days=settings.BALANCE_CHARGE_DAYS_BEFORE), floor)
 
     @property
     def balance_due_now(self) -> bool:
         due = self.balance_due_date
-        return due is not None and due <= date.today()
+        return due is not None and due <= self._today()
 
     @property
     def is_paid_in_full(self) -> bool:

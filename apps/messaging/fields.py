@@ -34,6 +34,17 @@ _GROUPS: dict[str, list[tuple[str, str]]] = {
         ("balance_due_date", "Balance due date"),
         ("card_last4", "Card last four"),
     ],
+    # What became of the customer's money when the order was cancelled, worked out from its
+    # charges and refunds as the message goes (`rules.payment_status`).
+    "Order cancellation": [("payment_status", "Charged or refunded sentence")],
+    # What a money event hands over, kept on its queued row (`TouchPoint.values`): the card
+    # the money moved on, and the amount and day of a charge or the total of a refund.
+    "Card": [("card_label", "Card")],
+    "Card charge": [("amount_charged", "Amount charged"), ("charged_on", "Date charged")],
+    "Refund": [("amount_refunded", "Amount refunded")],
+    # What became of one cancelled trip's money, from its own cancellation refund
+    # (`rules.trip_payment_status`).
+    "Trip cancellation": [("trip_payment_status", "Refunded or not sentence")],
     "Trip": [
         ("trip_ref", "Trip number"),
         ("trip_pickup_date", "Pickup date"),
@@ -193,6 +204,9 @@ _CLICK_GROUPS = (
     "Report",
 )
 CLICK_FIELDS = frozenset(key for group in _CLICK_GROUPS for key, _ in _GROUPS[group])
+# The groups a money event fills from its own values (`events.emit(..., values=...)`).
+_EVENT_GROUPS = ("Card", "Card charge", "Refund")
+EVENT_FIELDS = frozenset(key for group in _EVENT_GROUPS for key, _ in _GROUPS[group])
 
 FIELDS: dict[str, Field] = {
     key: Field(key, label, group) for group, items in _GROUPS.items() for key, label in items
@@ -260,6 +274,14 @@ def _keys_for(kind: str) -> set[str]:
         keys.add("confirm_link")
     if kind == "review_request":
         keys.add("review_link")
+    if kind == "order_cancelled":
+        keys |= group("Order cancellation")
+    if kind == "card_payment_receipt":
+        keys |= group("Card") | group("Card charge") | group("Payment link")
+    if kind == "refund_notice":
+        keys |= group("Card") | group("Refund")
+    if kind == "trip_cancelled_customer":
+        keys |= group("Trip") | group("Trip cancellation")
     return keys
 
 
@@ -281,6 +303,8 @@ def fields_for(trigger_key: str, audience: str, key: str = "") -> list[Field]:
     groups = set(trigger.field_groups)
     if audience != "affiliate":
         groups -= {"Affiliate", "Payout"}
+    else:
+        groups -= {"Trip cancellation"}  # the customer's money is not the affiliate's
     keys = {k for g in groups for k, _ in _GROUPS[g]}
     keys -= set(_SENDER_LINKS)
     if "Links" in groups:

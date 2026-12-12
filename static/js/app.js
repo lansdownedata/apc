@@ -927,7 +927,9 @@ async function postForm(url, data = {}) {
   });
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok || json.ok === false) {
-    throw new Error(json.error || "Request failed.");
+    const err = new Error(json.error || "Request failed.");
+    err.data = json;
+    throw err;
   }
   return json;
 }
@@ -1242,6 +1244,55 @@ function cancelRefund(opts) {
   });
 }
 window.cancelRefund = cancelRefund;
+
+/* Restore trip — the reverse of Cancel & refund, on a cancelled trip's line and in the
+   dispatch drawer (templates/components/restore_trip.html). States what the cancellation
+   refunded and, when the order's saved card can take it, asks whether to charge it back
+   now or leave it owed. The charge comes first server-side: on a decline nothing is
+   restored and the dialog stays open with the reason. The page reloads with the result. */
+function restoreTrip(opts) {
+  const amount = Number(opts.amount || 0);
+  const money = `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const choice = (value, checked, title, detail) =>
+    `<label class="flex items-start gap-2.5 rounded-lg px-3 py-2.5 ring-1 ring-line hover:bg-surface2 cursor-pointer">
+       <input type="radio" name="restore-charge" value="${value}" class="mt-1" ${checked ? "checked" : ""}>
+       <span><span class="block text-[13px] font-semibold text-ink">${title}</span>
+       <span class="block text-[11.5px] text-muted">${detail}</span></span></label>`;
+  let body = "";
+  if (amount > 0 && opts.can_charge) {
+    body =
+      choice("1", true, `Charge the ${escapeHtml(opts.card)} now`, "The trip is restored only if the charge goes through.") +
+      choice("0", false, "Don't charge now: add it to what the order owes", "Collect it with Charge card or a payment link, or the balance run takes it on the balance date.");
+  } else if (amount > 0) {
+    body = `<p class="text-[12.5px] text-ink">It is added to what the order owes. ${escapeHtml(opts.note || "")}</p>`;
+  }
+  const facts = amount > 0
+    ? `${money} was refunded when this trip was cancelled.`
+    : "Nothing refunded for this trip is owed, so nothing is charged.";
+  Alpine.store("modal").show({
+    title: "Restore this trip?",
+    message: `${opts.reference}: ${facts}${opts.rebooks ? " Restoring it books the order again." : ""}`,
+    html: `<div class="mt-3 grid gap-2 text-left">${body}<p id="restore-error" role="alert" class="hidden text-[12.5px] text-rose-600"></p></div>`,
+    variant: "gold",
+    confirmText: "Restore trip",
+    onConfirm: async () => {
+      const picked = document.querySelector('input[name="restore-charge"]:checked');
+      try {
+        await postForm(opts.url, { charge: picked ? picked.value : "0" });
+      } catch (e) {
+        // Rejecting keeps the dialog open: the reason sits under the choices.
+        const line = document.getElementById("restore-error");
+        if (line) {
+          line.textContent = e.message || "That didn't go through.";
+          line.classList.remove("hidden");
+        }
+        throw e;
+      }
+      window.location.reload();
+    },
+  });
+}
+window.restoreTrip = restoreTrip;
 
 /* Late Cancel / No Show — from the dispatch drawer's status select and the processing
    pane. Both are chargeable, so they say why; who and when are recorded server-side. */
@@ -2315,6 +2366,34 @@ window.adminCardPay = adminCardPay;
 /* send() resolves to the endpoint's answer, or undefined when nothing went out, so the
    Payment modal can put the pay link's new label on its button. */
 function sendPayLink(url, title) {
+  // The link the office can hand over, in both outcomes (the Send quote modal's shape).
+  // Built with textContent: the link is server text.
+  const showLink = (heading, variant, lead, link) => {
+    const wrap = document.createElement("div");
+    const intro = document.createElement("p");
+    intro.className = "text-[13px] text-muted";
+    intro.textContent = lead;
+    const url = document.createElement("p");
+    url.className = "text-[12px] text-ink break-all mt-3";
+    url.textContent = link;
+    wrap.append(intro, url);
+    // Opened on the next macrotask so the modal that may be closing does not clobber it.
+    setTimeout(
+      () =>
+        Alpine.store("modal").show({
+          title: heading,
+          variant,
+          html: wrap.outerHTML,
+          confirmText: "Copy link",
+          cancelText: "Close",
+          onConfirm: () => {
+            if (navigator.clipboard) navigator.clipboard.writeText(link);
+            Alpine.store("toast").push({ type: "success", title: "Link copied" });
+          },
+        }),
+      0,
+    );
+  };
   return {
     busy: false,
     send() {
@@ -2327,15 +2406,27 @@ function sendPayLink(url, title) {
             title: title || "Payment link sent",
             message: "Sent by " + (r.channel === "sms" ? "text message" : "email") + ".",
           });
+          if (r.link)
+            showLink(
+              title || "Payment link sent",
+              "success",
+              "Sent by " + (r.channel === "sms" ? "text message" : "email") + ". Here is the link if you need it again.",
+              r.link,
+            );
           return r;
         })
-        .catch((e) =>
+        .catch((e) => {
+          const link = e.data && e.data.link;
+          if (link) {
+            showLink("Payment link not sent", "danger", e.message || "Please try again.", link);
+            return;
+          }
           Alpine.store("toast").push({
             type: "danger",
             title: "Could not send",
             message: e.message || "Please try again.",
-          }),
-        )
+          });
+        })
         .finally(() => {
           this.busy = false;
         });

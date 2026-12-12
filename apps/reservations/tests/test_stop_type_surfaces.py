@@ -82,7 +82,9 @@ def test_the_quote_page_names_each_stops_type(client):
         contact=ContactFactory(email="rider@example.com"),
         quote_expires_at=timezone.now() + timezone.timedelta(days=10),
     )
-    _trip(lead=lead, rate=Decimal("185.00"))
+    # A trip still ahead: the link of one long past has expired (`Lead.link_expired`).
+    ahead = timezone.localdate() + timezone.timedelta(days=30)
+    _trip(lead=lead, rate=Decimal("185.00"), pickup_date=ahead)
     from apps.payments.factories import PaymentPlanFactory
 
     PaymentPlanFactory(lead=lead, quote_total=Decimal("185.00"), deposit_pct=50)

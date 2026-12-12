@@ -28,7 +28,7 @@ RESEND_GAP = timedelta(seconds=60)
 RESEND_PER_HOUR = 5
 KEEP_FOR = timedelta(hours=24)
 _SALT = "apps.accounts.two_factor.code"
-SMS_TIMEOUT = twilio_verify.TIMEOUT  # under Heroku's 30 s router limit; email backup can still go
+SMS_TIMEOUT = twilio_verify.TIMEOUT  # under Heroku's 30 s router limit
 PENDING_TTL = 600  # seconds a half-finished sign-in stays open
 REMEMBER_AGE = 30 * 24 * 60 * 60
 COOKIES = {"staff": ("apc_staff_device", "/"), "planner": ("apc_planner_device", "/planner/")}
@@ -53,6 +53,13 @@ def staff_subject(user: User) -> Subject:
 
 def enabled() -> bool:
     return bool(settings.TWO_FACTOR_ENABLED)
+
+
+def text_only(subject: Subject) -> bool:
+    """True when this person's code may only ever go by text: they have a phone on file and
+    texting is set up. An emailed code would make the mailbox, which can already reset the
+    password, the only factor. Blank Twilio keys (local work) leave email as the one channel."""
+    return bool(subject.phone) and twilio_verify.configured()
 
 
 class ResendLimited(Exception):
@@ -93,7 +100,7 @@ def _issue(subject: Subject, channel: str) -> tuple[SignInCode, str, bool]:
     """`issue`, plus whether texting is locked: true while a texted code that ran out of tries
     could still be alive at Twilio. Twilio keeps one code per number for ten minutes and may
     refuse every further check on it, so a new text in that window could carry a code that
-    can never work; the caller emails instead."""
+    can never work; the caller does not text."""
     now = timezone.now()
     with transaction.atomic():
         rows = _rows(subject)
@@ -265,9 +272,20 @@ def _text(subject: Subject, row: SignInCode) -> bool:
 
 
 def send_code(subject: Subject, *, prefer: str = "sms") -> Delivery:
-    """Issue a code and deliver it: by text when asked and possible, else by email. Twilio
-    generates the texted code, so the locally issued one is only ever sent by email: a failed
-    text falls back to emailing it. May raise ResendLimited."""
+    """Issue a code and deliver it. Someone with a phone on file, texting set up, gets it by
+    text or not at all (`text_only`): `prefer="email"` is not honoured and a failed text is
+    not emailed, so the Delivery reports nothing sent. Everyone else gets it by email, as
+    asked or because no text could go. Twilio generates the texted code, so the locally
+    issued one is only ever sent by email. May raise ResendLimited."""
+    if text_only(subject):
+        row, _, text_locked = _issue(subject, SignInCode.Channel.SMS)
+        if not text_locked and _text(subject, row):
+            return Delivery("sms", False)
+        # Nobody received this code, so it must not stay live to be guessed.
+        row.consumed_at = timezone.now()
+        row.save(update_fields=["consumed_at"])
+        return Delivery("", False)
+
     if prefer == "email" or not subject.phone:
         row, raw = issue(subject, SignInCode.Channel.EMAIL)
         reason = "requested" if subject.phone else "no_phone"

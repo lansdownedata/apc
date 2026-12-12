@@ -39,7 +39,7 @@
       <h1>Deposit received</h1>
       <p>
         Thank you — your deposit for reservation {{ quote_no }} has been charged and your trip
-        is booked.{% if balance_due %} The balance is due {{ balance_due|date:"F j, Y" }}.{% endif %}
+        is booked.{% if balance_soon %} The balance of ${{ balance_amount|floatformat:2|intcomma }} will be charged to the same card within a day.{% elif balance_due %} The balance is due {{ balance_due|date:"F j, Y" }}.{% endif %}
       </p>
       <div class="amt">
         Quote <b>{{ quote_no }}</b>{% if deposit_amount %} · deposit paid <b>${{ deposit_amount|floatformat:2|intcomma }}</b>{% endif %}

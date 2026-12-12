@@ -881,6 +881,24 @@ def test_preview_lists_who_it_would_go_to(client):
     assert {f["key"] for f in body["fields"]} >= {"first_name", "trip_pickup_when"}
 
 
+def test_the_order_cancelled_editor_offers_the_money_sentence_and_previews_it(client):
+    """The sentence about the customer's money is a field of its own, so the rest of the
+    message stays the client's to edit; saving the seeded wording is accepted."""
+    client.force_login(_owner_admin())
+    row = _row("order_cancelled")
+    with mock.patch(TRANSPORTS[0]) as send:
+        resp = client.post(reverse("message_preview", args=[row.key]), post_data(row))
+        saved = client.post(reverse("message_edit", args=[row.key]), post_data(row))
+    send.assert_not_called()
+    body = json.loads(resp.content)
+    chips = {f["key"]: f for f in body["fields"]}
+    assert chips["payment_status"]["label"] == "Charged or refunded sentence"
+    assert chips["payment_status"]["group"] == "Order cancellation"
+    assert "We've refunded $225.00 to your card." in body["sms"]
+    assert "We've refunded $225.00 to your card." in body["email"]
+    assert saved.status_code == 302
+
+
 def test_each_section_links_to_a_new_message_in_it(client):
     client.force_login(_owner_admin())
     html = client.get(reverse("messages")).content.decode()

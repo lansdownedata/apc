@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
@@ -42,6 +43,38 @@ def order_balances_with_remaining(lead: Lead) -> dict:
 
 
 PAID_OUTSIDE_LABEL = "Paid in LimoAnywhere"
+
+
+def money_context(lead: Lead, user) -> dict:
+    """What payments/_money_card.html and the Payment panel read about one order's money:
+    the totals, the journal, the charges, the customer's saved cards and the Cancel & refund
+    dialog's trips. Shared by the quote workspace and the order page.
+
+    Only for a user with payments access. Anyone else gets the same keys empty, so the
+    partials (which also gate on `user.has_payments_access`) have nothing to show even if a
+    gate is ever dropped."""
+    if not user.has_payments_access:
+        return {
+            "balances": None,
+            "ledger_entries": [],
+            "charges": [],
+            "profile_cards": [],
+            "cancel_options_json": "[]",
+        }
+    from . import services
+
+    plan = getattr(lead, "payment", None)
+    return {
+        "balances": order_balances_with_remaining(lead),
+        "ledger_entries": lead.journal_entries.prefetch_related("lines").order_by(
+            "posted_at", "id"
+        ),
+        "charges": list(plan.charges.all()) if plan else [],
+        "profile_cards": profile_cards(lead),
+        # The Cancel & refund dialog's trips (APC-127; PAY-16: without it the button parsed
+        # "" and never opened), as a JSON string for the attribute.
+        "cancel_options_json": json.dumps(services.cancel_options(lead, user)),
+    }
 
 
 def payment_summary(lead: Lead) -> dict:
@@ -492,6 +525,7 @@ def _open_balance_leads():
         .select_related("contact__company", "payment")
         .prefetch_related(
             "reservations",
+            "payment__charges",  # the balance date floors at the first succeeded deposit
             Prefetch(
                 "payment__charges",
                 queryset=failed.order_by("-updated_at", "-pk"),

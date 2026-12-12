@@ -382,8 +382,8 @@ def test_nav_shows_home_and_history_link_only_with_a_trips_route(account, client
 
 # Session, account, last seen; the trips ahead; finished orders that may owe; the asked
 # orders' trips; open trip pay links; the shown rows' stops and passengers; deposits held;
-# the next trip's open requests (measured: 11).
-HOME_QUERIES = 11
+# the next trip's open requests; the orders' charges, for the balance date (measured: 12).
+HOME_QUERIES = 12
 # The first visit also counts the past trips for the banner and stamps it seen.
 FIRST_VISIT_QUERIES = 2
 # `payments.services.pay_state` reads the ledger: about 11 queries for each order it is asked.
@@ -737,3 +737,25 @@ def test_home_always_has_exactly_one_h1(account, client_as, make_trip, state):
     body = _page(client_as(account))
 
     assert len(re.findall(r"<h1[\s>]", body)) == 1
+
+
+def test_home_balance_dates_cost_no_query_per_order(
+    account, client_as, make_trip, django_assert_max_num_queries
+):
+    """`owing` reads each plan's balance date, which reads its trips and charges."""
+
+    def booked(days: int) -> None:
+        trip = _confirmed(account, make_trip, days=days)
+        ChargeFactory(plan=trip.lead.payment, kind=Charge.Kind.DEPOSIT, status="succeeded")
+
+    for i in range(2):
+        booked(10 + i)
+    client = client_as(account)
+    client.get(HOME)  # the first visit: the banner is behind us
+    with django_assert_max_num_queries(HOME_QUERIES) as few:
+        client.get(HOME)
+    for i in range(3):
+        booked(14 + i)
+    with django_assert_max_num_queries(HOME_QUERIES) as many:
+        client.get(HOME)
+    assert len(many.captured_queries) == len(few.captured_queries)

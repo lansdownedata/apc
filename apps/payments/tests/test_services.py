@@ -129,6 +129,49 @@ def test_charge_balance_card_error_fails_and_alerts():
     ).exists()
 
 
+GENERIC_FAILURE = "The saved card could not be charged. Replace the card or send a payment link."
+
+
+def test_a_non_card_balance_failure_reads_in_plain_words():
+    from apps.notifications.models import Notification
+
+    plan = PaymentPlanFactory(
+        quote_total=Decimal("2670.00"), stripe_customer_id="cus_1", stripe_payment_method_id="pm_1"
+    )
+    raw = (
+        "No such PaymentMethod: 'pm_x'; It's possible this PaymentMethod exists on one of "
+        "your connected accounts. Learn more at https://stripe.com/docs/connect/authentic"
+    )
+    err = stripe.error.InvalidRequestError(raw, "payment_method")
+    with patch.object(services.stripe.PaymentIntent, "create", side_effect=err):
+        charge = services.charge_balance(plan)
+    assert charge.failure_reason == raw[:255]
+    plan.refresh_from_db()
+    assert plan.fail_reason == GENERIC_FAILURE
+    note = Notification.objects.get(lead=plan.lead, kind=Notification.Kind.BALANCE_FAILED)
+    assert note.detail == GENERIC_FAILURE
+
+
+def test_a_card_decline_keeps_the_card_message_for_staff():
+    from apps.notifications.models import Notification
+
+    plan = PaymentPlanFactory(
+        quote_total=Decimal("2670.00"), stripe_customer_id="cus_1", stripe_payment_method_id="pm_1"
+    )
+    err = stripe.error.CardError("Your card was declined.", None, "card_declined")
+    with patch.object(services.stripe.PaymentIntent, "create", side_effect=err):
+        services.charge_balance(plan)
+    plan.refresh_from_db()
+    assert plan.fail_reason == "Your card was declined."
+    note = Notification.objects.get(lead=plan.lead, kind=Notification.Kind.BALANCE_FAILED)
+    assert note.detail == "Your card was declined."
+
+
+def test_staff_reason_falls_back_for_a_card_error_without_a_message():
+    err = stripe.error.CardError("", None, "card_declined")
+    assert services.staff_reason(err) == GENERIC_FAILURE
+
+
 def test_a_blank_secret_key_refuses_before_the_request_leaves(settings):
     """APC-121: stripe-python sends a request with `api_key=""` and only Stripe's 401 stops
     it. A blank key becomes None, which the library refuses locally."""

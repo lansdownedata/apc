@@ -60,13 +60,13 @@
         <!-- channel -->
         <div>
           <label for="nl-channel" class="block text-[12px] font-medium text-muted mb-1.5">Lead source</label>
-          {% include "components/searchable_select.html" with name="channel" field_id="nl-channel" options=channels selected="website" search="off" %}
+          {% include "components/searchable_select.html" with name="channel" field_id="nl-channel" options=channels selected="website" search="off" dropdown_body=1 %}
         </div>
 
         <!-- agent -->
         <div>
           <label for="nl-agent" class="block text-[12px] font-medium text-muted mb-1.5">Assign to</label>
-          {% include "components/searchable_select.html" with name="agent" field_id="nl-agent" options=agent_options empty_label="Unassigned" search="off" %}
+          {% include "components/searchable_select.html" with name="agent" field_id="nl-agent" options=agent_options empty_label="Unassigned" search="off" dropdown_body=1 %}
         </div>
       </div>
 

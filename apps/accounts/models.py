@@ -44,9 +44,9 @@ class User(AbstractUser):
     role = models.CharField(max_length=20, choices=Role.choices, default=Role.AGENT)
     phone = models.CharField(max_length=32, blank=True)
     can_manage_payments = models.BooleanField(
-        "can manage payments",
+        "payments access",
         default=False,
-        help_text="May run money actions (refunds, mark-paid, retry charges).",
+        help_text="May see payment details and take payments, refunds and retries on orders.",
     )
     # Per-user screen settings, e.g. {"processing": {"ready_sort": "customer"}} (APC-102).
     preferences = models.JSONField(default=dict, blank=True)

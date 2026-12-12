@@ -59,3 +59,16 @@ def test_agent_options_lists_users_by_name():
     UserFactory(username="amy", first_name="Amy", last_name="First")
     labels = [label for _, label in services.agent_options()]
     assert labels.index("Amy First") < labels.index("Zed Last")
+
+
+def _select_tag(html: str, field_id: str) -> str:
+    start = html.rindex("<select", 0, html.index(f'id="{field_id}"'))
+    return html[start : html.index(">", start)]
+
+
+@pytest.mark.parametrize("url_name", ["lead_list", "orders_list"])
+@pytest.mark.parametrize("field_id", ["nl-channel", "nl-agent"])
+def test_contact_modal_lists_draw_on_body(staff, url_name, field_id):
+    """Lead source and Assign to open on <body> so the modal's scroll box cannot clip them."""
+    html = staff.get(reverse(url_name)).content.decode()
+    assert "data-dropdown-body" in _select_tag(html, field_id)

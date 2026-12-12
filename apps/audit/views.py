@@ -171,7 +171,8 @@ def history(request: HttpRequest, kind: str, pk: int) -> HttpResponse:
 
     `?auto=0` hides jobs, webhooks, commands and the system; `?before=<id>&part=1` returns
     only the next page's groups (the "Show older" append), with the page after it in the
-    `X-History-Next` header.
+    `X-History-Next` header. Payment plan, charge and invoice entries are left out for a
+    user without payments access.
     """
     if kind not in ANCHORS:
         raise Http404
@@ -179,7 +180,10 @@ def history(request: HttpRequest, kind: str, pk: int) -> HttpResponse:
     people_only = request.GET.get("auto") == "0"
     part = request.GET.get("part") == "1"
 
-    entries = entries_for(kind, pk, before=_int(request.GET.get("before")), people_only=people_only)
+    money = request.user.has_payments_access
+    entries = entries_for(
+        kind, pk, before=_int(request.GET.get("before")), people_only=people_only, money=money
+    )
     groups = group_entries(
         entries,
         zone_for=panel.zone_for or (lambda entry: panel.zone),
@@ -193,7 +197,7 @@ def history(request: HttpRequest, kind: str, pk: int) -> HttpResponse:
 
     base = request.path
     next_before = None
-    if entries and has_older(kind, pk, entries[-1].pk, people_only=people_only):
+    if entries and has_older(kind, pk, entries[-1].pk, people_only=people_only, money=money):
         next_before = entries[-1].pk
     older_url = ""
     if next_before:

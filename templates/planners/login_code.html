@@ -31,7 +31,7 @@
     <input type="hidden" name="channel" value="sms">
     <button type="submit" :disabled="busy" class="rounded font-semibold text-goldd focus-gold hover:underline disabled:cursor-not-allowed disabled:opacity-50">Resend code</button>
   </form>
-  {% if has_phone %}
+  {% if offer_email %}
   <form method="post" action="{% url 'planners:login_code_resend' %}" x-data="{ busy: false }" @submit="busy = true">
     {% csrf_token %}
     <input type="hidden" name="channel" value="email">

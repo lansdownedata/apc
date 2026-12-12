@@ -2216,3 +2216,21 @@ def test_the_minimum_note_says_hour_for_one_and_hours_otherwise():
     assert "</span> hrs" not in editor
     phrase = "x-text=\"billedHours(draft) + (billedHours(draft) == 1 ? ' hour' : ' hours')\""
     assert editor.count(phrase) == 2
+
+
+@pytest.mark.parametrize("field_id", ["f-res-vehicle", "f-res-airline"])
+def test_vehicle_and_airline_dropdowns_escape_the_modal(client, agent, field_id):
+    editor = _editor_html(client, agent)
+    tag = editor[editor.rindex("<select", 0, editor.index(f'id="{field_id}"')) :].split(">", 1)[0]
+    assert "data-dropdown-body" in tag
+
+
+def test_price_box_shows_gratuity_and_extras_between_vendor_pay_and_you_keep():
+    """The margin box must add up to the line total: vendor pay + passed through + you keep."""
+    src = EDITOR.read_text()
+    vendor = src.index("Vendor pay")
+    keep = src.index("You keep")
+    label = src.index("Gratuity and extras (passed through)")
+    assert vendor < label < keep
+    assert 'x-show="resGratuity(draft) + resExtras(draft) > 0"' in src[vendor:label]
+    assert 'x-text="money2(resGratuity(draft) + resExtras(draft))"' in src[label:keep]

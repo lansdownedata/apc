@@ -132,5 +132,9 @@ def chrome(request):
         # GNet requests awaiting a decision (APC-136): the header icon's badge, one COUNT.
         "farm_in_pending": SimpleLazyObject(farm_in_drawer.pending_count),
         # Processed trips on an account not yet on an invoice (APC-106): the Billing badge.
-        "billing_ready": SimpleLazyObject(invoices.ready_count),
+        # Billing is for people with payments access: without it the count is 0 (and the nav
+        # entry is not drawn), and nothing is queried.
+        "billing_ready": (
+            SimpleLazyObject(invoices.ready_count) if request.user.has_payments_access else 0
+        ),
     }

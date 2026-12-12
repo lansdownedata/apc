@@ -43,6 +43,18 @@ def history(orders):
 
 
 @pytest.fixture
+def owing():
+    """A live imported order LimoAnywhere took no money for: it owes its whole total here."""
+    VehicleTypeFactory(name="Luxury Sedans")
+    user = UserFactory()
+    unpaid = {"Total Payments": "0.00", "Payment Status": "UNPAID"}
+    apply_all(preview([trip_pair("50003", 10, **unpaid)], user=user), user)
+    lead = Lead.objects.get(imported_run__isnull=False, imported_history=False)
+    assert payment_services.remaining_balance(lead) == lead.quote_total > 0
+    return lead
+
+
+@pytest.fixture
 def staff(client):
     client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
     return client
@@ -126,7 +138,7 @@ def test_no_card_payment_opens_on_the_plan(history):
 
 def test_a_live_imported_order_still_takes_a_pay_link(orders, outbound_on):
     _, live = orders
-    with patch("apps.payments.services._send_link", return_value="sms") as send:
+    with patch("apps.payments.services._send_link", return_value=("sms", [])) as send:
         payment_services.send_pay_link(live, base_url="https://portal.test", sender_name="Sam")
     send.assert_called_once()
 
@@ -357,10 +369,14 @@ def test_a_live_imported_order_keeps_its_money_actions(staff, orders):
     assert reverse("order_cancel_refund", args=[live.pk]) in page
 
 
-def test_a_live_imported_order_keeps_its_controls(staff, orders):
-    _, live = orders
-    page = staff.get(reverse("lead_detail", args=[live.pk])).content.decode()
-    assert "openSendQuoteModal()" in page
+def test_a_live_imported_order_keeps_its_controls(staff, owing):
+    """A booked order asks for its money with the payment link (Send quote is for New and
+    Quoted orders): an owing live imported order keeps that header control."""
+    page = staff.get(reverse("lead_detail", args=[owing.pk])).content.decode()
+    start = page.index("data-order-actions")
+    header = page[start : page.index("</button>", start)]
+    assert "sendPayLink('" + reverse("order_send_pay_link", args=[owing.pk]) + "')" in header
+    assert "Send payment link" in header
     assert "$dispatch('reservation-new')" in page
     assert "Import trips" in page
     assert "data-payment-button" in page
@@ -429,11 +445,24 @@ def test_booking_on_account_refuses(client, history, token):
     assert history.accepted_terms_at is None
 
 
-def test_a_live_imported_quote_page_keeps_its_book_button(client, orders):
+def test_a_live_imported_quote_page_keeps_its_book_button(client, owing):
+    """The page offers to pay what the ledger says is owed. The workspace's Send payment
+    link makes the order's plan before the link goes out (`send_pay_link`)."""
+    payment_services.ensure_plan(owing)
+    token = lead_services.make_deposit_token(owing)
+    page = client.get(reverse("quote_page", args=[token])).content.decode()
+    assert reverse("quote_pay", args=[token]) in page
+    assert "Pay deposit" in page
+    assert escape(HISTORY_CLOSED_CUSTOMER) not in page
+
+
+def test_a_live_imported_order_paid_in_limoanywhere_offers_no_pay_button(client, orders):
+    """Paid in full there: nothing is owed here, so the page says booked, not closed."""
     _, live = orders
     token = lead_services.make_deposit_token(live)
     page = client.get(reverse("quote_page", args=[token])).content.decode()
-    assert reverse("quote_pay", args=[token]) in page
+    assert reverse("quote_pay", args=[token]) not in page
+    assert "already booked" in page
     assert escape(HISTORY_CLOSED_CUSTOMER) not in page
 
 

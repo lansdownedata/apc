@@ -4,7 +4,8 @@ Charges still hang off the order's `PaymentPlan`, but each finished trip is sett
 own: what the order *prepaid* (deposit, balance, a historical final bill) is allocated to
 its trips in pickup order, each taking up to the total frozen when the order booked
 (`Reservation.booked_total`), then whatever is left tops trips up to their live total (a
-balance collected after a trip was added or repriced paid for it), and the trip's own TRIP
+balance collected after a trip was added or repriced paid for it: base prices first, then
+holes left by refunds against a trip, then overtime), and the trip's own TRIP
 charges and refunds sit on top. The difference between the trip's live `line_total` and
 that allocation is what processing charges (> 0) or refunds (< 0).
 
@@ -104,10 +105,30 @@ def order_prepaid(lead) -> Decimal:
     return _prepaid([lead.pk]).get(lead.pk, ZERO)
 
 
-def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
+def _base(trip) -> Decimal:
+    """The trip's live total without its overtime and the gratuity on it: `line_total` adds
+    `overtime_amount` and `gratuity` (which carries `overtime_gratuity`) to the base."""
+    return trip.line_total - trip.overtime_amount - trip.overtime_gratuity
+
+
+def _top_up(pool: Decimal, trips: list, shares: dict[int, Decimal], room) -> Decimal:
+    """Give each trip, in order, up to ``room(trip)`` less its share so far from ``pool``;
+    returns what is left."""
+    for trip in trips:
+        if pool <= ZERO:
+            break
+        take = min(pool, room(trip) - shares[trip.pk])
+        if take > ZERO:
+            shares[trip.pk] = (shares[trip.pk] + take).quantize(_CENTS)
+            pool -= take
+    return pool
+
+
+def allocations(leads: Iterable, *, as_live: Collection[int] = ()) -> dict[int, dict[int, Decimal]]:
     """`allocation` for many orders at once: {lead pk: {reservation pk: prepaid share}}, in
     three queries however many orders there are (a customer's whole history in one export).
-    The rule lives here; `allocation` is this for one order."""
+    The rule lives here; `allocation` is this for one order. A cancelled trip named in
+    ``as_live`` is allocated as if it were live again (what restoring it would owe)."""
     from apps.reservations.models import Reservation
 
     lead_ids = {lead.pk for lead in leads}
@@ -137,6 +158,23 @@ def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
         # An undated trip (a quote still being built) sorts last; it has no booked total.
         trips.sort(key=lambda t: (t.pickup_date or date.max, t.pickup_time or time.max, t.pk))
         pool = pools.get(lead_id, ZERO)
+        # A refund against a trip sits on that trip (`own_money`), where a live trip's
+        # total reads it as a hole to fill. A plainly cancelled trip takes nothing from the
+        # pool, so what was refunded against it has left the order and must leave the pool
+        # too, or it pays a sibling's overtime. A settled trip's frozen share already took
+        # its money out; a trip read as live (a restore) still owes its refund itself.
+        pool = max(
+            pool
+            - sum(
+                (
+                    max(-own_money.get(t.pk, ZERO), ZERO)
+                    for t in trips
+                    if t.trip_status in nothing and t.pk not in as_live and t.pk not in frozen
+                ),
+                ZERO,
+            ),
+            ZERO,
+        )
         shares: dict[int, Decimal] = {}
         for trip in trips:
             if trip.pk in frozen:
@@ -151,7 +189,7 @@ def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
             # Money paid in LimoAnywhere stays on its trip, even a cancelled one: it goes
             # back through LimoAnywhere, never to a sibling.
             own = min(outside.get(trip.pk, ZERO), booked)
-            if trip.trip_status in nothing:
+            if trip.trip_status in nothing and trip.pk not in as_live:
                 shares[trip.pk] = own.quantize(_CENTS)
                 continue
             take = min(pool, booked - own)
@@ -159,38 +197,44 @@ def allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
             pool -= take
         # What is left was collected against the live total (a balance paid after a trip
         # was added or repriced): it tops each unsettled, uncancelled trip up to what it
-        # still owes, in pickup order, so processing never charges that trip a second time.
-        for trip in trips:
-            if pool <= ZERO:
-                break
-            if trip.pk in frozen or trip.trip_status in nothing:
-                continue
-            paid = shares[trip.pk] + own_money.get(trip.pk, ZERO)
-            take = min(pool, trip.line_total - paid)
-            if take > ZERO:
-                shares[trip.pk] = (shares[trip.pk] + take).quantize(_CENTS)
-                pool -= take
+        # still owes, so processing never charges that trip a second time. Three rounds,
+        # each in pickup order, so a short pool leaves the gap on the trip that made it:
+        # every base price first; then the holes refunds made against a trip (a trip
+        # restored without charging back its refund owes that itself); overtime last, owed
+        # by the trip that ran over, never covered with money collected for a later trip.
+        live = [
+            t
+            for t in trips
+            if t.pk not in frozen and (t.trip_status not in nothing or t.pk in as_live)
+        ]
+        pool = _top_up(
+            pool, live, shares, lambda t: _base(t) - max(own_money.get(t.pk, ZERO), ZERO)
+        )
+        pool = _top_up(pool, live, shares, lambda t: _base(t) - own_money.get(t.pk, ZERO))
+        _top_up(pool, live, shares, lambda t: t.line_total - own_money.get(t.pk, ZERO))
         out[lead_id] = shares
     return out
 
 
-def allocation(lead) -> dict[int, Decimal]:
+def allocation(lead, *, as_live: Collection[int] = ()) -> dict[int, Decimal]:
     """The prepaid share of each trip, by reservation pk: trips in pickup order, each taking
     up to its `booked_total` (0 when it was added after booking or never frozen), then what
-    is left topping each up to its live total. A plain cancellation takes nothing — its
-    money is the next trip's, or a refund's. A no-show, a late cancel or a trip the
-    affiliate dropped keeps its share: that is exactly the money processing settles (spec
-    §4.1)."""
-    return allocations([lead])[lead.pk]
+    is left filling the live trips in three rounds, each in pickup order: base prices, then
+    the holes refunds made against a trip, then overtime (`allocations`). A plain
+    cancellation takes nothing: its money is the next trip's, less whatever was refunded
+    against it, which has left the order. A no-show, a late cancel or a trip the affiliate
+    dropped keeps its share: that is exactly the money processing settles (spec §4.1)."""
+    return allocations([lead], as_live=as_live)[lead.pk]
 
 
-def money_for(trip) -> TripMoney:
+def money_for(trip, *, restored: bool = False) -> TripMoney:
     """The trip's live total against everything already paid for it: its own trip charges
-    and a cleaning hold captured for it (APC-95) count alike."""
+    and a cleaning hold captured for it (APC-95) count alike. ``restored`` reads a
+    cancelled trip as if it were live again: what it would owe once restored."""
     own = Charge.objects.filter(reservation=trip, status=Charge.Status.SUCCEEDED)
     return TripMoney(
         line_total=trip.line_total,
-        prepaid=allocation(trip.lead).get(trip.pk, ZERO),
+        prepaid=allocation(trip.lead, as_live=(trip.pk,) if restored else ()).get(trip.pk, ZERO),
         charged=_sum(own.filter(kind__in=services.TRIP_MONEY_KINDS)),
         refunded=_sum(own.filter(kind=Charge.Kind.REFUND)),
     )
@@ -365,6 +409,7 @@ def open_trip_intent(trip, amount, *, note: str = "", lines=None) -> tuple[Charg
 
 def _record_trip_failure(plan: PaymentPlan, charge: Charge, exc: Exception) -> Charge:
     reason = (getattr(exc, "user_message", None) or str(exc))[:255]
+    staff = services.staff_reason(exc)
     charge.status = Charge.Status.FAILED
     charge.failure_reason = reason
     charge.stripe_payment_intent_id = (
@@ -373,13 +418,13 @@ def _record_trip_failure(plan: PaymentPlan, charge: Charge, exc: Exception) -> C
     charge.save(
         update_fields=["status", "failure_reason", "stripe_payment_intent_id", "updated_at"]
     )
-    plan.fail_reason = reason
+    plan.fail_reason = staff
     plan.save(update_fields=["fail_reason", "updated_at"])
     lead = plan.lead
     lead.has_alert = True
     lead.save(update_fields=["has_alert", "updated_at"])
     Notification.notify(
-        lead, Notification.Kind.BALANCE_FAILED, title="Trip charge failed", detail=reason
+        lead, Notification.Kind.BALANCE_FAILED, title="Trip charge failed", detail=staff
     )
     return charge
 

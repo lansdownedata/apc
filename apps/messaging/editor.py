@@ -21,7 +21,7 @@ from . import fields as message_fields
 from . import rows as message_rows
 from .defaults import TIMING_UNITS
 from .models import MessageTemplate, NotificationConfig, TouchPoint
-from .touchpoint_templates import build_context, render
+from .touchpoint_templates import build_context, for_channel, render
 
 MAX_TIMING = {"minutes": 1440, "hours": 720, "days": 60}
 MIN_DRIVER_LEAD = "The driver message must go out at least 1 hour before pickup."
@@ -420,7 +420,7 @@ def _balances_scheduled() -> list:
         Lead.objects.filter(payment__balance_status=PaymentPlan.BalanceStatus.SCHEDULED)
         .exclude(payment__stripe_payment_method_id="")
         .select_related("payment")
-        .prefetch_related("reservations")
+        .prefetch_related("reservations", "payment__charges")
     )
     return [
         lead
@@ -669,6 +669,18 @@ def sample_context(base_url: str, trigger_key: str = "") -> dict[str, str]:
             "balance_amount": "$225.00",
             "balance_due_date": f"{pickup - timedelta(days=30):%b %-d, %Y}",
             "card_last4": "4242",
+            "payment_status": (
+                "We've refunded $225.00 to your card. Please allow 5–10 business days for "
+                "it to appear on your statement."
+            ),
+            "card_label": "Visa ending 4242",
+            "amount_charged": "$780.50",
+            "charged_on": date_text,
+            "amount_refunded": "$50.00",
+            "trip_payment_status": (
+                "We've refunded $300.00 to your card. Please allow 5–10 business days for "
+                "it to appear on your statement."
+            ),
             "trip_ref": "APC-600142",
             "trip_pickup_date": date_text,
             "trip_pickup_time": time_text,
@@ -858,14 +870,22 @@ def preview(row: MessageTemplate, lead, *, service_types=()) -> dict:
             first = next((p for p in people if id(p) in claimed), None)
             ctx = build_context(lead, trip)
             # A staff click's own values come from its caller; samples stand in for them.
-            ctx.update({key: samples[key] for key in message_fields.CLICK_FIELDS})
+            # So do a money event's (its amount and card, `TouchPoint.values`).
+            ctx.update(
+                {
+                    key: samples[key]
+                    for key in message_fields.CLICK_FIELDS | message_fields.EVENT_FIELDS
+                }
+            )
             if first is not None and row.audience in (
                 MessageTemplate.Audience.CUSTOMER,
                 MessageTemplate.Audience.PLANNER,
             ):
                 ctx["first_name"] = (first.name or "").split(" ")[0] or "there"
             rules.fill_links(tp, row, ctx, base_url)
-            contexts[channel] = ctx
+            rules.fill_payment_status(lead, row, ctx, preview=True)
+            rules.fill_trip_payment_status(tp, row, ctx)
+            contexts[channel] = for_channel(ctx, channel)
             heads[channel] = _label(row, first) if first is not None else ""
     if recipients_locked(row):
         lines = [WHO[row.key]]

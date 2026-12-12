@@ -405,6 +405,8 @@ def assign_panel(request: HttpRequest, pk: int) -> HttpResponse:
         pk=pk,
     )
     attach_green_lit([trip])
+    # A cancelled trip's Restore button, as on its trip line (no query for a live trip).
+    payment_services.attach_restore(trip.lead, [trip], request.user)
     checklist = task_selectors.checklist_for_trip(trip)
     coverage = coverage_context(trip, search=request.GET.get("q", ""))
     status = _status_control(request.user, trip, coverage["assignment"])
