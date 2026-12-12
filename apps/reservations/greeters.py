@@ -34,6 +34,9 @@ ERR_BILLED_VENDOR = "{who} is on a vendor bill, so who it's paid to can't change
 ERR_APPROVED_PAY = "{who}'s vendor bill is approved, so its pay can't change."
 ERR_INVOICED_PAY = "{who}'s vendor invoice is in, so its pay can't be 0."
 ERR_NO_PAYEE = "Pick who {whom} is paid to, or set the pay to 0."
+# On a billing-account invoice (spec 2026-12-11): the line is frozen, as a trip's is.
+ERR_INVOICED_CHANGE = "On {label}. Void and replace it to change the price."
+ERR_INVOICED_CANCEL = "On {label}. Void it first."
 
 # What a greeter is paid: set from a form row only when the row carries it.
 PAY_FIELDS = ("vendor_id", "pay_amount")
@@ -329,11 +332,25 @@ def add_order_greeter(lead, data: dict, *, user=None) -> Greeter:
 
 
 @transaction.atomic
+def invoiced_on(greeters) -> str | None:
+    """The label of the invoice the first of `greeters` that is on one is on, else None."""
+    from apps.billing.models import InvoiceLine
+
+    line = (
+        InvoiceLine.objects.filter(greeter__in=list(greeters))
+        .select_related("invoice")
+        .order_by("pk")
+        .first()
+    )
+    return line.invoice.label if line else None
+
+
 def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
     """Change an order-level greeter's price, person, pay, date and start time from one form
     row. Its zone stays the one it was given. Once it has a vendor bill its vendor is fixed,
     and its pay too once that bill is approved; a draft bill follows the new pay. Refused
-    once it is cancelled or reversed, and on a history or GNet farm-in order, as adding is."""
+    once it is cancelled or reversed, and on a history or GNet farm-in order, as adding is.
+    Refused too while it is on a billing-account invoice, until that invoice is voided."""
     from apps.reservations.models import Reservation
 
     if not greeter.is_order_level:
@@ -344,6 +361,9 @@ def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
         raise GreeterRefused(ERR_HISTORY)
     if greeter.lead.farm_in is not None:
         raise GreeterRefused(ERR_FARM_IN)
+    label = invoiced_on([greeter])
+    if label:
+        raise GreeterRefused(ERR_INVOICED_CHANGE.format(label=label))
     row = _row(data) | _when(data)
     row.pop("id")
     refused = pay_refusal(greeter, row, who="This greeter")

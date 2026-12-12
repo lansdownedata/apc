@@ -1571,7 +1571,12 @@ def cancel_order_greeter(lead, greeter, *, user, refund: bool, reason: str) -> D
     The greeter's row is locked around the whole cancel, so a second press waits for the
     first and finds it cancelled: never a second refund. A refund Stripe refuses raises
     with the greeter left live; whatever did go back is on the books, as for a trip."""
-    from apps.reservations.greeters import ERR_ALREADY_CANCELLED, cancel_greeter
+    from apps.reservations.greeters import (
+        ERR_ALREADY_CANCELLED,
+        ERR_INVOICED_CANCEL,
+        cancel_greeter,
+        invoiced_on,
+    )
     from apps.reservations.models import Greeter
 
     _live_order_only(lead)
@@ -1589,6 +1594,10 @@ def cancel_order_greeter(lead, greeter, *, user, refund: bool, reason: str) -> D
             locked.revenue_status == Reservation.RevenueStatus.REVERSED
         ):
             raise PaymentError(ERR_ALREADY_CANCELLED)
+        # On a billing-account invoice: its line stands until the invoice is voided.
+        label = invoiced_on([locked])
+        if label:
+            raise PaymentError(ERR_INVOICED_CANCEL.format(label=label))
         share = cancel_shares(lead).greeters.get(locked.pk, ZERO) if refund and plan else ZERO
         if refund and not user.is_owner_admin and _service_passed(locked):
             # Refunding it or forgiving it: either way the order stops counting it.
@@ -1657,6 +1666,7 @@ def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> Canc
     something chargeable keeps the order booked, each refunded its own share as its own
     line (`_refund_greeter`). One whose service time has passed takes an Admin."""
     from apps.leads.models import Lead
+    from apps.reservations.greeters import ERR_INVOICED_CANCEL, invoiced_on
 
     _live_order_only(lead)
     if lead.status != Lead.Status.BOOKED:
@@ -1685,6 +1695,11 @@ def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> Canc
     greeters = _live_greeters(lead) if last else []
     if not user.is_owner_admin and any(_service_passed(g, now) for g in greeters):
         raise PaymentError("Only an Admin can cancel a greeter whose service time has passed.")
+    # A greeter on a billing-account invoice keeps its line until the invoice is voided:
+    # refused here, before any money moves.
+    label = invoiced_on(greeters) if greeters else None
+    if label:
+        raise PaymentError(ERR_INVOICED_CANCEL.format(label=label))
     plan = getattr(lead, "payment", None)
     refunded = Decimal("0.00")
     # What went back for each trip (and greeter), kept on it so a restore can charge it

@@ -72,9 +72,11 @@ def _billing_url(group_id: int, invoice_id: int, request: HttpRequest) -> str:
 
 def _preview(trip) -> tuple:
     """A ready trip as the QuickBooks preview lists it: the trip, then its lines (the trip's
-    own, then each of its greeters'), each `(description, amount)` at the trip's total."""
-    lines = [(invoices.line_description(trip), trip.line_total - trip.greeter_total)]
-    lines += [(invoices.greeter_line_description(g), g.total) for g in invoices.trip_greeters(trip)]
+    own, then each of its greeters'), each `(description, amount)` as the invoice will bill
+    them (`invoices.split_trip`)."""
+    own, parts = invoices.split_trip(trip)
+    lines = [(invoices.line_description(trip), own)]
+    lines += [(invoices.greeter_line_description(g), amount) for g, amount in parts]
     return trip, lines
 
 
@@ -103,6 +105,9 @@ def billing_list(request: HttpRequest) -> HttpResponse:
     pane: dict = {}
     if group is not None:
         trips = invoices.group_ready_trips(group, filters)
+        # What each will bill, net of money paid outside, as the invoice reads it.
+        for trip in trips:
+            trip.billable = invoices.billable_amount(trip)
         greeters = invoices.group_ready_greeters(group, filters)
         term = terms.resolve(group.effective_terms)
         rule = term.rule or terms.TermRule("STANDARD", days=terms.UNKNOWN_DAYS)
@@ -132,7 +137,7 @@ def billing_list(request: HttpRequest) -> HttpResponse:
             "voids_waiting": waiting,
             "draft": {
                 "trips": [
-                    {"id": t.pk, "amount": f"{t.line_total:.2f}", "po": po}
+                    {"id": t.pk, "amount": f"{t.billable:.2f}", "po": po}
                     for t, po in zip(trips, pos, strict=True)
                 ],
                 "greeters": [

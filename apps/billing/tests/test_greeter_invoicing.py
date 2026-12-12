@@ -21,9 +21,10 @@ from apps.billing.models import Invoice, InvoiceLine, QboAccountMapping, SyncSta
 from apps.contacts.factories import ContactFactory
 from apps.leads.factories import LeadFactory
 from apps.leads.models import Lead
+from apps.payments import trip_money
 from apps.payments.qbo_bills import _Refused
 from apps.reservations import processing
-from apps.reservations.factories import GreeterFactory, ReservationFactory
+from apps.reservations.factories import GreeterFactory, ReservationFactory, TripExtraFactory
 from apps.reservations.models import Greeter, Reservation
 
 pytestmark = pytest.mark.django_db
@@ -57,24 +58,28 @@ def _order(group=None, **kw) -> Lead:
     return lead
 
 
-def _trip(lead, *, accountant, greeters=(), process=True, **kw) -> Reservation:
-    """A finished hourly trip ($600 + gratuity) on `lead`, with `greeters` (GreeterFactory
-    kwargs) on it, processed to "invoice" unless `process` is False."""
+def _trip(lead, *, accountant, greeters=(), credit=None, process=True, **kw) -> Reservation:
+    """A finished hourly trip ($600 + gratuity unless `rate`/`hours` say otherwise) on `lead`,
+    with `greeters` (GreeterFactory kwargs) and a `credit` on it, processed to "invoice"
+    unless `process` is False."""
     kw.setdefault("trip_status", S.DONE)
     kw.setdefault("pickup_date", _days_ago(2))
+    kw.setdefault("rate", Decimal("200"))
+    kw.setdefault("hours", Decimal("3"))
     trip = ReservationFactory(
         lead=lead,
         trip_type="hourly",
-        rate=Decimal("200"),
-        hours=Decimal("3"),
         min_hours=0,
         pickup_time=time(10, 0),
         pickup_timezone=NY,
         **kw,
     )
+    if credit is not None:
+        TripExtraFactory(reservation=trip, kind="credit", label="Goodwill", amount=credit)
     for row in greeters:
         GreeterFactory(reservation=trip, lead=lead, **row)
     trip = Reservation.objects.get(pk=trip.pk)
+    trip.refresh_extras_total()
     trip.booked_total = trip.line_total
     trip.save(update_fields=["booked_total"])
     if process:
@@ -656,3 +661,206 @@ def test_settings_leaves_a_foreign_greeter_item_unset(owner) -> None:
             {"trip_item": trip_item.pk, "greeter_item": foreign.pk, "customer_docs_from": ""},
         )
     assert QboAccountMapping.load().greeter_item is None
+
+
+# --- fix round 1: no line goes negative; an invoiced greeter is frozen ---------------------
+
+
+def _assert_split(invoice: Invoice, expected_total: Decimal) -> None:
+    """No line below zero, the lines add up to what the trips billed before, and QuickBooks
+    gets exactly the line amounts."""
+    amounts = [line.amount for line in invoice.lines.order_by("pk")]
+    assert all(amount >= 0 for amount in amounts), amounts
+    assert sum(amounts) == invoice.total == expected_total
+    body = _payload(invoice)
+    assert [Decimal(line["Amount"]) for line in body["Line"]] == amounts
+    assert all(Decimal(line["Amount"]) >= 0 for line in body["Line"])
+
+
+def test_a_credit_bigger_than_the_trip_never_makes_a_negative_line(accountant) -> None:
+    lead = _order()
+    trip = _trip(
+        lead,
+        accountant=accountant,
+        rate=Decimal("100"),
+        hours=Decimal("1"),
+        credit=Decimal("150"),
+        greeters=[{"amount": Decimal("40")}],
+    )
+    before = invoices.billable_amount(trip)
+    assert before == trip.line_total == Decimal("0.00")
+    assert "Total $0.00" in invoices.line_description(trip)
+
+    invoice = _create(lead.billing_group, [trip])
+
+    lines = list(invoice.lines.order_by("pk"))
+    # The reduction comes off the trip's part first; the greeter stays linked at $0.00.
+    assert [(line.greeter_id is not None, line.amount) for line in lines] == [
+        (False, Decimal("0.00")),
+        (True, Decimal("0.00")),
+    ]
+    _assert_split(invoice, before)
+    assert _ready_greeters() == []
+
+
+def test_a_smaller_credit_comes_off_the_trip_not_the_greeter(accountant) -> None:
+    lead = _order()
+    trip = _trip(
+        lead,
+        accountant=accountant,
+        rate=Decimal("100"),
+        hours=Decimal("1"),
+        credit=Decimal("80"),
+        greeters=[{"amount": Decimal("40")}],
+    )
+    invoice = _create(lead.billing_group, [trip])
+    assert [line.amount for line in invoice.lines.order_by("pk")] == [
+        Decimal("20.00"),
+        Decimal("40.00"),
+    ]
+    assert "Total $20.00" in invoice.lines.order_by("pk").first().description
+    _assert_split(invoice, Decimal("60.00"))
+
+
+def test_money_paid_outside_comes_off_the_trip_first(accountant) -> None:
+    lead = _order()
+    trip = _trip(lead, accountant=accountant, process=False, greeters=[FOCUS_4])
+    assert trip.line_total == Decimal("730.16")
+    paid = Decimal("700.00")
+    Reservation.objects.filter(pk=trip.pk).update(paid_outside_amount=paid)
+    Lead.objects.filter(pk=lead.pk).update(paid_outside_amount=paid)
+    trip = Reservation.objects.get(pk=trip.pk)
+    difference = trip_money.money_for(trip).difference
+    processing.process(trip, user=accountant, expected=str(difference), collect="invoice")
+    trip = Reservation.objects.get(pk=trip.pk)
+    before = invoices.billable_amount(trip)
+    assert before < Decimal("130.16")  # less than the greeter alone
+
+    invoice = _create(lead.billing_group, [trip])
+
+    assert [line.amount for line in invoice.lines.order_by("pk")] == [Decimal("0.00"), before]
+    _assert_split(invoice, before)
+
+
+def test_the_billing_pane_shows_what_the_invoice_will_bill(billing, accountant) -> None:
+    lead = _order()
+    trip = _trip(lead, accountant=accountant, process=False, greeters=[{"amount": Decimal("50")}])
+    Reservation.objects.filter(pk=trip.pk).update(paid_outside_amount=Decimal("580"))
+    Lead.objects.filter(pk=lead.pk).update(paid_outside_amount=Decimal("580"))
+    trip = Reservation.objects.get(pk=trip.pk)
+    difference = trip_money.money_for(trip).difference
+    processing.process(trip, user=accountant, expected=str(difference), collect="invoice")
+    resp = billing.get(reverse("billing"), {"group": lead.billing_group_id})
+    [(_, preview)] = resp.context["trip_lines"]
+    [drafted] = resp.context["draft"]["trips"]
+
+    invoice = _create(lead.billing_group, [Reservation.objects.get(pk=trip.pk)])
+
+    lines = list(invoice.lines.order_by("pk"))
+    assert [amount for _, amount in preview] == [line.amount for line in lines]
+    assert Decimal(drafted["amount"]) == invoice.total
+
+
+def test_an_invoiced_greeter_cannot_be_changed(accountant) -> None:
+    from apps.reservations.greeters import GreeterRefused, update_greeter
+
+    lead = _order()
+    _trip(lead, accountant=accountant)
+    greeter = _order_greeter(lead, amount=Decimal("75"))
+    invoice = _create(lead.billing_group, greeters=[greeter])
+    row = {
+        "id": greeter.pk,
+        "pricing": "fixed",
+        "amount": "90",
+        "firstName": "Ana",
+        "lastName": "Diaz",
+    }
+    with pytest.raises(GreeterRefused) as err:
+        update_greeter(greeter, row, user=accountant)
+    assert str(err.value) == f"On {invoice.label}. Void and replace it to change the price."
+    assert Greeter.objects.get(pk=greeter.pk).total == Decimal("75.00")
+
+
+def test_an_invoiced_greeter_is_not_cancelled_on_its_own(accountant) -> None:
+    from apps.accounts.models import User
+    from apps.payments import services
+    from apps.payments.models import Charge
+
+    admin = UserFactory(role=User.Role.OWNER_ADMIN)
+    lead = _order()
+    _trip(lead, accountant=accountant)
+    greeter = _order_greeter(lead)
+    invoice = _create(lead.billing_group, greeters=[greeter])
+    with pytest.raises(services.PaymentError) as err:
+        services.cancel_order_greeter(lead, greeter, user=admin, refund=True, reason="Not needed")
+    assert str(err.value) == f"On {invoice.label}. Void it first."
+    greeter.refresh_from_db()
+    assert greeter.cancelled_at is None
+    assert not Charge.objects.filter(kind=Charge.Kind.REFUND).exists()
+
+
+def test_the_last_trip_is_not_cancelled_with_an_invoiced_greeter(accountant) -> None:
+    from apps.accounts.models import User
+    from apps.payments import services
+
+    admin = UserFactory(role=User.Role.OWNER_ADMIN)
+    lead = _order()
+    trip = _trip(lead, accountant=accountant, process=False, trip_status=S.ASSIGNED)
+    greeter = _order_greeter(lead)
+    invoice = _create(lead.billing_group, greeters=[greeter])
+    with pytest.raises(services.PaymentError) as err:
+        services.cancel_trips(lead, [trip], user=admin, reason="Customer called")
+    assert str(err.value) == f"On {invoice.label}. Void it first."
+    trip.refresh_from_db()
+    greeter.refresh_from_db()
+    assert trip.trip_status == S.ASSIGNED
+    assert greeter.cancelled_at is None
+
+
+def test_never_ready_greeters_are_not_loaded(accountant) -> None:
+    lead = _order()
+    _trip(lead, accountant=accountant)
+    _order_greeter(lead, amount=Decimal("0"))
+    _order_greeter(lead, pricing="hourly", rate=Decimal("40"), hours=Decimal("0"))
+    waiting = _order()
+    _trip(
+        waiting,
+        accountant=accountant,
+        process=False,
+        trip_status=S.ASSIGNED,
+        pickup_date=timezone.localdate() + timedelta(days=5),
+    )
+    _order_greeter(waiting)
+    undated = _order()
+    _trip(undated, accountant=accountant, process=False, trip_status=S.ASSIGNED, pickup_date=None)
+    _order_greeter(undated)
+    assert list(invoices._ready_greeter_rows(invoices.BillingFilters())) == []
+
+
+def test_replace_says_plainly_when_the_order_gained_a_trip(accountant) -> None:
+    lead = _order()
+    _trip(lead, accountant=accountant)
+    greeter = _order_greeter(lead)
+    old = _create(lead.billing_group, greeters=[greeter])
+    _trip(
+        lead,
+        accountant=accountant,
+        process=False,
+        trip_status=S.ASSIGNED,
+        pickup_date=timezone.localdate() + timedelta(days=5),
+    )
+    with pytest.raises(invoices.InvoiceError) as err:
+        invoices.void_and_replace(
+            old,
+            reason="PO",
+            invoice_date=timezone.localdate(),
+            po_number="",
+            memo="",
+            user=accountant,
+        )
+    assert str(err.value) == (
+        f"Order {lead.quote_no} now has a trip still to come, so its greeter can't go on a "
+        "new invoice until that trip is over. Void this invoice instead."
+    )
+    old.refresh_from_db()
+    assert old.status == Invoice.Status.OPEN

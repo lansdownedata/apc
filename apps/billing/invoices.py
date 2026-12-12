@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Prefetch, Q
+from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.utils import timezone
 
 from apps.reservations import greeters as greeters_module
@@ -131,7 +131,8 @@ def line_description(trip) -> str:
         if stops
         else ""
     )
-    tail = [route, figure, gratuity, f"Total {_money(trip.line_total - trip.greeter_total)}"]
+    total, _ = _split(trip.line_total, trip_greeters(trip))
+    tail = [route, figure, gratuity, f"Total {_money(total)}"]
     return "\n".join((line_head(trip), " · ".join(part for part in tail if part)))
 
 
@@ -188,10 +189,24 @@ def billable_amount(trip: Reservation) -> Decimal:
     return max(trip.line_total - share, Decimal("0"))
 
 
-def trip_line_amount(trip: Reservation) -> Decimal:
-    """The trip's own line: `billable_amount` less its greeters' lines, so the trip's lines
-    add up to exactly what the trip billed before greeters were split off."""
-    return billable_amount(trip) - sum((g.total for g in trip_greeters(trip)), Decimal("0"))
+def _split(amount: Decimal, greeters: list[Greeter]) -> tuple[Decimal, list[tuple]]:
+    """`amount` (a trip's figure, never below 0) shared out: each greeter in turn takes its
+    total, or what is left of it; the trip keeps the remainder. A reduction (a credit bigger
+    than the trip, money paid outside) comes off the trip's part first, so no part is ever
+    negative and the parts add up to `amount` exactly. A greeter may take $0.00."""
+    left = amount
+    parts = []
+    for greeter in greeters:
+        take = min(greeter.total, left)
+        left -= take
+        parts.append((greeter, take))
+    return left, parts
+
+
+def split_trip(trip: Reservation) -> tuple[Decimal, list[tuple[Greeter, Decimal]]]:
+    """The trip's invoice lines: its own amount and `(greeter, amount)` for each of its
+    greeters (`trip_greeters`), adding up to `billable_amount` to the cent."""
+    return _split(billable_amount(trip), trip_greeters(trip))
 
 
 def greeter_amount(greeter: Greeter) -> Decimal:
@@ -240,9 +255,19 @@ def ready_queryset(filters: BillingFilters):
 def _ready_greeter_rows(filters: BillingFilters):
     """Order-level greeters that may be ready, by what SQL can say: on a booked order billed
     to an account (not a LimoAnywhere history one, as for trips), not refunded, not on an
-    invoice, dated no later than today anywhere. `_is_ready` decides the rest. Each carries
-    its order's trips, prefetched."""
+    invoice, not priced at $0, dated no later than today anywhere, with no trip on the order
+    still to come anywhere (not over and undated, or dated after today anywhere), so the
+    Billing badge never loads a row that can't be ready. `_is_ready` decides the rest. Each
+    carries its order's trips, prefetched."""
     cut = (timezone.now() + timedelta(days=1)).date()
+    to_come = (
+        Reservation.objects.filter(lead=OuterRef("lead"))
+        .exclude(trip_status__in=TERMINAL)
+        .filter(Q(pickup_date__isnull=True) | Q(pickup_date__gt=cut))
+    )
+    unpriced = Q(pricing=Greeter.Pricing.FIXED, amount__lte=0) | Q(
+        Q(rate__lte=0) | Q(hours__lte=0), pricing=Greeter.Pricing.HOURLY
+    )
     qs = (
         Greeter.objects.filter(
             reservation__isnull=True,
@@ -254,6 +279,8 @@ def _ready_greeter_rows(filters: BillingFilters):
         )
         .exclude(lead__imported_history=True)
         .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
+        .exclude(unpriced)
+        .exclude(Exists(to_come))
         .select_related("lead__contact", "lead__billing_group__account")
         .prefetch_related("lead__reservations")
         .order_by("service_date", "start_time", "pk")
@@ -426,23 +453,19 @@ def _fill_order_pos(leads, po: str) -> int:
 
 def _lines(trips: list[Reservation], greeters: list[Greeter]) -> list[dict]:
     """The invoice's lines in order: each trip, its own greeters after it, then the order
-    greeters by date. A trip's lines add up to its `billable_amount` to the cent."""
+    greeters by date. A trip's lines add up to its `billable_amount` to the cent and none is
+    negative (`split_trip`)."""
     lines = []
     for trip in trips:
-        lines.append(
-            {
-                "reservation": trip,
-                "description": line_description(trip),
-                "amount": trip_line_amount(trip),
-            }
-        )
-        for greeter in trip_greeters(trip):
+        own, parts = split_trip(trip)
+        lines.append({"reservation": trip, "description": line_description(trip), "amount": own})
+        for greeter, amount in parts:
             greeter.reservation = trip  # its day is the trip's, already loaded
             lines.append(
                 {
                     "greeter": greeter,
                     "description": greeter_line_description(greeter),
-                    "amount": greeter.total,
+                    "amount": amount,
                 }
             )
     for greeter in greeters:
@@ -675,6 +698,23 @@ def edit_invoice(
     return invoice
 
 
+def _refuse_greeters_with_trips_to_come(greeter_ids: list[int]) -> None:
+    """An order greeter is billed only once its order's trips are over (`_is_ready`): one
+    whose order gained a trip since it was invoiced can't go on the replacement yet."""
+    now = timezone.now()
+    rows = (
+        Greeter.objects.filter(pk__in=greeter_ids)
+        .select_related("lead")
+        .prefetch_related("lead__reservations")
+    )
+    for greeter in rows:
+        if not all(_trip_over(trip, now) for trip in greeter.lead.reservations.all()):
+            raise InvoiceError(
+                f"Order {greeter.lead.quote_no} now has a trip still to come, so its greeter "
+                "can't go on a new invoice until that trip is over. Void this invoice instead."
+            )
+
+
 def void_and_replace(
     invoice: Invoice, *, reason: str, invoice_date: date, po_number: str, memo: str, user
 ) -> Invoice:
@@ -705,6 +745,7 @@ def void_and_replace(
             .exclude(greeter=None)
             .values_list("greeter_id", flat=True)
         )
+        _refuse_greeters_with_trips_to_come(greeter_ids)
         old = void_invoice(old, reason=reason, user=user)
         new = create_invoice(
             old.group,

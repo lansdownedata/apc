@@ -23,7 +23,7 @@
           <span class="flex items-baseline gap-2">
             <span class="font-mono2 text-[12px] font-semibold text-goldd num shrink-0">#{{ t.reference }}</span>
             <span class="font-semibold text-ink truncate flex-1">{{ t.route_short }}</span>
-            <span class="num font-semibold text-ink shrink-0">${{ t.line_total|floatformat:2|intcomma }}</span>
+            <span class="num font-semibold text-ink shrink-0">${{ t.billable|floatformat:2|intcomma }}</span>
           </span>
           <span class="block text-[11.5px] text-muted num truncate">{% if t.trip_type == 'hourly' %}Hourly, {{ t.billed_hours|floatformat:"-2" }} hrs{% else %}Transfer{% endif %}{% if t.vehicle %} · {{ t.vehicle.name }}{% endif %} · {{ t.pickup_date|date:"D M j" }}{% if t.greeter_total > 0 %} · with greeter{% endif %}</span>
         </span>
