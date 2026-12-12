@@ -965,7 +965,9 @@ def greeter_bill_queryset(
     Exceptions page counts as greeter invoices missing), or "approved", approved and not yet
     paid whatever the order's status since the money is owed (greeter payments pending).
     Needs vendor bill lists the same rows. A greeter payable is only made once its job is
-    done (`payables.ensure_greeter_payables`), so none waits on processing."""
+    done (`payables.ensure_greeter_payables`), so none waits on processing. A refunded
+    (Reversed) greeter is owed no pay, so its bill never waits for an invoice; an approved
+    one stays pending, since approving it said the vendor is owed."""
     from apps.payments.models import AffiliatePayable
 
     qs = AffiliatePayable.objects.filter(greeter__isnull=False).exclude(
@@ -978,7 +980,7 @@ def greeter_bill_queryset(
             status=AffiliatePayable.Status.DRAFT,
             invoice_amount__isnull=True,
             greeter__lead__status="booked",
-        )
+        ).exclude(greeter__revenue_status=Reservation.RevenueStatus.REVERSED)
     if vendor is not None:
         qs = qs.filter(greeter__vendor=vendor)
     if q:

@@ -7,6 +7,7 @@ Copy is verbatim client copy — do not rewrite; %TOKENS% became {format} keys.
 import string
 from dataclasses import dataclass
 from datetime import timedelta
+from decimal import Decimal
 
 from django.conf import settings
 
@@ -726,6 +727,18 @@ def _trip_context(reservation) -> dict[str, str]:
     return ctx
 
 
+def _balance_figure(plan) -> Decimal:
+    """`{balance_amount}`: what the balance run will collect while it is still to run (the
+    money card's BALANCE figure, `payments.services.scheduled_balance`), what the plan froze
+    once it is paid."""
+    from apps.payments.models import PaymentPlan
+    from apps.payments.services import scheduled_balance
+
+    if plan.balance_status == PaymentPlan.BalanceStatus.PAID:
+        return plan.balance_amount
+    return scheduled_balance(plan)
+
+
 def build_context(lead, reservation=None) -> dict[str, str]:
     """Build rendering context from a lead and its relationships.
 
@@ -817,7 +830,7 @@ def build_context(lead, reservation=None) -> dict[str, str]:
         "confirm_link": "",  # filled by the reservation-anchored senders
         "ack_link": "",  # filled by the affiliate-confirmation sender
         "driver_link": "",  # filled by the driver-link sends and the affiliate confirmation
-        "balance_amount": f"${plan.balance_amount:,.2f}" if plan else "",
+        "balance_amount": f"${_balance_figure(plan):,.2f}" if plan else "",
         "balance_due_date": f"{balance_due:%b %-d, %Y}" if balance_due else "",
         "card_last4": plan.card_last4 if plan else "",
         "payment_status": "",  # filled for a message that uses it (`rules.fill_payment_status`)

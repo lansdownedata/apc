@@ -183,14 +183,17 @@ def payee_refusal(greeter: Greeter, *, who: str) -> str | None:
 def _settle_bill(greeter: Greeter) -> None:
     """A draft bill follows the greeter's pay: its expected amount moves with it, and at 0
     the bill (no invoice yet, `pay_refusal` saw to that) is removed, so no $0 bill lingers.
-    The greeter's next job-done pass makes a new one if pay comes back."""
+    The greeter's next job-done pass makes a new one if pay comes back. A refunded greeter
+    (Reversed) is owed no pay either (spec: a cancelled greeter gets no payable), so its
+    draft bill goes the same way while no vendor invoice is in."""
     from apps.payments import payables
     from apps.payments.models import AffiliatePayable
 
     bill = bill_of(greeter)
     if bill is None or bill.status != AffiliatePayable.Status.DRAFT:
         return
-    if Decimal(greeter.pay_amount or 0) == 0 and not _invoiced(bill):
+    reversed_ = greeter.revenue_status == Reservation.RevenueStatus.REVERSED
+    if (reversed_ or Decimal(greeter.pay_amount or 0) == 0) and not _invoiced(bill):
         bill.delete()
         greeter._state.fields_cache.pop("payable", None)
         return
@@ -482,6 +485,8 @@ def cancel_greeter(
     for field in ("cancelled_at", "cancelled_by_id", "cancel_reason", "cancel_refund"):
         setattr(greeter, field, getattr(locked, field))
     greeter.revenue_status = locked.revenue_status
+    if not keep:
+        _settle_bill(locked)
     _refresh_deposit_basis(locked.lead)
     return locked
 

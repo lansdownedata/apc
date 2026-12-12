@@ -1025,3 +1025,50 @@ def test_the_invoice_file_hint_says_the_vendors_invoice(client):
 
     assert "PDF or photo of the vendor's invoice" in body
     assert "affiliate's invoice" not in body
+
+
+# --- a refunded greeter's bill (final review M5) -----------------------------------------
+
+
+def test_refunding_a_greeter_deletes_its_draft_bill_with_no_invoice():
+    from apps.reservations.greeters import cancel_greeter
+
+    greeter = _order_greeter()
+    recognize_due_revenue()
+    assert AffiliatePayable.objects.filter(greeter=greeter).exists()
+
+    cancel_greeter(greeter, user=None, refund=Decimal("150.00"), whole=False)
+
+    assert not AffiliatePayable.objects.filter(greeter=greeter).exists()
+    assert processing.greeter_bill_queryset().count() == 0
+
+
+def test_keeping_a_late_cancelled_greeter_keeps_its_draft_bill():
+    from apps.reservations.greeters import cancel_greeter
+
+    greeter = _order_greeter()
+    recognize_due_revenue()
+
+    cancel_greeter(greeter, user=None, refund=Decimal("0"), whole=False, keep=True)
+
+    assert AffiliatePayable.objects.filter(greeter=greeter).exists()
+
+
+def test_refunding_a_greeter_keeps_a_bill_whose_invoice_is_in(accountant):
+    from apps.reservations.greeters import cancel_greeter
+
+    greeter = _order_greeter()
+    payable = AffiliatePayable.objects.create(greeter=greeter, expected_amount=Decimal("80"))
+    payables.record_invoice(payable, user=accountant, number="G-1", amount=Decimal("80"))
+
+    cancel_greeter(greeter, user=None, refund=Decimal("150.00"), whole=False)
+
+    assert AffiliatePayable.objects.filter(pk=payable.pk).exists()
+
+
+def test_greeter_invoices_missing_leaves_out_a_reversed_greeters_bill():
+    greeter = _order_greeter(revenue_status=Reservation.RevenueStatus.REVERSED)
+    AffiliatePayable.objects.create(greeter=greeter, expected_amount=Decimal("80"))
+    live = AffiliatePayable.objects.create(greeter=_order_greeter(), expected_amount=Decimal("80"))
+
+    assert list(processing.greeter_bill_queryset()) == [live]

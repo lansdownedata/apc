@@ -132,7 +132,7 @@
           </div>
           <div>
             <div class="text-[10.5px] text-muted uppercase tracking-wide font-medium mb-0.5">Balance</div>
-            <div class="num font-semibold text-ink text-[13.5px]">${{ payment.balance_amount|floatformat:2|intcomma }}</div>
+            <div class="num font-semibold text-ink text-[13.5px]">${{ scheduled_balance|default:payment.balance_amount|floatformat:2|intcomma }}</div>
             <div class="text-[11.5px] font-medium {% if payment.balance_status == 'paid' %}text-emerald-600{% elif payment.balance_status == 'failed' %}text-rose-600{% else %}text-slate-500{% endif %}">{{ payment.get_balance_status_display }}</div>
           </div>
           {% if payment.balance_due_date %}

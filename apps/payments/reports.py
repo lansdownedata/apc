@@ -7,7 +7,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 from django.conf import settings
-from django.db.models import Count, Min, Prefetch, Q
+from django.db.models import Count, Exists, Min, OuterRef, Prefetch, Q
 from django.urls import reverse
 from django.utils import dateformat, timezone
 
@@ -18,7 +18,7 @@ from apps.reports.ranges import DateRange
 from apps.reports.registry import Card, Column, Row
 from apps.reports.snapshots import balance_series
 from apps.reservations.greeters import ORDER_GREETERS
-from apps.reservations.models import Reservation
+from apps.reservations.models import Greeter, Reservation
 
 from . import ledger, receipts
 from .models import Charge, PaymentPlan, SavedCard
@@ -61,12 +61,22 @@ def money_context(lead: Lead, user) -> dict:
             "charges": [],
             "profile_cards": [],
             "cancel_options_json": "[]",
+            "scheduled_balance": None,
         }
     from . import services
 
     plan = getattr(lead, "payment", None)
     return {
         "balances": order_balances_with_remaining(lead),
+        # The BALANCE figure: what the balance run will collect while it is still to run
+        # (an order greeter added since booking included), what the plan froze once paid.
+        "scheduled_balance": (
+            None
+            if plan is None
+            else plan.balance_amount
+            if plan.balance_status == PaymentPlan.BalanceStatus.PAID
+            else services.scheduled_balance(plan)
+        ),
         "ledger_entries": lead.journal_entries.prefetch_related("lines").order_by(
             "posted_at", "id"
         ),
@@ -450,7 +460,11 @@ BALANCE_COLUMNS = (
 
 # The statuses in the order they are tried; a row's `status` sort key is its place here,
 # so sorting by status puts the most urgent first.
-_NEW_CARD, _DECLINED, _MISSED, _NO_CARD, _NO_CARD_YET, _TODAY, _LATER = range(7)
+_NEW_CARD, _DECLINED, _MISSED, _NO_CARD, _GREETER_UNPAID, _NO_CARD_YET, _TODAY, _LATER = range(8)
+
+# A paid balance whose order then gained a greeter nothing has collected (spec 2026-12-11,
+# Collection): nothing charges a card on its own after the balance, so staff send the link.
+GREETER_UNPAID = "Greeter unpaid · send pay link"
 
 
 def _newest_failed_balance(plan: PaymentPlan) -> Charge | None:
@@ -511,17 +525,22 @@ def balance_status(plan: PaymentPlan, today: date) -> tuple[str, str, bool]:
 
 
 def _open_balance_leads():
-    """Booked card orders with the deposit paid and the balance still open: the same
-    card-order exclusions as `unpaid_deposit_leads` (not billed to an account, not an
-    affiliate's farm-in). Joined and prefetched so a row costs no query."""
+    """Booked card orders with the deposit paid and the balance still open, or paid while
+    an order-level greeter that isn't Reversed may still be owed (`_greeters_owed` decides):
+    the same card-order exclusions as `unpaid_deposit_leads` (not billed to an account, not
+    an affiliate's farm-in). Joined and prefetched so a row costs no query."""
     Bal = PaymentPlan.BalanceStatus
     failed = Charge.objects.filter(kind=Charge.Kind.BALANCE, status=Charge.Status.FAILED)
+    live_greeter = Greeter.objects.filter(lead=OuterRef("pk"), reservation__isnull=True).exclude(
+        revenue_status=Reservation.RevenueStatus.REVERSED
+    )
     return (
         Lead.objects.filter(
+            Q(payment__balance_status__in=(Bal.SCHEDULED, Bal.FAILED))
+            | Q(payment__balance_status=Bal.PAID) & Exists(live_greeter),
             status=Lead.Status.BOOKED,
             billing_group__isnull=True,
             payment__deposit_status=PaymentPlan.DepositStatus.PAID,
-            payment__balance_status__in=(Bal.SCHEDULED, Bal.FAILED),
         )
         .exclude(contact__company__is_affiliate_account=True)
         .exclude(imported_history=True)
@@ -577,13 +596,44 @@ def customer_name(lead: Lead) -> str:
     return company.name if company else lead.contact.name
 
 
-def _balance_row(lead: Lead, trip, owed: Decimal, collected: Decimal, today: date) -> Row:
+def _greeters_owed(leads: list[Lead]) -> dict[int, Decimal]:
+    """{lead pk: what its order-level greeters that aren't Reversed are owed beyond the
+    prepaid money allocated to them}, for many orders in one allocation pass (four queries
+    however many orders). Reads the leads' prefetched `ORDER_GREETERS`."""
+    from . import trip_money
+
+    if not leads:
+        return {}
+    shares = trip_money.greeter_allocations(leads)
+    reversed_ = Reservation.RevenueStatus.REVERSED
+    return {
+        lead.pk: sum(
+            (
+                max(g.total - shares[lead.pk].get(g.pk, Decimal("0")), Decimal("0"))
+                for g in lead.greeters.all()
+                if g.reservation_id is None and g.revenue_status != reversed_
+            ),
+            Decimal("0"),
+        )
+        for lead in leads
+    }
+
+
+def _balance_row(
+    lead: Lead, trip, owed: Decimal, collected: Decimal, today: date, *, greeter: bool = False
+) -> Row:
+    """One report row. ``greeter``: the balance is paid and the order owes for a greeter
+    added since (`GREETER_UNPAID`), which only a pay link collects."""
     from apps.core.templatetags.phone_filters import phone_display
     from apps.core.templatetags.time_filters import trip_clock_tz
 
     plan = lead.payment
-    rank = _balance_rank(plan, today)
-    status, tone, problem = balance_status(plan, today)
+    if greeter:
+        rank = _GREETER_UNPAID
+        status, tone, problem = GREETER_UNPAID, "danger", True
+    else:
+        rank = _balance_rank(plan, today)
+        status, tone, problem = balance_status(plan, today)
     tried, reason = "", ""
     if plan.balance_status == PaymentPlan.BalanceStatus.FAILED:
         failed = _newest_failed_balance(plan)
@@ -645,14 +695,25 @@ def balance_rows(rng: DateRange, now: datetime) -> list[Row]:
     leads = list(_open_balance_leads())
     collected = ledger.collected_by_lead([lead.pk for lead in leads])
     owed_by = services.remaining_balances(leads, collected)
+    paid = [lead for lead in leads if lead.payment.balance_status == PaymentPlan.BalanceStatus.PAID]
+    # A paid balance is listed only for what its greeters are owed: whatever else it owes
+    # is a trip's, and processing collects that.
+    greeters_owed = _greeters_owed(paid)
     rows = []
     for lead in leads:
         trip = earliest_live_trip(lead)
         if trip is None or not rng.contains(trip.pickup_date, today):
             continue
-        if owed_by[lead.pk] <= 0:
+        owed = owed_by[lead.pk]
+        if lead.pk in greeters_owed:
+            owed = min(owed, greeters_owed[lead.pk])
+        if owed <= 0:
             continue
-        rows.append(_balance_row(lead, trip, owed_by[lead.pk], collected[lead.pk], today))
+        rows.append(
+            _balance_row(
+                lead, trip, owed, collected[lead.pk], today, greeter=lead.pk in greeters_owed
+            )
+        )
     rows.sort(key=default_order)
     return rows
 
