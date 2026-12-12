@@ -96,11 +96,12 @@ def test_lead_list_drafts_tab_only_when_there_are_drafts(staff_client, new_lead)
 def test_lead_list_query_count(staff_client, draft, new_lead, django_assert_num_queries):
     """Hiding drafts adds no query per row: the one Drafts-tab count only. (20 since the list
     paginates and stopped reading each row's company and service one by one; 21 with the
-    Archived tab's count.)"""
+    Archived tab's count; 20 now that the Billing badge's count is skipped for a user
+    without payments access, which this staff user is.)"""
     for _ in range(3):
         ReservationFactory(lead=LeadFactory(status=Lead.Status.QUOTED))
     LeadFactory(status=Lead.Status.DRAFT)
-    with django_assert_num_queries(21):
+    with django_assert_num_queries(20):
         staff_client.get(reverse("lead_list"))
 
 
@@ -123,10 +124,11 @@ def test_contacts_directory_hides_draft_only_contact(staff_client, draft, new_le
 
 
 def test_contacts_directory_query_count(staff_client, draft, new_lead, django_assert_num_queries):
-    """The count before drafts, unchanged: the exclusion rides the existing join."""
+    """The count before drafts, unchanged: the exclusion rides the existing join. (9, not 10:
+    the Billing badge's count is skipped for a user without payments access.)"""
     for _ in range(3):
         LeadFactory(contact=LeadFactory(status=Lead.Status.NEW).contact, status=Lead.Status.DRAFT)
-    with django_assert_num_queries(10):
+    with django_assert_num_queries(9):
         staff_client.get(reverse("contact_list"))
 
 
