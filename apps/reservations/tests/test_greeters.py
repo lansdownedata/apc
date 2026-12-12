@@ -467,3 +467,39 @@ def test_a_price_beyond_the_column_is_refused(row):
 
 def test_the_largest_price_the_column_holds_is_accepted():
     assert _parse(_row(amount="99999999.99"))[0]["amount"] == Decimal("99999999.99")
+
+
+# --- the marker on the trip line -----------------------------------------------------
+
+
+def _order_page(client, trip):
+    from django.urls import reverse
+
+    from apps.accounts.factories import UserFactory
+    from apps.accounts.models import User
+
+    trip.lead.status = "booked"
+    trip.lead.save()
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+    return client.get(reverse("order_detail", args=[trip.lead.pk])).content.decode()
+
+
+def test_trip_line_names_an_assigned_greeter(client):
+    trip = ReservationFactory()
+    GreeterFactory(reservation=trip, lead=trip.lead, first_name="Ana", last_name="Diaz")
+
+    assert "Greeter · Ana Diaz" in _order_page(client, trip)
+
+
+def test_trip_line_flags_an_unassigned_greeter(client):
+    trip = ReservationFactory()
+    GreeterFactory(reservation=trip, lead=trip.lead, first_name="", last_name="")
+
+    assert "Greeter unassigned" in _order_page(client, trip)
+
+
+def test_trip_line_has_no_marker_without_a_greeter_or_for_an_order_level_one(client):
+    trip = ReservationFactory()
+    GreeterFactory(order_level=True, lead=trip.lead, first_name="Ana", last_name="Diaz")
+
+    assert "data-greeter-marker" not in _order_page(client, trip)

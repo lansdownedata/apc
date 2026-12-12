@@ -1,0 +1,11 @@
+{% comment %}
+  components/greeter_marker.html — a trip's greeter(s), staff screens only. One pill per
+  trip-level greeter (`trip.greeters` is trip-level by definition; order-level ones have no
+  trip). Reads the page's `greeters` prefetch. Never touches coverage or status.
+  Requires: trip — a Reservation. Optional: compact — icon only, name in the tooltip.
+{% endcomment %}
+{% for g in trip.greeters.all %}
+<span data-greeter-marker class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full {% if g.is_assigned %}chip-ring{% else %}chip-warn{% endif %}"{% if compact %} title="{% if g.is_assigned %}Greeter · {{ g.person_name|default:g.email|default:g.mobile }}{% else %}Greeter unassigned{% endif %}"{% endif %}>
+  <i class="ti ti-user-star text-[13px]"></i>{% if not compact %} {% if g.is_assigned %}Greeter · {{ g.person_name|default:g.email|default:g.mobile }}{% else %}Greeter unassigned{% endif %}{% endif %}
+</span>
+{% endfor %}

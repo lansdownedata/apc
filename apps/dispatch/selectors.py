@@ -134,6 +134,7 @@ def board_trips(filters: BoardFilters) -> list[Reservation]:
                 ).order_by("sequence"),
             ),
             coverage_prefetch(),
+            "greeters",
             Prefetch(
                 "dispatch_exceptions",
                 queryset=DispatchException.objects.filter(resolved_at__isnull=True),

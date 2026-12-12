@@ -400,7 +400,8 @@ def assign_panel(request: HttpRequest, pk: int) -> HttpResponse:
                 queryset=Stop.objects.select_related(
                     "airline", "airport", "flight", "flight__airport", "flight__airline"
                 ).order_by("sequence"),
-            )
+            ),
+            "greeters",
         ),
         pk=pk,
     )
