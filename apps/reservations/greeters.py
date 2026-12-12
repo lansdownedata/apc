@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date, time
+
 from django.db import transaction
 from django.db.models import Prefetch
 
@@ -15,6 +17,7 @@ ERR_NO_TRIP = "Add a trip before adding a greeter to the order."
 ERR_HISTORY = "Greeters can't be added to an imported history order."
 ERR_FARM_IN = "Greeters can't be added to a GNet farm-in order."
 ERR_CANCEL_INSTEAD = "Cancel this greeter instead."
+ERR_CANCELLED = "A cancelled greeter can't be changed."
 ERR_TRIP_LEVEL = "A trip's greeters are changed in the trip editor."
 
 
@@ -63,6 +66,26 @@ def _row(data: dict) -> dict:
     return _greeters([data])[0]
 
 
+def _when(data: dict) -> dict:
+    """The order-level form's `serviceDate` ("2026-08-03") and `startTime` ("07:45"), when
+    posted: only the keys present come back, so an edit that omits them leaves them alone.
+    Raises `DraftError` for a garbled value."""
+    from .drafts import DraftError
+
+    out: dict = {}
+    if data.get("serviceDate") not in (None, ""):
+        try:
+            out["service_date"] = date.fromisoformat(str(data["serviceDate"]))
+        except ValueError as exc:
+            raise DraftError("the greeter's date isn't valid") from exc
+    if data.get("startTime") not in (None, ""):
+        try:
+            out["start_time"] = time.fromisoformat(str(data["startTime"]))
+        except ValueError as exc:
+            raise DraftError("the greeter's start time isn't valid") from exc
+    return out
+
+
 def _refresh_deposit_basis(lead) -> None:
     from apps.leads.services import refresh_deposit_basis
 
@@ -91,14 +114,8 @@ def add_order_greeter(lead, data: dict, *, user=None) -> Greeter:
     )
     row = _row(data)
     row.pop("id")
-    greeter = Greeter(
-        lead=lead,
-        created_by=user,
-        service_date=first.pickup_date,
-        start_time=first.pickup_time,
-        timezone=first.pickup_timezone,
-        **row,
-    )
+    when = {"service_date": first.pickup_date, "start_time": first.pickup_time} | _when(data)
+    greeter = Greeter(lead=lead, created_by=user, timezone=first.pickup_timezone, **when, **row)
     greeter.save()
     _refresh_deposit_basis(lead)
     return greeter
@@ -106,10 +123,20 @@ def add_order_greeter(lead, data: dict, *, user=None) -> Greeter:
 
 @transaction.atomic
 def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
-    """Change an order-level greeter's price and person from one editor row."""
+    """Change an order-level greeter's price, person, date and start time from one form row.
+    Its zone stays the one it was given. Refused once it is cancelled or reversed, and on a
+    history or GNet farm-in order, as adding is."""
+    from apps.reservations.models import Reservation
+
     if not greeter.is_order_level:
         raise GreeterRefused(ERR_TRIP_LEVEL)
-    row = _row(data)
+    if greeter.cancelled_at or greeter.revenue_status == Reservation.RevenueStatus.REVERSED:
+        raise GreeterRefused(ERR_CANCELLED)
+    if greeter.lead.imported_history:
+        raise GreeterRefused(ERR_HISTORY)
+    if greeter.lead.farm_in is not None:
+        raise GreeterRefused(ERR_FARM_IN)
+    row = _row(data) | _when(data)
     row.pop("id")
     for field, value in row.items():
         setattr(greeter, field, value)

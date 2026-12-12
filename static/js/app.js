@@ -1442,6 +1442,163 @@ function taskQueue(opts = {}) {
 }
 window.taskQueue = taskQueue;
 
+/* One greeter's price, cent-rounded like `Greeter.total`: fixed is the amount, hourly is
+ * rate × hours, half UP on integer cents × hundredths of an hour (not atRate's half-even).
+ * Shared by the trip editor's rows and the order-level greeter form. */
+function greeterTotalOf(g) {
+  if (g.pricing !== "hourly") return Math.round((Number(g.amount) || 0) * 100) / 100;
+  const units = Math.round((Number(g.rate) || 0) * 100) * Math.round((Number(g.hours) || 0) * 100);
+  return Math.floor((units + 50) / 100) / 100;
+}
+
+/* The order-level greeter form (reservations/_greeter_form.html) inside $store.modal. The
+ * modal's html is the page's <template data-greeter-form-tpl>; `orderGreeters` leaves the
+ * starting row in `window.apcGreeterSeed` and reads it back through Alpine.$data. */
+function greeterForm() {
+  return {
+    g: window.apcGreeterSeed,
+    error: window.apcGreeterSeed.error || "",
+    money2(n) {
+      return "$" + (Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    },
+    greeterTotal(g) { return greeterTotalOf(g); },
+  };
+}
+window.greeterForm = greeterForm;
+
+/* The order's greeters (reservations/_order_greeters.html): add, edit and remove one on the
+ * whole order. A saved change that leaves money owing on an already-charged order is
+ * followed by the pay-link prompt; the page reloads afterwards, as the rest of the order
+ * page's actions do. */
+function orderGreeters(cfg) {
+  const items = JSON.parse(document.getElementById("order-greeters-data")?.textContent || "[]");
+  const modal = () => Alpine.store("modal");
+  const money = (n) => "$" + Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const post = async (url, body) => {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok && data.ok !== false, data };
+  };
+  // $store.modal closes itself once an onConfirm settles, so anything shown from inside
+  // one is opened on the next tick.
+  const later = (fn) => setTimeout(fn, 0);
+  return {
+    reload() { window.location.reload(); },
+    seedFor(item) {
+      if (!item) {
+        return {
+          pricing: "fixed", amount: 0, rate: 0, hours: 0,
+          firstName: "", lastName: "", email: "", mobile: "", notes: "",
+          serviceDate: cfg.defaults.serviceDate, startTime: cfg.defaults.startTime,
+          hideMoney: false,
+        };
+      }
+      return {
+        id: item.id, pricing: item.pricing,
+        amount: Number(item.amount) || 0, rate: Number(item.rate) || 0, hours: Number(item.hours) || 0,
+        firstName: item.firstName, lastName: item.lastName, email: item.email, mobile: item.mobile,
+        notes: item.notes, serviceDate: item.serviceDate, startTime: item.startTime,
+        hideMoney: !cfg.showMoney,
+      };
+    },
+    form(item, error, kept) {
+      const seed = kept || this.seedFor(item);
+      seed.error = error || "";
+      window.apcGreeterSeed = seed;
+      const tpl = this.$root.querySelector("template[data-greeter-form-tpl]");
+      modal().show({
+        title: item ? "Edit greeter" : "Add a greeter",
+        message: cfg.zone
+          ? "Meets at the date and time below, in " + cfg.zone + "."
+          : "Meets at the date and time below.",
+        html: tpl.innerHTML,
+        variant: "gold",
+        confirmText: item ? "Save greeter" : "Add greeter",
+        onConfirm: () => this.save(item, seed),
+      });
+      later(() => document.querySelector("[data-greeter-amount]")?.focus());
+    },
+    async save(item, seed) {
+      const root = document.querySelector(".modal-panel [data-greeter-form]");
+      const g = root ? Alpine.$data(root).g : seed;
+      const body = {
+        pricing: g.pricing, amount: g.amount, rate: g.rate, hours: g.hours,
+        firstName: g.firstName, lastName: g.lastName, email: g.email, mobile: g.mobile,
+        notes: g.notes, serviceDate: g.serviceDate, startTime: g.startTime,
+      };
+      let result;
+      try {
+        result = await post(item ? cfg.updateUrl.replace("/0/", "/" + item.id + "/") : cfg.addUrl, body);
+      } catch (e) {
+        result = { ok: false, data: { error: "Could not reach the server. Try again." } };
+      }
+      if (!result.ok) {
+        // Keep what they typed: reopen the form with the sentence above it.
+        const kept = { ...g, error: result.data.error || "The greeter could not be saved." };
+        later(() => this.form(item, kept.error, kept));
+        return;
+      }
+      if (result.data.owing) later(() => this.askForPayment(result.data.owing));
+      else this.reload();
+    },
+    askForPayment(owing) {
+      modal().confirm({
+        title: "Send a payment link?",
+        message: "This order now owes " + money(owing) + " for the greeter.",
+        variant: "gold",
+        confirmText: "Send payment link",
+        cancelText: "Not now",
+        onCancel: () => this.reload(),
+        onConfirm: async () => {
+          let result;
+          try {
+            result = await post(cfg.payUrl, {});
+          } catch (e) {
+            result = { ok: false, data: {} };
+          }
+          if (result.ok) this.reload();
+          else later(() => modal().alert({
+            title: "Payment link not sent",
+            message: result.data.error || "The link could not be sent. Open Payment on this order to send it another way.",
+            variant: "danger",
+            onConfirm: () => this.reload(),
+          }));
+        },
+      });
+    },
+    add() { this.form(null); },
+    edit(id) { this.form(items.find((x) => x.id === id)); },
+    remove(id) {
+      const item = items.find((x) => x.id === id);
+      modal().confirm({
+        title: "Remove this greeter?",
+        message: (item.name ? item.name + " and " : "The ") + "greeter's charge come off this order.",
+        variant: "danger",
+        confirmText: "Remove greeter",
+        onConfirm: async () => {
+          let result;
+          try {
+            result = await post(cfg.removeUrl.replace("/0/", "/" + id + "/"), {});
+          } catch (e) {
+            result = { ok: false, data: {} };
+          }
+          if (result.ok) this.reload();
+          else later(() => modal().alert({
+            title: "This greeter can't be removed",
+            message: result.data.error || "The greeter could not be removed.",
+            variant: "danger",
+          }));
+        },
+      });
+    },
+  };
+}
+window.orderGreeters = orderGreeters;
+
 /* The order's People card (leads/_people_card.html, APC-64). Add picks a role and a
    person — an existing contact, or a name typed into the picker, which the server
    resolves through the usual contact dedupe (a phone helps it find them). */
@@ -4342,12 +4499,7 @@ function reservationEditor(opts = {}) {
     },
     /* One greeter's price, cent-rounded like `Greeter.total`: fixed is the amount, hourly is
      * rate × hours. A greeter is a flat line on the trip: no gratuity, no discount. */
-    greeterTotal(g) {
-      if (g.pricing !== "hourly") return this.cents(g.amount);
-      // Half UP on integer cents x hundredths of an hour, as `Greeter.total` (not atRate's half-even).
-      const units = Math.round((Number(g.rate) || 0) * 100) * Math.round((Number(g.hours) || 0) * 100);
-      return Math.floor((units + 50) / 100) / 100;
-    },
+    greeterTotal(g) { return greeterTotalOf(g); },
     resGreeters(r) {
       return (r.greeters || []).reduce((sum, g) => sum + this.greeterTotal(g), 0);
     },

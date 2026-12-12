@@ -48,6 +48,7 @@ from apps.public.wedding import (
 from apps.reservations import editor as reservation_editor
 from apps.reservations import groups
 from apps.reservations import services as reservation_services
+from apps.reservations.greeter_views import order_greeter_context
 from apps.reservations.greeters import ORDER_GREETERS
 from apps.reservations.models import Greeter, Reservation, Stop
 from apps.tasks import schedule as task_schedule
@@ -422,6 +423,7 @@ def lead_detail(request, pk):
         "channels": Channel.choices,
         "agents": services.agent_options(),
         "reservation_lines": reservation_lines,
+        **order_greeter_context(lead, request.user),
         "order_tasks": task_selectors.checklist_for_order(lead),
         "is_booked": lead.status == Lead.Status.BOOKED,
         "message_history": message_history.for_lead(lead),

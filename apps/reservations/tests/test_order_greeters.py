@@ -5,6 +5,7 @@ from datetime import date, time
 from decimal import Decimal
 
 import pytest
+from django.utils import timezone
 
 from apps.dispatch.factories import FarmInRequestFactory
 from apps.leads.factories import LeadFactory
@@ -203,6 +204,56 @@ def test_remove_on_a_cancelled_order_with_cash_in_the_ledger_says_cancel_instead
 
     assert str(err.value) == "Cancel this greeter instead."
     assert Greeter.objects.filter(pk=g.pk).exists()
+
+
+def test_update_moves_the_date_and_time_and_keeps_the_zone():
+    lead = LeadFactory()
+    _trip(lead, pickup_timezone="America/Chicago")
+    g = greeters.add_order_greeter(lead, _data(), user=None)
+    out = greeters.update_greeter(g, _data(serviceDate="2026-08-03", startTime="07:45"), user=None)
+    out.refresh_from_db()
+    assert out.service_date == date(2026, 8, 3) and out.start_time == time(7, 45)
+    assert out.timezone == "America/Chicago"
+
+
+def test_update_refuses_a_bad_date_or_time():
+    lead = LeadFactory()
+    _trip(lead)
+    g = greeters.add_order_greeter(lead, _data(), user=None)
+    with pytest.raises(DraftError):
+        greeters.update_greeter(g, _data(serviceDate="soon"), user=None)
+    with pytest.raises(DraftError):
+        greeters.update_greeter(g, _data(startTime="25:99"), user=None)
+
+
+def test_update_refuses_a_cancelled_or_reversed_greeter():
+    lead = LeadFactory()
+    _trip(lead)
+    g = greeters.add_order_greeter(lead, _data(), user=None)
+    Greeter.objects.filter(pk=g.pk).update(cancelled_at=timezone.now())
+    with pytest.raises(greeters.GreeterRefused) as err:
+        greeters.update_greeter(Greeter.objects.get(pk=g.pk), _data(), user=None)
+    assert str(err.value) == "A cancelled greeter can't be changed."
+    Greeter.objects.filter(pk=g.pk).update(
+        cancelled_at=None, revenue_status=Reservation.RevenueStatus.REVERSED
+    )
+    with pytest.raises(greeters.GreeterRefused):
+        greeters.update_greeter(Greeter.objects.get(pk=g.pk), _data(), user=None)
+
+
+def test_update_refuses_history_and_farm_in_orders():
+    lead = LeadFactory()
+    _trip(lead)
+    g = greeters.add_order_greeter(lead, _data(), user=None)
+    Lead.objects.filter(pk=lead.pk).update(imported_history=True)
+    with pytest.raises(greeters.GreeterRefused) as err:
+        greeters.update_greeter(Greeter.objects.get(pk=g.pk), _data(), user=None)
+    assert str(err.value) == "Greeters can't be added to an imported history order."
+    req = FarmInRequestFactory()
+    other = GreeterFactory(order_level=True, lead=req.lead)
+    with pytest.raises(greeters.GreeterRefused) as err:
+        greeters.update_greeter(other, _data(), user=None)
+    assert str(err.value) == "Greeters can't be added to a GNet farm-in order."
 
 
 def test_update_and_remove_leave_a_trip_greeter_to_the_editor():

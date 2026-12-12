@@ -766,49 +766,7 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
             <div class="mt-3" data-greeters>
               <div class="text-[12px] font-semibold text-muted uppercase tracking-wide">Greeter</div>
               <template x-for="(g, i) in draft.greeters" :key="g.uid">
-                <div class="mt-2 rounded-xl ring-1 ring-line px-3 py-2.5" data-greeter-row>
-                  <div class="flex flex-wrap items-center gap-2">
-                    <div class="flex rounded-lg ring-1 ring-line overflow-hidden" role="group" aria-label="Greeter pricing">
-                      <button type="button" @click="g.pricing = 'fixed'" :aria-pressed="g.pricing === 'fixed'"
-                        class="px-2.5 py-1 text-[11.5px] font-semibold transition-colors focus-gold"
-                        :class="g.pricing === 'fixed' ? 'bg-gold text-ink' : 'text-muted hover:text-ink'">Fixed</button>
-                      <button type="button" @click="g.pricing = 'hourly'" :aria-pressed="g.pricing === 'hourly'"
-                        class="px-2.5 py-1 text-[11.5px] font-semibold transition-colors focus-gold"
-                        :class="g.pricing === 'hourly' ? 'bg-gold text-ink' : 'text-muted hover:text-ink'">Hourly</button>
-                    </div>
-                    <div x-show="g.pricing === 'fixed'" x-cloak class="flex w-28 items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
-                      <span class="text-muted text-[13px]">$</span>
-                      <input x-model.number="g.amount" type="number" min="0" step="0.01" aria-label="Greeter price" data-greeter-amount
-                        class="w-full text-[13px] px-2 py-2 outline-none num bg-transparent text-ink">
-                    </div>
-                    <div x-show="g.pricing === 'hourly'" x-cloak class="flex items-center gap-2">
-                      <div class="flex w-24 items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
-                        <span class="text-muted text-[13px]">$</span>
-                        <input x-model.number="g.rate" type="number" min="0" step="0.01" aria-label="Greeter hourly rate"
-                          class="w-full text-[13px] px-2 py-2 outline-none num bg-transparent text-ink">
-                      </div>
-                      <span class="text-muted text-[12px]">&times;</span>
-                      <div class="flex w-24 items-center ring-1 ring-line rounded-xl bg-surface px-3 focus-within:ring-2 focus-within:ring-gold">
-                        <input x-model.number="g.hours" type="number" min="0" step="0.25" aria-label="Greeter hours"
-                          class="w-full text-[13px] py-2 outline-none num bg-transparent text-ink">
-                        <span class="text-muted text-[13px]">h</span>
-                      </div>
-                    </div>
-                    <span class="ml-auto text-[13px] font-medium text-ink num" x-text="money2(greeterTotal(g))"></span>
-                    <button type="button" @click="removeGreeter(i)" aria-label="Remove greeter"
-                      class="rounded-lg p-1.5 text-muted transition-colors hover:text-rose-600 focus-gold"><i class="ti ti-x text-[15px]"></i></button>
-                  </div>
-                  <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <input x-model="g.firstName" type="text" maxlength="80" aria-label="Greeter first name" placeholder="First name" class="field text-[13px]">
-                    <input x-model="g.lastName" type="text" maxlength="80" aria-label="Greeter last name" placeholder="Last name" class="field text-[13px]">
-                    <input x-model="g.email" type="email" maxlength="254" aria-label="Greeter email" placeholder="Email" class="field text-[13px]">
-                    <div class="min-w-0">
-                      <phone-input x-model="g.mobile" placeholder="Mobile" aria-label="Greeter mobile"
-                                   input-class="w-full bg-transparent py-1 text-[13px] num text-ink placeholder:text-muted focus:outline-none"></phone-input>
-                    </div>
-                    <input x-model="g.notes" type="text" maxlength="255" aria-label="Greeter notes" placeholder="Notes" class="field text-[13px] sm:col-span-2">
-                  </div>
-                </div>
+                {% include "reservations/_greeter_form.html" with removable=1 %}
               </template>
               <div class="mt-2">
                 <button type="button" @click="addGreeter()" data-add-greeter

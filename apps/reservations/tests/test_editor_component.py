@@ -25,6 +25,7 @@ pytestmark = pytest.mark.django_db
 ROOT = Path(__file__).resolve().parents[3]
 APP_JS = (ROOT / "static" / "js" / "app.js").read_text()
 EDITOR = (ROOT / "templates" / "leads" / "_reservation_editor.html").read_text()
+GREETER_FORM = (ROOT / "templates" / "reservations" / "_greeter_form.html").read_text()
 TRIP_LINE = (ROOT / "templates" / "components" / "trip_line.html").read_text()
 
 
@@ -328,7 +329,9 @@ def test_the_editor_has_a_greeter_block_under_the_extras():
     block = EDITOR[start : EDITOR.index("Subtotal", start)]
     assert EDITOR.index("addExtra(kind)") < start
     assert "<select" not in block
-    assert "<phone-input" in block
+    assert '{% include "reservations/_greeter_form.html"' in block
+    assert "<phone-input" in GREETER_FORM
+    assert "<select" not in GREETER_FORM
     assert "data-add-greeter" in block
 
 
@@ -354,7 +357,7 @@ def test_the_editor_context_carries_greeters(rf):
 
 
 def test_the_greeter_preview_rounds_half_up_and_rows_key_on_a_uid():
-    body = APP_JS[APP_JS.index("greeterTotal(g) {") :][:500]
+    body = APP_JS[APP_JS.index("function greeterTotalOf(g) {") :][:400]
     assert "Math.floor((units + 50) / 100) / 100" in body
     assert "this.atRate" not in body
     assert ':key="g.uid"' in EDITOR
