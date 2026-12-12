@@ -696,7 +696,7 @@ def test_a_deferred_greeter_is_never_trued_up():
 
 
 @pytest.mark.django_db(transaction=True, serialized_rollback=True)
-def test_a_true_up_that_fails_undoes_the_price_change():
+def test_a_true_up_that_fails_undoes_the_price_change(restore_seeded_rows):
     from apps.reservations import greeters
 
     plan, g = _recognised()
