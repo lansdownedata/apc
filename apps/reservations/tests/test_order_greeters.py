@@ -159,6 +159,46 @@ def test_remove_on_a_booked_order_says_cancel_instead():
     assert Greeter.objects.filter(pk=g.pk).exists()
 
 
+def test_remove_on_an_engaged_order_says_cancel_instead():
+    lead = LeadFactory(status=Lead.Status.ENGAGED)
+    _trip(lead)
+    g = greeters.add_order_greeter(lead, _data(), user=None)
+    with pytest.raises(greeters.GreeterRefused) as err:
+        greeters.remove_greeter(g, user=None)
+    assert str(err.value) == "Cancel this greeter instead."
+
+
+def test_remove_on_a_cancelled_order_that_took_money_says_cancel_instead():
+    lead = LeadFactory(status=Lead.Status.QUOTED)
+    _trip(lead)
+    g = greeters.add_order_greeter(lead, _data(), user=None)
+    Lead.objects.filter(pk=lead.pk).update(
+        status=Lead.Status.LOST, paid_outside_amount=Decimal("50")
+    )
+    g.refresh_from_db()
+    with pytest.raises(greeters.GreeterRefused) as err:
+        greeters.remove_greeter(g, user=None)
+    assert str(err.value) == "Cancel this greeter instead."
+    assert Greeter.objects.filter(pk=g.pk).exists()
+
+
+def test_remove_on_a_cancelled_order_with_cash_in_the_ledger_says_cancel_instead():
+    from apps.core.choices import Account
+    from apps.payments import ledger
+
+    lead = LeadFactory(status=Lead.Status.QUOTED)
+    _trip(lead)
+    g = greeters.add_order_greeter(lead, _data(), user=None)
+    Lead.objects.filter(pk=lead.pk).update(status=Lead.Status.LOST)
+    g = Greeter.objects.get(pk=g.pk)
+    from unittest import mock
+
+    with mock.patch.object(ledger, "account_balance", return_value=Decimal("60")) as bal:
+        with pytest.raises(greeters.GreeterRefused):
+            greeters.remove_greeter(g, user=None)
+    assert bal.call_args.args[1] == Account.CASH
+
+
 def test_update_and_remove_leave_a_trip_greeter_to_the_editor():
     trip = ReservationFactory()
     g = GreeterFactory(reservation=trip, lead=trip.lead)

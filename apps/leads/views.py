@@ -287,11 +287,11 @@ def _column_values(board) -> dict[str, Decimal]:
     """What each status's orders on `board` add up to: the sum of `Lead.quote_total`.
 
     One query for the trips and one for the order-level greeters, added up here. A trip's
-    `line_total` is not a column: it is
-    rate x hours, travel and garage time, a flat-or-percent discount, overtime at the
-    discounted rate and gratuity, each rounded to the cent and the whole floored at zero.
-    Rebuilding that in SQL would be a second copy of the pricing rules, free to drift from
-    the one every quote and invoice uses. So the trip rows are read, never the orders."""
+    `line_total` is not a column: it is rate x hours, travel and garage time, a
+    flat-or-percent discount, overtime at the discounted rate and gratuity, each rounded to
+    the cent and the whole floored at zero. Rebuilding that in SQL would be a second copy of
+    the pricing rules, free to drift from the one every quote and invoice uses. So the trip
+    rows are read, never the orders."""
     values: dict[str, Decimal] = {}
     trips = (
         Reservation.objects.filter(lead__in=board)

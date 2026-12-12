@@ -76,18 +76,19 @@ def add_order_greeter(lead, data: dict, *, user=None) -> Greeter:
     first live trip's date, time and zone, which staff can then change. Refused on an order
     with no live trip, an imported history order or a GNet farm-in order."""
     from apps.dispatch.selectors import CANCELLED_STATUSES
+    from apps.leads.services import has_live_trip
 
     if lead.imported_history:
         raise GreeterRefused(ERR_HISTORY)
     if lead.farm_in is not None:
         raise GreeterRefused(ERR_FARM_IN)
+    if not has_live_trip(lead):
+        raise GreeterRefused(ERR_NO_TRIP)
     first = (
         lead.reservations.exclude(trip_status__in=CANCELLED_STATUSES)
         .order_by("pickup_date", "pickup_time", "pk")
         .first()
     )
-    if first is None:
-        raise GreeterRefused(ERR_NO_TRIP)
     row = _row(data)
     row.pop("id")
     greeter = Greeter(
@@ -119,14 +120,17 @@ def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
 
 @transaction.atomic
 def remove_greeter(greeter: Greeter, *, user=None) -> None:
-    """Take an order-level greeter off an order that has not booked. After booking its
-    money is owed or paid, so it is cancelled instead (Task 8 builds that)."""
+    """Take an order-level greeter off an order that has not booked and holds no money. An
+    Engaged order has its deposit authorized against the plan, and a cancelled one may still
+    hold kept cash, so those, like a booked order, cancel it instead (Task 8 builds that)."""
     from apps.leads.models import Lead
+
+    from .groups import order_took_money
 
     if not greeter.is_order_level:
         raise GreeterRefused(ERR_TRIP_LEVEL)
     lead = greeter.lead
-    if lead.status == Lead.Status.BOOKED:
+    if lead.status in (Lead.Status.ENGAGED, Lead.Status.BOOKED) or order_took_money(lead):
         raise GreeterRefused(ERR_CANCEL_INSTEAD)
     greeter.delete()
     _refresh_deposit_basis(lead)
