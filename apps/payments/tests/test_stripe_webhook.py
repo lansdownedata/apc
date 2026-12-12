@@ -201,7 +201,10 @@ def test_balance_failed_marks_failed_and_alerts():
             "object": {
                 "id": "pi_bal",
                 "metadata": {"lead_id": str(plan.lead_id), "kind": "balance"},
-                "last_payment_error": {"message": "Your card was declined."},
+                "last_payment_error": {
+                    "type": "card_error",
+                    "message": "Your card was declined.",
+                },
             }
         },
     }
@@ -216,6 +219,30 @@ def test_balance_failed_marks_failed_and_alerts():
     assert Notification.objects.filter(
         lead=plan.lead, kind=Notification.Kind.BALANCE_FAILED
     ).exists()
+
+
+def test_a_non_card_payment_failed_event_reads_in_plain_words():
+    plan = PaymentPlanFactory(
+        quote_total=Decimal("2670.00"), balance_status=PaymentPlan.BalanceStatus.SCHEDULED
+    )
+    event = {
+        "type": "payment_intent.payment_failed",
+        "data": {
+            "object": {
+                "id": "pi_bal2",
+                "metadata": {"lead_id": str(plan.lead_id), "kind": "balance"},
+                "last_payment_error": {
+                    "type": "invalid_request_error",
+                    "message": "No such PaymentMethod: 'pm_x'",
+                },
+            }
+        },
+    }
+    webhooks.process_stripe_event(event)
+    plan.refresh_from_db()
+    assert plan.fail_reason == (
+        "The saved card could not be charged. Replace the card or send a payment link."
+    )
 
 
 # --- the view ----------------------------------------------------------------

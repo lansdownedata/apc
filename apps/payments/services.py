@@ -2102,8 +2102,26 @@ def declined_intent_id(exc: Exception) -> str:
     return getattr(intent, "id", None) or ""
 
 
+STAFF_CHARGE_FAILURE = (
+    "The saved card could not be charged. Replace the card or send a payment link."
+)
+
+
+def staff_reason(exc: Exception) -> str:
+    """What staff read for a failed off-session charge: a card error keeps Stripe's decline
+    message ("Your card was declined."); anything else (a missing payment method, a bad
+    request) is Stripe's developer text, so staff get one plain sentence. The raw text stays
+    on `Charge.failure_reason` for support."""
+    if isinstance(exc, stripe.error.CardError):
+        message = getattr(exc, "user_message", None)
+        if message:
+            return message[:255]
+    return STAFF_CHARGE_FAILURE
+
+
 def _record_failure(plan: PaymentPlan, charge: Charge, exc: Exception) -> Charge:
     reason = (getattr(exc, "user_message", None) or str(exc))[:255]
+    staff = staff_reason(exc)
     charge.status = Charge.Status.FAILED
     charge.failure_reason = reason
     charge.stripe_payment_intent_id = declined_intent_id(exc) or charge.stripe_payment_intent_id
@@ -2112,14 +2130,14 @@ def _record_failure(plan: PaymentPlan, charge: Charge, exc: Exception) -> Charge
     )
 
     plan.balance_status = PaymentPlan.BalanceStatus.FAILED
-    plan.fail_reason = reason
+    plan.fail_reason = staff
     plan.save(update_fields=["balance_status", "fail_reason", "updated_at"])
 
     lead = plan.lead
     lead.has_alert = True
     lead.save(update_fields=["has_alert", "updated_at"])
     Notification.notify(
-        lead, Notification.Kind.BALANCE_FAILED, title="Balance charge failed", detail=reason
+        lead, Notification.Kind.BALANCE_FAILED, title="Balance charge failed", detail=staff
     )
     return charge
 

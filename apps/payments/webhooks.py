@@ -207,10 +207,13 @@ def _balance_failed(intent) -> None:
         Charge.Kind.FINAL: "Final bill charge failed",
         Charge.Kind.TRIP: "Trip charge failed",
     }.get(kind, "Balance charge failed")
-    reason = ((intent.get("last_payment_error") or {}).get("message")) or default
-    reason = reason[:255]
+    error = intent.get("last_payment_error") or {}
+    reason = (error.get("message") or default)[:255]
+    # Staff read Stripe's decline message only for a card error; any other text is
+    # developer wording (see `services.staff_reason`).
+    staff = reason if error.get("type") == "card_error" else services.STAFF_CHARGE_FAILURE
 
-    plan.fail_reason = reason
+    plan.fail_reason = staff
     fields = ["fail_reason", "updated_at"]
     if not final:
         plan.balance_status = PaymentPlan.BalanceStatus.FAILED
@@ -231,7 +234,7 @@ def _balance_failed(intent) -> None:
         # An inline off-session decline already raised this alert; the webhook that follows
         # it is the same decline, not a second one.
         Notification.notify(
-            plan.lead, Notification.Kind.BALANCE_FAILED, title=default, detail=reason
+            plan.lead, Notification.Kind.BALANCE_FAILED, title=default, detail=staff
         )
 
 

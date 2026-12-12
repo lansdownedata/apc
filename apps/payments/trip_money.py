@@ -391,6 +391,7 @@ def open_trip_intent(trip, amount, *, note: str = "", lines=None) -> tuple[Charg
 
 def _record_trip_failure(plan: PaymentPlan, charge: Charge, exc: Exception) -> Charge:
     reason = (getattr(exc, "user_message", None) or str(exc))[:255]
+    staff = services.staff_reason(exc)
     charge.status = Charge.Status.FAILED
     charge.failure_reason = reason
     charge.stripe_payment_intent_id = (
@@ -399,13 +400,13 @@ def _record_trip_failure(plan: PaymentPlan, charge: Charge, exc: Exception) -> C
     charge.save(
         update_fields=["status", "failure_reason", "stripe_payment_intent_id", "updated_at"]
     )
-    plan.fail_reason = reason
+    plan.fail_reason = staff
     plan.save(update_fields=["fail_reason", "updated_at"])
     lead = plan.lead
     lead.has_alert = True
     lead.save(update_fields=["has_alert", "updated_at"])
     Notification.notify(
-        lead, Notification.Kind.BALANCE_FAILED, title="Trip charge failed", detail=reason
+        lead, Notification.Kind.BALANCE_FAILED, title="Trip charge failed", detail=staff
     )
     return charge
 
