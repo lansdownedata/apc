@@ -3,7 +3,8 @@ pages. Card data never touches our servers: it is entered into Stripe's own ifra
 we only ever hold a PaymentMethod id (hosted Checkout was retired 2026-08-30)."""
 
 import logging
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import NamedTuple
@@ -1479,10 +1480,10 @@ def _service_passed(greeter, now=None) -> bool:
 def cancel_options(lead, user) -> list[dict]:
     """The Cancel & refund dialog's rows: each live trip, what its cancellation refunds,
     and whether this user may cancel it (a trip whose pickup has passed takes an Admin).
-    While cancelling every trip would cancel the order (`_goes_wholly`), each live
-    order-level greeter follows as its own row (``kind`` "greeter"), with its share: it is
-    cancelled with the order, never on its own here. One whose service time has passed
-    takes an Admin, as a trip does."""
+    Each live order-level greeter follows as its own row (``kind`` "greeter"), with its
+    share: it is cancelled with the order's last live trip (`cancel_trips`), whether that
+    cancels the order or leaves something chargeable on it, never on its own here. One
+    whose service time has passed takes an Admin, as a trip does."""
     from apps.core.templatetags.time_filters import pickup_clock
 
     shares = cancel_shares(lead)
@@ -1505,7 +1506,7 @@ def cancel_options(lead, user) -> list[dict]:
                 "allowed": not past or user.is_owner_admin,
             }
         )
-    if live and shares.greeters and _goes_wholly(lead):
+    if live:
         for greeter in _live_greeters(lead):
             past = _service_passed(greeter, now)
             rows.append(
@@ -1585,15 +1586,8 @@ def cancel_order_greeter(lead, greeter, *, user, refund: bool, reason: str) -> D
                 " has passed. Keep it instead."
             )
         if share > ZERO:
-            label = greeter_reference(locked).replace(" \u00b7 ", " ")
             try:
-                back = refund_payment(
-                    plan,
-                    share,
-                    note=f"{label} cancelled",
-                    memo=f"Refund: {label}",
-                    order_only=True,
-                )
+                back = _refund_greeter(plan, locked, share)
             except stripe.error.StripeError as exc:
                 # Leave the block normally so what did go back stays recorded; nothing
                 # is cancelled.
@@ -1613,6 +1607,15 @@ def cancel_order_greeter(lead, greeter, *, user, refund: bool, reason: str) -> D
     return back
 
 
+def _refund_greeter(plan, greeter, share: Decimal) -> Decimal:
+    """Send an order-level greeter's share back from the order's own money, as its own
+    journal line ("Refund: Greeter Ana Diaz"), and return what went back."""
+    label = greeter_reference(greeter).replace(" \u00b7 ", " ")
+    return refund_payment(
+        plan, share, note=f"{label} cancelled", memo=f"Refund: {label}", order_only=True
+    )
+
+
 @dataclass
 class CancelResult:
     cancelled: list
@@ -1629,7 +1632,12 @@ def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> Canc
     is refunded against that trip, and the order stays booked with the rest. A trip whose
     pickup has passed takes an Admin. A refund Stripe refuses raises before anything is
     cancelled (what did refund is on the books), as the order console always has. Each
-    trip records ``reason`` (required, checked before any money moves) and ``covid``."""
+    trip records ``reason`` (required, checked before any money moves) and ``covid``.
+
+    The order's own greeters go with its last live trip, so no booked order is left with
+    greeters and no trip: with the order (each its part of the one refund), or, when
+    something chargeable keeps the order booked, each refunded its own share as its own
+    line (`_refund_greeter`). One whose service time has passed takes an Admin."""
     from apps.leads.models import Lead
 
     _live_order_only(lead)
@@ -1652,10 +1660,11 @@ def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> Canc
     # A no-show, a late cancel or a greeter cancelled with its money kept, left on the
     # order, is chargeable: the order isn't wholly cancelled, and its money is not
     # refunded with the rest.
-    whole = len(chosen) == len(live) and _goes_wholly(lead)
-    # The order's own greeters go with the order, each with its own share; cancelling
-    # only some trips leaves them be.
-    greeters = _live_greeters(lead) if whole else []
+    last = len(chosen) == len(live)
+    whole = last and _goes_wholly(lead)
+    # The order's own greeters go with its last live trip, each with its own share;
+    # cancelling only some trips leaves them be.
+    greeters = _live_greeters(lead) if last else []
     if not user.is_owner_admin and any(_service_passed(g, now) for g in greeters):
         raise PaymentError("Only an Admin can cancel a greeter whose service time has passed.")
     plan = getattr(lead, "payment", None)
@@ -1682,10 +1691,16 @@ def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> Canc
                 if shares.trips[trip.pk] > Decimal("0.00"):
                     back[trip.pk] = refund_payment(plan, shares.trips[trip.pk], reservation=trip)
                     refunded += back[trip.pk]
+            for greeter in greeters:
+                share = shares.greeters.get(greeter.pk, ZERO)
+                if share > ZERO:
+                    greeter_back[greeter.pk] = _refund_greeter(plan, greeter, share)
+                    refunded += greeter_back[greeter.pk]
     _cancel(
         lead,
         chosen,
         whole=whole,
+        last=last,
         reason=reason,
         covid=covid,
         user=user,
@@ -1710,14 +1725,17 @@ def _cancel(
     user=None,
     refunded: dict[int, Decimal] | None = None,
     greeter_refunds: dict[int, Decimal] | None = None,
+    last: bool = False,
 ) -> None:
     """Cancel these trips once their money is back: status Cancelled (with the reason, who
     and when, through `record_cancellation`) and revenue reversed, any coverage let go,
     their queued messages withdrawn, `trip_cancelled` each.
-    ``whole`` (no live trip left) also loses the order, cancels its live order-level
-    greeters (``greeter_refunds`` is what went back for each, by pk), withdraws every
-    queued message and emits `order_cancelled`, so the seeded Order cancelled message goes
-    out.
+    ``last`` (they are the order's last live trips) also cancels its live order-level
+    greeters (``greeter_refunds`` is what went back for each, by pk), in the same
+    transaction as the trips and stamped with the same moment, so Restore trip finds them.
+    ``whole`` (the order goes with them) implies ``last``, and also loses the order,
+    withdraws every queued message and emits `order_cancelled`, so the seeded Order
+    cancelled message goes out.
     ``refunded`` is what went back for each trip (by pk), stamped on it with whether it
     was a share of the order's one refund (``whole``) or refunds against the trip.
 
@@ -1725,27 +1743,47 @@ def _cancel(
     commit, which outside a transaction is right here."""
     from apps.dispatch import services as dispatch_services
     from apps.leads.models import Lead
+    from apps.reservations.greeters import GreeterRefused, cancel_greeter
     from apps.reservations.models import Reservation
     from apps.reservations.services import record_cancellation
 
     pks = [t.pk for t in trips]
-    for trip in trips:
-        # emit=False: the `trip_cancelled` events below are this function's, sent once
-        # every write is done. The status write also reports the cancel to GNet.
-        record_cancellation(
-            trip,
-            Reservation.TripStatus.CANCELLED,
-            reason=reason,
-            covid=covid,
-            user=user,
-            emit=False,
-        )
-        trip.revenue_status = Reservation.RevenueStatus.REVERSED
-        trip.cancel_refund = (refunded or {}).get(trip.pk, ZERO)
-        trip.cancel_refund_whole = whole and trip.cancel_refund > ZERO
-        trip.save(
-            update_fields=["revenue_status", "cancel_refund", "cancel_refund_whole", "updated_at"]
-        )
+    # One moment for the trips and the greeters that go with them.
+    now = timezone.now()
+    with transaction.atomic():
+        for trip in trips:
+            # emit=False: the `trip_cancelled` events below are this function's, sent once
+            # every write is done. The status write also reports the cancel to GNet.
+            record_cancellation(
+                trip,
+                Reservation.TripStatus.CANCELLED,
+                reason=reason,
+                covid=covid,
+                user=user,
+                emit=False,
+                at=now,
+            )
+            trip.revenue_status = Reservation.RevenueStatus.REVERSED
+            trip.cancel_refund = (refunded or {}).get(trip.pk, ZERO)
+            trip.cancel_refund_whole = whole and trip.cancel_refund > ZERO
+            trip.save(
+                update_fields=[
+                    "revenue_status",
+                    "cancel_refund",
+                    "cancel_refund_whole",
+                    "updated_at",
+                ]
+            )
+        if whole or last:
+            for greeter in _live_greeters(lead):
+                refund = (greeter_refunds or {}).get(greeter.pk, ZERO)
+                try:
+                    cancel_greeter(
+                        greeter, user=user, refund=refund, whole=True, reason=reason, at=now
+                    )
+                except GreeterRefused:
+                    # Cancelled on its own a moment ago: its own cancel stands.
+                    continue
     # Cancelled trips drop off the dispatch board, so any affiliate offer still open on
     # them would be unreachable — pull it here while we still know the trip died.
     dispatch_services.release_trips(
@@ -1757,15 +1795,6 @@ def _cancel(
     if not holds.held_trips(lead):
         _release_cleaning_hold(lead)
     if whole:
-        from apps.reservations.greeters import GreeterRefused, cancel_greeter
-
-        for greeter in _live_greeters(lead):
-            refund = (greeter_refunds or {}).get(greeter.pk, ZERO)
-            try:
-                cancel_greeter(greeter, user=user, refund=refund, whole=True, reason=reason)
-            except GreeterRefused:
-                # Cancelled on its own a moment ago: its own cancel stands.
-                continue
         lead.status = Lead.Status.LOST
         lead.lost_reason = WHOLE_CANCEL_REASON
         lead.has_alert = False
@@ -1814,10 +1843,10 @@ def _release_cleaning_hold(lead) -> None:
 
 def cancel_booked_order(lead, *, reason: str = "Order cancelled", user=None) -> list:
     """Cancel a booked order once its money is back: every live trip and order-level
-    greeter, no permission check (the console's whole-order path and the tests). Returns
-    the trips cancelled."""
+    greeter, no permission check (the console's whole-order path and the tests). An order
+    whose only live lines are greeters is cancelled too. Returns the trips cancelled."""
     live = _live_trips(lead)
-    if live:
+    if live or _live_greeters(lead):
         _cancel(lead, live, whole=True, reason=reason, user=user)
     return live
 
@@ -1831,10 +1860,14 @@ class TripNotCancelled(PaymentError):
 
 @dataclass(frozen=True)
 class RestoreQuote:
-    """What restoring a cancelled trip charges back. ``refunded`` went back to the customer
-    when it was cancelled; ``amount`` is that, capped at what the restored trip and its
-    order would owe (``order_owes``); ``kind`` is the charge that puts the money back
-    where the refund took it out."""
+    """What restoring a cancelled trip (and the greeters coming back with it) charges back.
+    ``refunded`` went back to the customer when they were cancelled; ``amount`` is that,
+    capped at what the restored trip, greeters and their order would owe (``order_owes``);
+    ``kind`` is the charge that puts the money back where the refunds took it out.
+    ``trip_amount`` is the trip's own part of ``amount``, and ``trip_owes`` what the order
+    would owe with the trip alone restored (below zero when it holds more): with each
+    greeter's refund and price, what the dialog needs to work out the amount for any
+    greeters ticked (`restore_options`)."""
 
     refunded: Decimal
     amount: Decimal
@@ -1842,6 +1875,8 @@ class RestoreQuote:
     kind: str
     can_charge: bool
     card: str
+    trip_amount: Decimal = ZERO
+    trip_owes: Decimal = ZERO
 
 
 @dataclass
@@ -1851,6 +1886,7 @@ class RestoreResult:
     owed: Decimal
     order_rebooked: bool
     card: str = ""
+    greeters: list = field(default_factory=list)
 
 
 def _cancelled_whole(lead) -> bool:
@@ -1910,8 +1946,40 @@ def _saved_card(plan) -> bool:
     return plan is not None and bool(plan.stripe_payment_method_id and plan.stripe_customer_id)
 
 
-def restore_quote(lead, trip) -> RestoreQuote:
-    """What restoring `trip` would charge back, for the dialog and for the charge itself.
+def _greeters_cancelled_with(lead, trip) -> list:
+    """The order's own greeters cancelled in the same step as `trip` (`_cancel` stamps them
+    with the trip's moment), in pickup order: the ones Restore trip may bring back with it.
+    A trip's own greeter is part of the trip and comes back with it, so it is never one."""
+    from apps.reservations.models import Greeter
+
+    from . import trip_money
+
+    if trip.cancelled_at is None:
+        return []
+    rows = Greeter.objects.filter(
+        lead=lead, reservation__isnull=True, cancelled_at=trip.cancelled_at
+    )
+    return sorted(rows, key=trip_money._when)
+
+
+ERR_NOT_WITH_TRIP = "That greeter wasn't cancelled with this trip, so it can't come back with it."
+
+
+def _restoring_greeters(lead, trip, greeter_ids) -> list:
+    """The greeters named in ``greeter_ids`` (pks), each one cancelled with `trip`; any
+    other is refused, saying so."""
+    wanted = set(greeter_ids)
+    if not wanted:
+        return []
+    found = [g for g in _greeters_cancelled_with(lead, trip) if g.pk in wanted]
+    if len(found) != len(wanted):
+        raise PaymentError(ERR_NOT_WITH_TRIP)
+    return found
+
+
+def restore_quote(lead, trip, greeters=()) -> RestoreQuote:
+    """What restoring `trip` (with `greeters`, the order's own greeters cancelled with it)
+    would charge back, for the dialog and for the charge itself.
 
     What was refunded at its cancellation is what `cancel_trips` stamped on it
     (`cancel_refund`): the refunds made against the trip, or its share of the one refund
@@ -1926,20 +1994,36 @@ def restore_quote(lead, trip) -> RestoreQuote:
     as it was: refunds against the trip left its own money short, so a trip charge fills
     it; an order-level refund emptied the order's prepaid money, so order money (a
     balance charge) refills it. Only a booked (or wholly cancelled) card order with a
-    saved card can be charged."""
+    saved card can be charged.
+
+    Each greeter adds what its cancellation refunded (`cancel_refund`), capped likewise
+    at its own price and at what the order would owe with it back, after the trip's own
+    part. A greeter's refund always came out of the order's money, so once any of it is
+    charged back the one charge is order money (a balance charge): the trip's part of it
+    then fills the trip's hole from the order's money (`trip_money`), and the greeter's is
+    never booked against the trip."""
     from . import receipts
 
     plan = getattr(lead, "payment", None)
-    refunded = Decimal(trip.cancel_refund or 0)
+    trip_refund = Decimal(trip.cancel_refund or 0)
+    greeter_refund = sum((Decimal(g.cancel_refund or 0) for g in greeters), ZERO)
+    refunded = trip_refund + greeter_refund
     kind = Charge.Kind.BALANCE if trip.cancel_refund_whole else Charge.Kind.TRIP
-    amount = order_owes = ZERO
+    amount = order_owes = trip_amount = trip_owes = ZERO
     if plan is not None and refunded > ZERO:
         total = Decimal(lead.quote_total)
         if trip.revenue_status == Reservation.RevenueStatus.REVERSED:
             total += trip.line_total  # `quote_total` leaves a reversed trip out
         paid = ledger.order_balances(lead)["collected"] + lead.paid_outside_amount
-        order_owes = max(total - paid, ZERO)
-        amount = max(min(refunded, order_owes, trip.line_total), ZERO)
+        trip_owes = total - paid
+        trip_amount = max(min(trip_refund, trip_owes, trip.line_total), ZERO)
+        # `quote_total` leaves a refunded greeter out too: each comes back at its price.
+        prices = sum((g.total for g in greeters), ZERO)
+        order_owes = max(trip_owes + prices, ZERO)
+        greeter_amount = max(min(greeter_refund, order_owes - trip_amount, prices), ZERO)
+        amount = trip_amount + greeter_amount
+        if greeter_amount > ZERO:
+            kind = Charge.Kind.BALANCE
     booked = lead.status == lead.Status.BOOKED or _cancelled_whole(lead)
     card = ""
     if _saved_card(plan):
@@ -1953,6 +2037,8 @@ def restore_quote(lead, trip) -> RestoreQuote:
         kind=kind,
         can_charge=amount > ZERO and booked and not lead.on_account and _saved_card(plan),
         card=card,
+        trip_amount=trip_amount,
+        trip_owes=trip_owes,
     )
 
 
@@ -1973,7 +2059,13 @@ def restore_options(lead, user, trips=None) -> dict[int, dict]:
     reservation pk: what its cancellation refunded (capped, `restore_quote`), whether the
     saved card can take it now (else why not, `note`), and whether restoring books a
     wholly cancelled order again. Empty for a user without payments access. ``trips``
-    narrows it to those (the page's own, already loaded)."""
+    narrows it to those (the page's own, already loaded).
+
+    ``greeters`` lists the order's own greeters cancelled with the trip, which the dialog
+    offers ticked: ``amount`` and ``can_charge`` are for every one of them coming back,
+    and ``trip_amount``, ``trip_owes`` and each greeter's ``refund`` and ``total`` let the
+    dialog work out the amount for the ones left ticked, as `restore_quote` does. Fewer
+    ticked never charge more, so a card that can't take every one can't take fewer."""
     if not user.has_payments_access or lead.imported_history:
         return {}
     rows = {}
@@ -1984,7 +2076,8 @@ def restore_options(lead, user, trips=None) -> dict[int, dict]:
             _restorable(lead, trip, user)
         except PaymentError:
             continue
-        quote = restore_quote(lead, trip)
+        greeters = _greeters_cancelled_with(lead, trip)
+        quote = restore_quote(lead, trip, greeters)
         rows[trip.pk] = {
             "reference": trip.reference,
             "amount": f"{quote.amount:.2f}",
@@ -1992,6 +2085,18 @@ def restore_options(lead, user, trips=None) -> dict[int, dict]:
             "card": quote.card if quote.can_charge else "",
             "note": _uncharged_note(lead, quote),
             "rebooks": lead.status == lead.Status.LOST,
+            "trip_amount": f"{quote.trip_amount:.2f}",
+            "trip_owes": f"{quote.trip_owes:.2f}",
+            "greeters": [
+                {
+                    "pk": g.pk,
+                    "reference": greeter_reference(g),
+                    "when": _greeter_when(g),
+                    "refund": f"{Decimal(g.cancel_refund or 0):.2f}",
+                    "total": f"{g.total:.2f}",
+                }
+                for g in greeters
+            ],
         }
     return rows
 
@@ -2009,9 +2114,16 @@ def attach_restore(lead, reservations, user) -> None:
         trip.restore_json = json.dumps(row) if row else ""
 
 
-def restore_trip(lead, trip, *, user, charge: bool) -> RestoreResult:
+def restore_trip(
+    lead, trip, *, user, charge: bool, greeter_ids: Collection[int] = ()
+) -> RestoreResult:
     """Bring a cancelled trip back, and with ``charge`` take back what its cancellation
     refunded (`restore_quote`) from the saved card first.
+
+    ``greeter_ids`` names order-level greeters cancelled in the same step as the trip
+    (`_greeters_cancelled_with`); any other is refused before anything moves. They come
+    back with it and follow its choice: their refunds are charged back in the same charge,
+    or left owed with the trip's.
 
     The charge comes first, as `cancel_trips` refunds first: a decline, or Stripe not
     answering, raises `PaymentError` with nothing restored. Then the trip is restored
@@ -2030,8 +2142,9 @@ def restore_trip(lead, trip, *, user, charge: bool) -> RestoreResult:
     lead = Lead.objects.get(pk=lead.pk)
     trip = lead.reservations.filter(pk=trip.pk).first()
     _restorable(lead, trip, user)
+    greeters = _restoring_greeters(lead, trip, greeter_ids)
     plan = getattr(lead, "payment", None)
-    quote = restore_quote(lead, trip)
+    quote = restore_quote(lead, trip, greeters)
     attempt = intent = None
     if charge:
         if not (lead.status == Lead.Status.BOOKED or _cancelled_whole(lead)):
@@ -2045,9 +2158,9 @@ def restore_trip(lead, trip, *, user, charge: bool) -> RestoreResult:
             )
         if not _saved_card(plan):
             raise PaymentError("No card on file. Restore without charging and send a payment link.")
-        attempt, intent = _charge_back(plan, trip)
+        attempt, intent = _charge_back(plan, trip, greeters)
     try:
-        rebooked, resync = _restore(lead, trip, user=user)
+        rebooked, resync = _restore(lead, trip, user=user, greeters=greeters)
     except TripNotCancelled:
         if intent is not None:
             # The other press restored it; the one charge they share is recorded either way.
@@ -2068,14 +2181,20 @@ def restore_trip(lead, trip, *, user, charge: bool) -> RestoreResult:
     owed_again = max(quote.amount - charged, ZERO)
     _after_restore(lead, trip, rebooked=rebooked, resync=resync, uncollected=owed_again)
     return RestoreResult(
-        trip=trip, charged=charged, owed=owed_again, order_rebooked=rebooked, card=quote.card
+        trip=trip,
+        charged=charged,
+        owed=owed_again,
+        order_rebooked=rebooked,
+        card=quote.card,
+        greeters=greeters,
     )
 
 
-def _charge_back(plan: PaymentPlan, trip) -> tuple[Charge, object]:
-    """Charge the saved card off-session for what `trip`'s cancellation refunded, and
-    return (the attempt, Stripe's succeeded intent). Nothing is reconciled here: the
-    caller restores the trip first, so `record_payment` reads the order as restored.
+def _charge_back(plan: PaymentPlan, trip, greeters=()) -> tuple[Charge, object]:
+    """Charge the saved card off-session for what `trip`'s cancellation refunded (and that
+    of the `greeters` coming back with it), and return (the attempt, Stripe's succeeded
+    intent). Nothing is reconciled here: the caller restores the trip first, so
+    `record_payment` reads the order as restored.
 
     The attempt is chosen under a lock on the plan (the `_balance_attempt` pattern), with
     the amount worked out again under it: a second press, or a retry after a timeout,
@@ -2092,7 +2211,9 @@ def _charge_back(plan: PaymentPlan, trip) -> tuple[Charge, object]:
         trip = Reservation.objects.get(pk=trip.pk)
         if trip.trip_status != Reservation.TripStatus.CANCELLED:
             raise TripNotCancelled("This trip was just restored.")
-        quote = restore_quote(locked.lead, trip)
+        quote = restore_quote(
+            locked.lead, trip, _restoring_greeters(locked.lead, trip, [g.pk for g in greeters])
+        )
         in_flight = list(
             locked.charges.filter(
                 kind__in=(Charge.Kind.BALANCE, Charge.Kind.TRIP, Charge.Kind.FINAL),
@@ -2126,7 +2247,11 @@ def _charge_back(plan: PaymentPlan, trip) -> tuple[Charge, object]:
                 kind=quote.kind,
                 amount=quote.amount,
                 reservation=trip if is_trip else None,
-                note=f"Trip restored ({trip.reference})"[:255],
+                note=(
+                    f"Trip restored ({trip.reference})"
+                    + (" with its greeters" if len(greeters) > 1 else "")
+                    + (" with its greeter" if len(greeters) == 1 else "")
+                )[:255],
                 idempotency_key=f"{prefix}{tries + 1}",
                 receipt_lines=trip_money.charge_lines(trip, quote.amount) if is_trip else [],
             )
@@ -2181,13 +2306,16 @@ def _charge_back(plan: PaymentPlan, trip) -> tuple[Charge, object]:
     return attempt, intent
 
 
-def _restore(lead, trip, *, user) -> tuple[bool, bool]:
+def _restore(lead, trip, *, user, greeters=()) -> tuple[bool, bool]:
     """The restore itself, all or nothing: an order lost by cancelling every trip is
     Booked again, the trip returns to its not-yet-dispatched status with its cancel
     fields cleared (`record_restoration`, which raises for a trip no longer cancelled),
     its revenue is deferred again and its refund stamp spent. `_cancel` wrote no ledger
     entry of its own (the refund's entries are answered by the charge-back's capture),
-    so there is none to undo.
+    so there is none to undo. Each of `greeters` comes back too (`restore_greeter`),
+    locked and checked still cancelled with the trip first: a greeter another trip's
+    restore brought back a moment ago raises, so it never comes back, or is charged
+    for, twice.
 
     When the cancellation was the whole order's, the plan's total is snapshotted afresh
     from the trips now live: the order books again as it stands, the way a reopened one
@@ -2195,9 +2323,12 @@ def _restore(lead, trip, *, user) -> tuple[bool, bool]:
 
     Returns (the order was rebooked, the plan's flags want syncing)."""
     from apps.leads.models import Lead
+    from apps.reservations.greeters import restore_greeter
+    from apps.reservations.models import Greeter
     from apps.reservations.services import record_restoration
 
     with transaction.atomic():
+        cancelled_at = trip.cancelled_at
         rebooked = lead.status == Lead.Status.LOST
         if rebooked:
             lead.status = Lead.Status.BOOKED
@@ -2208,12 +2339,20 @@ def _restore(lead, trip, *, user) -> tuple[bool, bool]:
             record_restoration(trip, user=user)
         except ValueError as exc:
             raise TripNotCancelled("This trip was just restored.") from exc
+        # After the trip's own lock: a second press of this restore is TripNotCancelled.
+        locked = list(Greeter.objects.select_for_update().filter(pk__in=[g.pk for g in greeters]))
+        if len(locked) != len(greeters) or any(
+            g.cancelled_at is None or g.cancelled_at != cancelled_at for g in locked
+        ):
+            raise PaymentError(ERR_NOT_WITH_TRIP)
         trip.revenue_status = Reservation.RevenueStatus.DEFERRED
         trip.cancel_refund = ZERO
         trip.cancel_refund_whole = False
         trip.save(
             update_fields=["revenue_status", "cancel_refund", "cancel_refund_whole", "updated_at"]
         )
+        for greeter in locked:
+            restore_greeter(greeter)
         plan = getattr(lead, "payment", None)
         if plan is not None and (rebooked or whole):
             plan.snapshot_total()

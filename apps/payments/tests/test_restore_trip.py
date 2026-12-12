@@ -864,6 +864,9 @@ def test_the_order_page_offers_restore_on_a_cancelled_trip_with_the_facts(client
             "card": "Visa ending 4242",
             "note": "",
             "rebooks": False,
+            "trip_amount": "500.00",
+            "trip_owes": "500.00",
+            "greeters": [],
         }
     }
 

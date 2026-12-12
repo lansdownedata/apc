@@ -306,27 +306,39 @@ def order_cancel_refund(request, lead_id):
 @require_POST
 def order_restore_trip(request, lead_id, trip_id):
     """Restore one cancelled trip; ``charge=1`` first charges the saved card what its
-    cancellation refunded (`services.restore_trip`). JSON for the page's dialog: 409 for a
-    trip that is not, or is no longer, cancelled; 400 with the reason for anything else
-    refused, a decline included (nothing was restored). The flash is the toast the page
-    shows after it reloads."""
+    cancellation refunded (`services.restore_trip`), and each repeated ``greeters=<pk>``
+    (an order-level greeter cancelled with it) comes back with it. JSON for the page's
+    dialog: 409 for a trip that is not, or is no longer, cancelled; 400 with the reason
+    for anything else refused, a decline included (nothing was restored). The flash is
+    the toast the page shows after it reloads."""
     lead = get_object_or_404(Lead, pk=lead_id)
     trip = get_object_or_404(lead.reservations, pk=trip_id)
     try:
+        greeter_ids = [int(v) for v in request.POST.getlist("greeters")]
+    except ValueError:
+        return _json_error("Pick the greeters to bring back.")
+    try:
         result = services.restore_trip(
-            lead, trip, user=request.user, charge=request.POST.get("charge") in ("1", "on", "true")
+            lead,
+            trip,
+            user=request.user,
+            charge=request.POST.get("charge") in ("1", "on", "true"),
+            greeter_ids=greeter_ids,
         )
     except services.TripNotCancelled as exc:
         return _json_error(str(exc), status=409)
     except services.PaymentError as exc:
         return _json_error(str(exc))
+    what = "Trip"
+    if result.greeters:
+        what = "Trip and its greeter" + ("s" if len(result.greeters) > 1 else "")
     if result.charged:
         card = result.card[:1].upper() + result.card[1:]
-        said = f"Trip restored and ${result.charged:,.2f} charged to {card}."
+        said = f"{what} restored and ${result.charged:,.2f} charged to {card}."
     elif result.owed:
-        said = f"Trip restored. ${result.owed:,.2f} was added to what the order owes."
+        said = f"{what} restored. ${result.owed:,.2f} was added to what the order owes."
     else:
-        said = "Trip restored."
+        said = f"{what} restored."
     if result.order_rebooked:
         said += " The order is booked again."
     messages.success(request, said, extra_tags="toast")

@@ -414,16 +414,6 @@ def test_the_order_cancel_dialog_lists_greeters_as_their_own_lines():
     assert greeter_row["amount"] == f"{shares.greeters[g.pk]:.2f}"
 
 
-def test_the_order_cancel_dialog_leaves_greeters_out_when_the_order_cannot_go_wholly():
-    plan = _plan("1000.00")
-    _trip(plan.lead, "300.00", days=3)
-    late = _trip(plan.lead, "300.00", days=-2)
-    Reservation.objects.filter(pk=late.pk).update(trip_status=Reservation.TripStatus.LATE_CANCEL)
-    _greeter(plan.lead, "100.00", days=4)
-    rows = services.cancel_options(plan.lead, _agent())
-    assert not [r for r in rows if r.get("kind") == "greeter"]
-
-
 # --- the endpoint and the order page -----------------------------------------------------
 
 
@@ -825,3 +815,517 @@ def test_a_greeter_paid_off_card_offers_keep_with_its_money_and_nothing_to_refun
     )
     options = services.greeter_cancel_options(plan.lead, _agent())[g.pk]
     assert options["share"] == "0.00" and options["kept"] == "100.00"
+
+
+# --- the last live trip (Review Focus 3) ---------------------------------------------------
+
+
+def _no_show(lead, rate="200.00"):
+    trip = _trip(lead, rate, days=-2)
+    Reservation.objects.filter(pk=trip.pk).update(
+        trip_status=Reservation.TripStatus.NO_SHOW, booked_total=Decimal(rate)
+    )
+    return trip
+
+
+def _kept_greeter(lead):
+    return _greeter(
+        lead, "100.00", days=-1, booked_total=Decimal("100.00"), cancelled_at=timezone.now()
+    )
+
+
+@pytest.mark.parametrize("chargeable", [_no_show, _kept_greeter], ids=["no-show", "kept-greeter"])
+def test_cancelling_the_last_live_trip_cancels_the_greeter_with_its_own_refund(chargeable):
+    # Something chargeable stays on the order, so this is the partial path: the order stays
+    # booked. The greeter still goes with its last trip, in the same step, refunded on its own.
+    plan = _plan("1000.00")
+    chargeable(plan.lead)
+    a = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+    shares = services.cancel_shares(plan.lead)
+    assert shares.greeters[g.pk] > 0
+
+    with _refunds():
+        result = services.cancel_trips(plan.lead, [a], user=_agent(), reason="Event off")
+
+    a.refresh_from_db(), g.refresh_from_db()
+    lead = Lead.objects.get(pk=plan.lead.pk)
+    assert result.order_cancelled is False and lead.status == Lead.Status.BOOKED
+    assert result.refunded == shares.trips[a.pk] + shares.greeters[g.pk]
+    assert a.cancel_refund == shares.trips[a.pk]
+    assert g.cancel_refund == shares.greeters[g.pk]
+    assert g.revenue_status == Reservation.RevenueStatus.REVERSED
+    assert g.cancel_reason == "Event off" and g.cancelled_by is not None
+    # One moment for the whole step, so the trip's restore can find its greeter.
+    assert g.cancelled_at == a.cancelled_at
+    # Its own refund line, order-level, naming the greeter, as a greeter cancel has.
+    row = plan.charges.get(kind=Charge.Kind.REFUND, reservation__isnull=True)
+    assert row.amount == shares.greeters[g.pk]
+    assert JournalEntry.objects.get(charge=row).memo == "Refund: Greeter Ana Diaz"
+    # No live order is left with greeters but no trips.
+    assert services._live_trips(lead) == [] and services._live_greeters(lead) == []
+
+
+def test_the_whole_cancel_stamps_its_greeters_with_the_trips_cancel_time():
+    plan = _plan("1000.00")
+    a = _trip(plan.lead, "300.00", days=3)
+    b = _trip(plan.lead, "200.00", days=5)
+    g = _greeter(plan.lead, "100.00", days=4)
+    with _refunds():
+        services.cancel_trips(plan.lead, [a, b], user=_agent(), reason="x")
+    a.refresh_from_db(), b.refresh_from_db(), g.refresh_from_db()
+    assert a.cancelled_at == b.cancelled_at == g.cancelled_at
+
+
+def test_the_last_trip_takes_an_admin_for_a_greeter_past_its_service_time():
+    plan = _plan("1000.00")
+    _no_show(plan.lead)
+    a = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=-0.1)
+
+    with patch(REFUND) as refund, pytest.raises(services.PaymentError, match="Admin"):
+        services.cancel_trips(plan.lead, [a], user=_agent(), reason="x")
+    refund.assert_not_called()
+    a.refresh_from_db(), g.refresh_from_db()
+    assert a.trip_status != Reservation.TripStatus.CANCELLED and g.cancelled_at is None
+
+    with _refunds():
+        services.cancel_trips(plan.lead, [a], user=_admin(), reason="x")
+    g.refresh_from_db()
+    assert g.revenue_status == Reservation.RevenueStatus.REVERSED
+
+
+def test_a_stripe_refusal_of_the_greeters_refund_cancels_nothing():
+    plan = _plan("1000.00")
+    _no_show(plan.lead)
+    a = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+
+    # The trip's refund goes through; the greeter's, the next one, is refused.
+    answers = [MagicMock(id="re_trip"), stripe.error.APIConnectionError("down")]
+    with patch(REFUND, side_effect=answers), pytest.raises(stripe.error.StripeError):
+        services.cancel_trips(plan.lead, [a], user=_agent(), reason="x")
+    a.refresh_from_db(), g.refresh_from_db()
+    assert a.trip_status != Reservation.TripStatus.CANCELLED and g.cancelled_at is None
+
+
+def test_cancel_booked_order_with_only_greeters_left_cancels_them():
+    plan = _plan("0.00")
+    trip = _trip(plan.lead)
+    g = _greeter(plan.lead)
+    Reservation.objects.filter(pk=trip.pk).update(
+        trip_status=Reservation.TripStatus.CANCELLED,
+        revenue_status=Reservation.RevenueStatus.REVERSED,
+    )
+    services.cancel_booked_order(plan.lead)
+    g.refresh_from_db()
+    assert g.cancelled_at is not None
+    assert g.revenue_status == Reservation.RevenueStatus.REVERSED
+
+
+def test_the_cancel_dialog_lists_the_greeters_when_the_order_cannot_go_wholly():
+    plan = _plan("1000.00")
+    _no_show(plan.lead)
+    _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+    share = services.cancel_shares(plan.lead).greeters[g.pk]
+    (row,) = [r for r in services.cancel_options(plan.lead, _agent()) if r.get("kind")]
+    assert (row["pk"], row["amount"]) == (g.pk, f"{share:.2f}")
+
+
+# --- restoring the trip, and its greeters ---------------------------------------------------
+
+
+@pytest.fixture
+def _no_la(settings):
+    settings.STRIPE_SECRET_KEY = ""
+    with patch("apps.integrations.la_sync.push_lead_bookings"):
+        yield
+
+
+def _card(plan):
+    plan.stripe_customer_id, plan.stripe_payment_method_id = "cus_1", "pm_1"
+    plan.card_brand, plan.card_last4 = "visa", "4242"
+    plan.save()
+    return plan
+
+
+def _charges(pi="pi_restore"):
+    return patch.object(
+        stripe.PaymentIntent,
+        "create",
+        side_effect=lambda **kw: MagicMock(id=pi, status="succeeded", amount=kw["amount"]),
+    )
+
+
+def _fresh(lead):
+    return Lead.objects.get(pk=lead.pk)
+
+
+def _pay(plan, amount):
+    """Collect `amount` more on the order, as a paid balance."""
+    charge = plan.charges.create(
+        kind=Charge.Kind.BALANCE,
+        amount=amount,
+        status=Charge.Status.SUCCEEDED,
+        stripe_payment_intent_id=f"pi_more_{plan.pk}",
+        idempotency_key=f"seed-more-{plan.pk}",
+    )
+    ledger.post_capture(
+        lead=plan.lead,
+        amount=amount,
+        kind=JournalEntry.Kind.BALANCE_CAPTURED,
+        idempotency_key=f"cap-more-{plan.pk}",
+        charge=charge,
+    )
+
+
+def _wholly_cancelled():
+    """$300 trip and $100 greeter, $400 paid, both cancelled with the order."""
+    plan = _card(_plan("400.00"))
+    a = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+    with _refunds():
+        services.cancel_trips(plan.lead, [a], user=_admin(), reason="Event off")
+    a.refresh_from_db(), g.refresh_from_db()
+    assert (a.cancel_refund, g.cancel_refund) == (Decimal("300.00"), Decimal("100.00"))
+    return plan, a, g
+
+
+def test_restore_lists_the_greeters_cancelled_with_the_trip_ticked(_no_la):
+    plan, a, g = _wholly_cancelled()
+    # One cancelled on its own, at another moment, is not the trip's to bring back.
+    _greeter(plan.lead, "50.00", cancelled_at=timezone.now() - timedelta(hours=1))
+
+    row = services.restore_options(_fresh(plan.lead), _admin())[a.pk]
+
+    (item,) = row["greeters"]
+    assert item["pk"] == g.pk and item["reference"] == "Greeter · Ana Diaz"
+    assert item["refund"] == "100.00" and item["total"] == "100.00"
+    # The amount shown (every greeter ticked) charges back the greeter's refund too.
+    assert row["amount"] == "400.00" and row["can_charge"] is True
+
+
+def test_restoring_with_the_greeter_ticked_charges_both_back_and_it_rejoins_the_total(_no_la):
+    plan, a, g = _wholly_cancelled()
+
+    with _charges() as create:
+        result = services.restore_trip(
+            _fresh(plan.lead), a, user=_admin(), charge=True, greeter_ids=[g.pk]
+        )
+
+    g.refresh_from_db()
+    lead = _fresh(plan.lead)
+    assert result.charged == Decimal("400.00") and result.owed == Decimal("0.00")
+    assert create.call_args.kwargs["amount"] == 40000
+    assert result.greeters == [g]
+    assert lead.status == Lead.Status.BOOKED
+    assert (g.cancelled_at, g.cancelled_by, g.cancel_reason) == (None, None, "")
+    assert g.cancel_refund == Decimal("0.00")
+    assert g.revenue_status == Reservation.RevenueStatus.DEFERRED
+    assert lead.quote_total == Decimal("400.00")
+    assert services.remaining_balance(lead) == Decimal("0.00")
+    assert services._live_greeters(lead) == [g]
+    # The plan books again on the order as it stands, greeter included.
+    plan.refresh_from_db()
+    assert plan.quote_total == Decimal("400.00")
+
+
+def test_an_unticked_greeter_stays_cancelled_and_is_not_charged(_no_la):
+    plan, a, g = _wholly_cancelled()
+
+    with _charges() as create:
+        result = services.restore_trip(_fresh(plan.lead), a, user=_admin(), charge=True)
+
+    g.refresh_from_db()
+    assert result.charged == Decimal("300.00") and result.greeters == []
+    assert create.call_args.kwargs["amount"] == 30000
+    assert g.cancelled_at is not None
+    assert g.revenue_status == Reservation.RevenueStatus.REVERSED
+    assert _fresh(plan.lead).quote_total == Decimal("300.00")
+
+
+def test_restoring_without_charging_leaves_the_greeters_refund_owed(_no_la):
+    plan, a, g = _wholly_cancelled()
+
+    with patch.object(stripe.PaymentIntent, "create") as create:
+        result = services.restore_trip(
+            _fresh(plan.lead), a, user=_admin(), charge=False, greeter_ids=[g.pk]
+        )
+
+    create.assert_not_called()
+    assert result.owed == Decimal("400.00")
+    assert services.remaining_balance(_fresh(plan.lead)) == Decimal("400.00")
+
+
+def test_a_recognised_greeter_comes_back_recognised(_no_la):
+    plan = _card(_plan("400.00"))
+    a = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+    when = timezone.now()
+    Greeter.objects.filter(pk=g.pk).update(recognized_at=when)
+    with _refunds():
+        services.cancel_trips(plan.lead, [a], user=_admin(), reason="x")
+
+    with _charges():
+        services.restore_trip(_fresh(plan.lead), a, user=_admin(), charge=True, greeter_ids=[g.pk])
+
+    g.refresh_from_db()
+    assert g.revenue_status == Reservation.RevenueStatus.RECOGNIZED
+    assert g.recognized_at == when
+
+
+@pytest.mark.parametrize("which", ["live", "on-its-own", "other-order", "trip-level", "unknown"])
+def test_restore_refuses_a_greeter_that_was_not_cancelled_with_the_trip(_no_la, which):
+    plan, a, g = _wholly_cancelled()
+    if which == "live":
+        other = _greeter(plan.lead)
+    elif which == "on-its-own":
+        other = _greeter(plan.lead, cancelled_at=timezone.now() - timedelta(hours=1))
+    elif which == "other-order":
+        other = _greeter(_plan("0.00").lead, cancelled_at=a.cancelled_at)
+    elif which == "trip-level":
+        other = GreeterFactory(reservation=a, lead=plan.lead)
+    pk = other.pk if which != "unknown" else 999999
+
+    with (
+        patch.object(stripe.PaymentIntent, "create") as create,
+        pytest.raises(services.PaymentError, match="wasn't cancelled with this trip"),
+    ):
+        services.restore_trip(
+            _fresh(plan.lead), a, user=_admin(), charge=True, greeter_ids=[g.pk, pk]
+        )
+    create.assert_not_called()
+    a.refresh_from_db(), g.refresh_from_db()
+    assert a.trip_status == Reservation.TripStatus.CANCELLED and g.cancelled_at is not None
+
+
+def test_a_restored_greeter_is_never_charged_twice(_no_la):
+    plan = _card(_plan("600.00"))
+    a = _trip(plan.lead, "300.00", days=3)
+    b = _trip(plan.lead, "200.00", days=5)
+    g = _greeter(plan.lead, "100.00", days=4)
+    with _refunds():
+        services.cancel_trips(plan.lead, [a, b], user=_admin(), reason="x")
+    b.refresh_from_db(), g.refresh_from_db()
+    g_refund, b_refund = g.cancel_refund, b.cancel_refund
+    assert g_refund > 0
+
+    with _charges("pi_a"):
+        services.restore_trip(_fresh(plan.lead), a, user=_admin(), charge=True, greeter_ids=[g.pk])
+    # b was cancelled in the same step, but the greeter is back already.
+    assert services.restore_options(_fresh(plan.lead), _admin())[b.pk]["greeters"] == []
+    with pytest.raises(services.PaymentError, match="wasn't cancelled with this trip"):
+        services.restore_trip(_fresh(plan.lead), b, user=_admin(), charge=True, greeter_ids=[g.pk])
+    with _charges("pi_b") as create:
+        result = services.restore_trip(_fresh(plan.lead), b, user=_admin(), charge=True)
+    assert result.charged == b_refund
+    assert create.call_args.kwargs["amount"] == int(b_refund * 100)
+    lead = _fresh(plan.lead)
+    assert ledger.order_balances(lead)["collected"] == Decimal("600.00")
+    assert services.remaining_balance(lead) == Decimal("0.00")
+
+
+def test_the_partial_path_round_trip_puts_the_money_back_as_it_was(_no_la):
+    from apps.payments import trip_money
+
+    plan = _card(_plan("0.00"))
+    _no_show(plan.lead)
+    a = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+    _pay(plan, _fresh(plan.lead).quote_total)  # paid in full, nothing over
+    before = (
+        services.remaining_balance(_fresh(plan.lead)),
+        trip_money.money_for(a).difference,
+        trip_money.greeter_allocation(plan.lead),
+        _fresh(plan.lead).quote_total,
+    )
+    with _refunds():
+        services.cancel_trips(plan.lead, [a], user=_admin(), reason="x")
+    a.refresh_from_db(), g.refresh_from_db()
+    refunded = a.cancel_refund + g.cancel_refund
+
+    with _charges():
+        result = services.restore_trip(
+            _fresh(plan.lead), a, user=_admin(), charge=True, greeter_ids=[g.pk]
+        )
+
+    assert result.charged == refunded
+    a.refresh_from_db()
+    after = (
+        services.remaining_balance(_fresh(plan.lead)),
+        trip_money.money_for(a).difference,
+        trip_money.greeter_allocation(plan.lead),
+        _fresh(plan.lead).quote_total,
+    )
+    assert after == before
+    # Part of it refills the order's money (the greeter's refund was order-level), so the
+    # charge-back is order money, never booked against the trip.
+    charge = plan.charges.get(stripe_payment_intent_id="pi_restore")
+    assert (charge.kind, charge.reservation_id) == (Charge.Kind.BALANCE, None)
+
+
+def test_a_trip_level_greeter_comes_back_with_its_trip(_no_la):
+    plan = _card(_plan("0.00"))
+    a = _trip(plan.lead, "300.00", days=3)
+    b = _trip(plan.lead, "300.00", days=5)
+    GreeterFactory(reservation=a, lead=plan.lead, amount=Decimal("50.00"))
+    a.refresh_from_db()
+    price = a.line_total
+    before = _fresh(plan.lead).quote_total
+    _pay(plan, before)
+    with _refunds():
+        services.cancel_trips(plan.lead, [a], user=_admin(), reason="x")
+    a.refresh_from_db()
+    refunded = a.cancel_refund
+    assert refunded > 0
+    assert services.restore_options(_fresh(plan.lead), _admin())[a.pk]["greeters"] == []
+
+    with _charges():
+        result = services.restore_trip(_fresh(plan.lead), a, user=_admin(), charge=True)
+
+    a.refresh_from_db()
+    assert result.charged == refunded
+    assert a.greeter_total == Decimal("50.00") and a.line_total == price
+    assert _fresh(plan.lead).quote_total == before == price + b.line_total
+
+
+def test_the_restore_endpoint_brings_the_ticked_greeters_back(client, _no_la):
+    plan, a, g = _wholly_cancelled()
+    client.force_login(_admin())
+    with _charges():
+        res = client.post(
+            reverse("order_restore_trip", args=[plan.lead.pk, a.pk]),
+            {"charge": "1", "greeters": [str(g.pk)]},
+        )
+    assert res.status_code == 200, res.content
+    assert res.json()["charged"] == "400.00"
+    assert "greeter" in res.json()["message"]
+    g.refresh_from_db()
+    assert g.cancelled_at is None
+
+
+def test_the_restore_endpoint_refuses_a_bad_greeter_value(client, _no_la):
+    plan, a, g = _wholly_cancelled()
+    client.force_login(_admin())
+    res = client.post(reverse("order_restore_trip", args=[plan.lead.pk, a.pk]), {"greeters": ["x"]})
+    assert res.status_code == 400
+    a.refresh_from_db()
+    assert a.trip_status == Reservation.TripStatus.CANCELLED
+
+
+# --- the dialogs (static/js/app.js), run under node ------------------------------------------
+
+_HARNESS = """
+const vm = require("vm");
+const fs = require("fs");
+const input = JSON.parse(fs.readFileSync(0, "utf8"));
+const calls = { shown: [], posts: [], toggles: [] };
+const el = (value) => ({ value, textContent: "", classList: {
+  remove: () => {}, toggle: (c, on) => calls.toggles.push([c, on]) } });
+const amount = el("");
+const ctx = {
+  calls,
+  URLSearchParams,
+  window: { location: { reload: () => {} } },
+  document: {
+    querySelector: (q) => (q.includes("restore-charge") ? el(input.charge) : null),
+    querySelectorAll: (q) => (input.checked[q.match(/name="([^"]+)"/)[1]] || []).map(el),
+    getElementById: () => el(""),
+  },
+  Alpine: { store: () => ({ show: (o) => calls.shown.push(o), push: () => {} }) },
+  escapeHtml: (s) => String(s),
+  postForm: async (url, body) => {
+    calls.posts.push(body instanceof URLSearchParams ? [...body] : Object.entries(body));
+    return { ok: true };
+  },
+};
+vm.createContext(ctx);
+vm.runInContext(input.source + "; " + input.call, ctx);
+(async () => {
+  const shown = calls.shown[0];
+  const root = { querySelector: (q) => (q.includes("restore-amount") || q.includes("total")
+    ? amount : el("")) };
+  const sync = ctx.window.syncRestoreTrip || ctx.window.syncCancelRefund;
+  sync(root);
+  if (input.confirm) await shown.onConfirm();
+  process.stdout.write(JSON.stringify({
+    message: shown.message, html: shown.html, posts: calls.posts,
+    synced: amount.textContent, toggles: calls.toggles,
+  }));
+})();
+"""
+
+
+def _run_dialog(fn: str, opts: dict, *, checked: dict, charge="1", confirm=True) -> dict:
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    js = (Path(__file__).resolve().parents[3] / "static" / "js" / "app.js").read_text()
+    start = js.index(f"function {fn}(")
+    source = js[start : js.index(f"window.{fn} =", start)]
+    payload = {
+        "source": source,
+        "call": f"{fn}({json.dumps(opts)});",
+        "checked": checked,
+        "charge": charge,
+        "confirm": confirm,
+    }
+    result = subprocess.run(
+        ["node", "-e", _HARNESS], input=json.dumps(payload), capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_the_restore_dialog_lists_the_greeter_ticked_and_posts_it(_no_la):
+    plan, a, g = _wholly_cancelled()
+    opts = {"url": "/r/", **services.restore_options(_fresh(plan.lead), _admin())[a.pk]}
+
+    out = _run_dialog("restoreTrip", opts, checked={"restore-greeter": [str(g.pk)]})
+
+    assert f'name="restore-greeter" value="{g.pk}" checked' in out["html"]
+    assert "Greeter · Ana Diaz" in out["html"] and "$100.00 refunded" in out["html"]
+    assert "$400.00 was refunded when this trip and its greeter were cancelled" in out["message"]
+    assert out["synced"] == "$400.00"
+    assert out["posts"] == [[["charge", "1"], ["greeters", str(g.pk)]]]
+
+
+def test_unticking_the_greeter_takes_its_refund_off_the_amount(_no_la):
+    plan, a, g = _wholly_cancelled()
+    lead = _fresh(plan.lead)
+    opts = {"url": "/r/", **services.restore_options(lead, _admin())[a.pk]}
+
+    out = _run_dialog("restoreTrip", opts, checked={"restore-greeter": []}, charge="0")
+
+    # The dialog's figure for no greeter is the server's.
+    assert out["synced"] == f"${services.restore_quote(lead, a).amount:,.2f}" == "$300.00"
+    assert out["posts"] == [[["charge", "0"]]]
+
+
+def test_the_cancel_dialog_locks_the_greeters_in_once_the_last_trip_is_ticked():
+    plan = _plan("1000.00")
+    _no_show(plan.lead)
+    a = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+    rows = services.cancel_options(plan.lead, _agent())
+    opts = {"url": "/c/", "quote": "APC-1", "trips": rows}
+
+    shown = _run_dialog(
+        "cancelRefund",
+        {**opts, "preselect": a.pk},
+        checked={"cancel-trip": [str(a.pk)]},
+        confirm=False,
+    )
+    assert "Greeters on this order are cancelled with its last trip." in shown["html"]
+    assert f'data-cancel-greeter="{g.pk}"' in shown["html"]
+    assert 'type="checkbox" checked disabled' in shown["html"]
+    assert 'data-cancel-greeters class="grid gap-2 "' in shown["html"]  # shown
+    assert shown["toggles"] == [["hidden", False]]
+
+    hidden = _run_dialog("cancelRefund", opts, checked={"cancel-trip": []}, confirm=False)
+    assert 'data-cancel-greeters class="grid gap-2 hidden"' in hidden["html"]
+    assert hidden["toggles"] == [["hidden", True]]

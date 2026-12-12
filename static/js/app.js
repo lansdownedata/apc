@@ -1182,8 +1182,8 @@ window.tripImport = tripImport;
    card for it. A trip whose pickup has passed is greyed unless the row says this user may
    (an Admin). Every cancel says why (required) and whether it was COVID-19. Posts the
    picks; the page reloads with the result. The order's own greeters (rows with kind
-   "greeter") are listed after the trips with their own share: they have no tick of their
-   own and go, refunded, only when every trip is ticked and the order is cancelled. */
+   "greeter") go with the order's last live trip, refunded their own share: once every
+   trip is ticked they show after the trips, ticked and locked, under one line saying so. */
 function cancelRefund(opts) {
   const rows = opts.trips || [];
   const trips = rows.filter((t) => t.kind !== "greeter");
@@ -1203,32 +1203,41 @@ function cancelRefund(opts) {
       </span>
     </label>`;
   const greeterRow = (g) => `
-    <div class="flex items-start gap-2.5 rounded-lg px-2.5 py-2 ring-1 ring-inset ring-line" data-cancel-greeter="${g.pk}">
-      <i class="ti ti-user-star mt-0.5 text-[14px] text-muted" aria-hidden="true"></i>
+    <label class="flex items-start gap-2.5 rounded-lg px-2.5 py-2 ring-1 ring-inset ring-line" data-cancel-greeter="${g.pk}">
+      <input type="checkbox" checked disabled aria-describedby="cancel-greeters-note" class="mt-0.5 accent-amber-500">
       <span class="min-w-0 flex-1">
         <span class="flex items-baseline justify-between gap-3">
           <span class="text-[12.5px] font-semibold text-ink">${escapeHtml(g.reference)}</span>
           <span class="num text-[12.5px] text-ink">$${escapeHtml(g.amount)}</span>
         </span>
         <span class="block text-[11.5px] text-muted">${escapeHtml(g.when)}</span>
-        <span class="block text-[11px] text-muted">Cancelled with the order, when every trip is ticked.</span>
         ${g.past ? `<span class="block text-[11px] text-amber-700">${g.allowed ? "Service time has passed." : "Service time has passed — an Admin can cancel it."}</span>` : ""}
       </span>
-    </div>`;
+    </label>`;
   const picked = () =>
     Array.from(document.querySelectorAll('input[name="cancel-trip"]:checked')).map((el) => el.value);
   const sum = (list) => list.reduce((total, t) => total + Number(t.amount), 0).toFixed(2);
-  // Every trip ticked cancels the order, and its greeters' shares go back with it.
-  const withGreeters = (chosen) => (trips.length && chosen.length === trips.length ? [...chosen, ...greeters] : chosen);
+  // Every trip ticked is the order's last live trip going: its greeters go with it.
+  const allTicked = (chosen) => trips.length > 0 && chosen.length === trips.length;
+  const withGreeters = (chosen) => (allTicked(chosen) ? [...chosen, ...greeters] : chosen);
   const total = () => sum(withGreeters(trips.filter((t) => picked().includes(String(t.pk)))));
-  window.cancelRefundTotal = total;
+  window.syncCancelRefund = (root) => {
+    root.querySelector("[data-total]").textContent = total();
+    root.querySelector("[data-cancel-greeters]")?.classList.toggle("hidden", !allTicked(picked()));
+  };
   const andGreeters = greeters.length ? ` and its greeter${greeters.length === 1 ? "" : "s"}` : "";
+  const greeterBlock = trips.length && greeters.length
+    ? `<div data-cancel-greeters class="grid gap-2 ${allTicked(trips.filter(ticked)) ? "" : "hidden"}">
+         <p id="cancel-greeters-note" class="text-[11.5px] text-muted">Greeters on this order are cancelled with its last trip.</p>
+         ${greeters.map(greeterRow).join("")}
+       </div>`
+    : "";
   Alpine.store("modal").show({
     title: "Cancel trips and refund?",
     message: `${opts.quote}: tick the trips to cancel. Each one's money goes back to the card; cancelling every trip cancels the order${andGreeters}. This cannot be undone.`,
-    html: `<div class="mt-3 grid gap-2 text-left" onchange="this.querySelector('[data-total]').textContent = window.cancelRefundTotal()">
+    html: `<div class="mt-3 grid gap-2 text-left" onchange="window.syncCancelRefund(this)">
         ${trips.length ? trips.map(row).join("") : '<p class="text-[12.5px] text-muted">No live trips on this order.</p>'}
-        ${trips.length ? greeters.map(greeterRow).join("") : ""}
+        ${greeterBlock}
         <p class="text-[12.5px] text-ink">Refund $<span class="num font-semibold" data-total>${sum(withGreeters(trips.filter(ticked)))}</span> to the card.</p>
         <label for="cancel-reason" class="mt-1 block text-[12.5px] font-medium text-ink">Reason</label>
         <input id="cancel-reason" type="text" maxlength="255" class="field" placeholder="e.g. Event postponed">
@@ -1270,10 +1279,30 @@ window.cancelRefund = cancelRefund;
    dispatch drawer (templates/components/restore_trip.html). States what the cancellation
    refunded and, when the order's saved card can take it, asks whether to charge it back
    now or leave it owed. The charge comes first server-side: on a decline nothing is
-   restored and the dialog stays open with the reason. The page reloads with the result. */
+   restored and the dialog stays open with the reason. The page reloads with the result.
+   The order's own greeters cancelled with the trip (`opts.greeters`) are listed ticked:
+   a ticked one comes back with the trip and follows its choice, so the amount is worked
+   out again from the ticks, as payments.services.restore_quote does. */
 function restoreTrip(opts) {
-  const amount = Number(opts.amount || 0);
-  const money = `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const greeters = opts.greeters || [];
+  // The trip's own part, then the ticked greeters' refunds, capped at their prices and at
+  // what the order would owe with them back (in cents, as restore_quote rounds).
+  const restoreAmount = (ticked) => {
+    const cents = (v) => Math.round(Number(v || 0) * 100);
+    const tripPart = cents(opts.trip_amount);
+    const refunds = ticked.reduce((n, g) => n + cents(g.refund), 0);
+    const prices = ticked.reduce((n, g) => n + cents(g.total), 0);
+    const owes = Math.max(cents(opts.trip_owes) + prices, 0);
+    return (tripPart + Math.max(Math.min(refunds, owes - tripPart, prices), 0)) / 100;
+  };
+  const tickedGreeters = () => {
+    const on = Array.from(document.querySelectorAll('input[name="restore-greeter"]:checked')).map((el) => el.value);
+    return greeters.filter((g) => on.includes(String(g.pk)));
+  };
+  const amountFor = (ticked) => (greeters.length ? restoreAmount(ticked) : Number(opts.amount || 0));
+  const amount = amountFor(greeters);
+  const dollars = (n) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const money = dollars(amount);
   const choice = (value, checked, title, detail) =>
     `<label class="flex items-start gap-2.5 rounded-lg px-3 py-2.5 ring-1 ring-line hover:bg-surface2 cursor-pointer">
        <input type="radio" name="restore-charge" value="${value}" class="mt-1" ${checked ? "checked" : ""}>
@@ -1287,19 +1316,47 @@ function restoreTrip(opts) {
   } else if (amount > 0) {
     body = `<p class="text-[12.5px] text-ink">It is added to what the order owes. ${escapeHtml(opts.note || "")}</p>`;
   }
+  const withGreeters = greeters.length ? ` and its greeter${greeters.length === 1 ? "" : "s"}` : "";
   const facts = amount > 0
-    ? `${money} was refunded when this trip was cancelled.`
-    : "Nothing refunded for this trip is owed, so nothing is charged.";
+    ? `${money} was refunded when this trip${withGreeters} ${greeters.length ? "were" : "was"} cancelled.`
+    : `Nothing refunded for this trip${withGreeters} is owed, so nothing is charged.`;
+  const greeterRow = (g) => `
+    <label class="flex items-start gap-2.5 rounded-lg px-2.5 py-2 ring-1 ring-inset ring-line cursor-pointer hover:bg-slate-50" data-restore-greeter="${g.pk}">
+      <input type="checkbox" name="restore-greeter" value="${g.pk}" checked class="mt-0.5 accent-amber-500">
+      <span class="min-w-0 flex-1">
+        <span class="flex items-baseline justify-between gap-3">
+          <span class="text-[12.5px] font-semibold text-ink">${escapeHtml(g.reference)}</span>
+          <span class="num text-[12.5px] text-ink">${Number(g.refund) > 0 ? `$${escapeHtml(g.refund)} refunded` : "Nothing refunded"}</span>
+        </span>
+        <span class="block text-[11.5px] text-muted">${escapeHtml(g.when)}</span>
+      </span>
+    </label>`;
+  const greeterBlock = greeters.length
+    ? `<div class="grid gap-2"><p class="text-[11.5px] text-muted">Cancelled with this trip. Ticked greeters come back with it and follow the same choice.</p>${greeters.map(greeterRow).join("")}</div>`
+    : "";
+  // The amount line follows the greeters left ticked.
+  const amountLine = amount > 0
+    ? `<p class="text-[12.5px] text-ink">With the ticked greeters: <span class="num font-semibold" data-restore-amount>${money}</span></p>`
+    : "";
+  window.syncRestoreTrip = (root) => {
+    const el = root.querySelector("[data-restore-amount]");
+    if (el) el.textContent = dollars(amountFor(tickedGreeters()));
+  };
   Alpine.store("modal").show({
     title: "Restore this trip?",
     message: `${opts.reference}: ${facts}${opts.rebooks ? " Restoring it books the order again." : ""}`,
-    html: `<div class="mt-3 grid gap-2 text-left">${body}<p id="restore-error" role="alert" class="hidden text-[12.5px] text-rose-600"></p></div>`,
+    html: `<div class="mt-3 grid gap-2 text-left" onchange="window.syncRestoreTrip(this)">${greeterBlock}${greeters.length ? amountLine : ""}${body}<p id="restore-error" role="alert" class="hidden text-[12.5px] text-rose-600"></p></div>`,
     variant: "gold",
     confirmText: "Restore trip",
     onConfirm: async () => {
       const picked = document.querySelector('input[name="restore-charge"]:checked');
+      let data = { charge: picked ? picked.value : "0" };
+      if (greeters.length) {
+        data = new URLSearchParams(data);
+        tickedGreeters().forEach((g) => data.append("greeters", g.pk));
+      }
       try {
-        await postForm(opts.url, { charge: picked ? picked.value : "0" });
+        await postForm(opts.url, data);
       } catch (e) {
         // Rejecting keeps the dialog open: the reason sits under the choices.
         const line = document.getElementById("restore-error");

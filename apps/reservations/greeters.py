@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Decimal
 
 from django.db import transaction
@@ -177,14 +177,17 @@ def cancel_greeter(
     keep: bool = False,
     reason: str = "",
     already_locked: bool = False,
+    at: datetime | None = None,
 ) -> Greeter:
     """Stamp an order-level greeter cancelled once its money is settled: who, when, why
     and what went back to the card (`cancel_refund`). Refunded, or cancelled with the whole
-    order (``whole``), it is Reversed and leaves the order total; kept (``keep``, a late
-    cancel) its revenue status stands and it stays in the total. Moves no money: the
-    caller has refunded first (`payments.services`). The row is locked and a greeter
-    already cancelled is refused, unless ``already_locked``: the caller holds the lock on
-    `greeter` and has checked it (`payments.services.cancel_order_greeter`)."""
+    order or its last live trip (``whole``), it is Reversed and leaves the order total;
+    kept (``keep``, a late cancel) its revenue status stands and it stays in the total.
+    Moves no money: the caller has refunded first (`payments.services`). The row is locked
+    and a greeter already cancelled is refused, unless ``already_locked``: the caller holds
+    the lock on `greeter` and has checked it (`payments.services.cancel_order_greeter`).
+    ``at`` is the moment to record (now by default): cancelled with trips, it is theirs, so
+    restoring one of them finds it (`payments.services.restore_trip`)."""
     from .models import Reservation
 
     if not greeter.is_order_level:
@@ -197,7 +200,7 @@ def cancel_greeter(
         reversed_ = locked.revenue_status == Reservation.RevenueStatus.REVERSED
         if locked.cancelled_at is not None or reversed_:
             raise GreeterRefused(ERR_ALREADY_CANCELLED)
-    locked.cancelled_at = timezone.now()
+    locked.cancelled_at = at or timezone.now()
     locked.cancelled_by = user
     locked.cancel_reason = (reason or "").strip()[:255]
     locked.cancel_refund = Decimal(refund)
@@ -211,3 +214,35 @@ def cancel_greeter(
     greeter.revenue_status = locked.revenue_status
     _refresh_deposit_basis(locked.lead)
     return locked
+
+
+def restore_greeter(greeter: Greeter) -> Greeter:
+    """Bring back an order-level greeter cancelled with a trip that is being restored: the
+    reverse of `cancel_greeter`. Its revenue goes back to where it stood before the cancel
+    (Recognized once it was recognised, else Deferred), the cancel fields are cleared and it
+    counts in the order total again. Moves no money: the caller has charged back first, or
+    leaves its refund owed (`payments.services.restore_trip`). The caller holds the lock on
+    `greeter` and has checked it was cancelled with that trip."""
+    from .models import Reservation
+
+    greeter.revenue_status = (
+        Reservation.RevenueStatus.RECOGNIZED
+        if greeter.recognized_at is not None
+        else Reservation.RevenueStatus.DEFERRED
+    )
+    greeter.cancelled_at = None
+    greeter.cancelled_by = None
+    greeter.cancel_reason = ""
+    greeter.cancel_refund = Decimal("0.00")
+    greeter.save(
+        update_fields=[
+            "revenue_status",
+            "cancelled_at",
+            "cancelled_by",
+            "cancel_reason",
+            "cancel_refund",
+            "updated_at",
+        ]
+    )
+    _refresh_deposit_basis(greeter.lead)
+    return greeter
