@@ -1073,7 +1073,7 @@ def test_the_page_costs_the_same_whatever_the_trip_holds(account, client_as, mak
     # Measured 34: the session and account (3), the trip with its stops and passengers (3),
     # the order's trips (1), the money split (5, the order's own greeters among them), the
     # driver (1), the deposit and when it was posted (2), the status history (1), the pay
-    # page's ledger reads for a booked order (12), the extras (1), the open requests (1) and
+    # page's ledger reads for a booked order (13), the extras (1), the open requests (1) and
     # the greeters (3: the trip's, its order's trips', and the order's own, one read each
     # whatever the page holds).
     assert len(many) <= 34

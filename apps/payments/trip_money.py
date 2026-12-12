@@ -209,9 +209,9 @@ def _allocate(
         )
         shares: dict[tuple[int, int], Decimal] = {}
         # Money paid in LimoAnywhere (APC-146) is its trip's or greeter's share first,
-        # never pooled.
-        for trip in trips:
-            if trip.pk in frozen:
+        # never pooled. Settled trips are honoured in pickup order, never the editor's.
+        for trip in claimants:
+            if not isinstance(trip, Greeter) and trip.pk in frozen:
                 own = min(Decimal(trip.paid_outside_amount or 0), Decimal(frozen[trip.pk]))
                 take = min(pool, Decimal(frozen[trip.pk]) - own)
                 shares[_claim(trip)] = (own + take).quantize(_CENTS)
@@ -278,10 +278,21 @@ def allocations(leads: Iterable, *, as_live: Collection[int] = ()) -> dict[int, 
     return _allocate(leads, as_live)[0]
 
 
-def greeter_allocations(leads: Iterable) -> dict[int, dict[int, Decimal]]:
+def greeter_allocations(
+    leads: Iterable, *, as_live: Collection[int] = ()
+) -> dict[int, dict[int, Decimal]]:
     """{lead pk: {order-level greeter pk: prepaid share}}, by the same rule and in the same
-    four queries as `allocations`. A trip's own greeter is part of its trip's share."""
-    return _allocate(leads, ())[1]
+    four queries as `allocations` (``as_live`` likewise names cancelled trips read as live).
+    A trip's own greeter is part of its trip's share."""
+    return _allocate(leads, as_live)[1]
+
+
+def allocations_with_greeters(
+    leads: Iterable, *, as_live: Collection[int] = ()
+) -> tuple[dict[int, dict[int, Decimal]], dict[int, dict[int, Decimal]]]:
+    """(`allocations`, `greeter_allocations`) in one pass: four queries, not eight, for a
+    caller that needs both sides."""
+    return _allocate(leads, as_live)
 
 
 def allocation(lead, *, as_live: Collection[int] = ()) -> dict[int, Decimal]:
@@ -296,10 +307,10 @@ def allocation(lead, *, as_live: Collection[int] = ()) -> dict[int, Decimal]:
     return allocations([lead], as_live=as_live)[lead.pk]
 
 
-def greeter_allocation(lead) -> dict[int, Decimal]:
+def greeter_allocation(lead, *, as_live: Collection[int] = ()) -> dict[int, Decimal]:
     """The prepaid share of each of the order's own greeters, by greeter pk
     (`greeter_allocations` for one order)."""
-    return greeter_allocations([lead])[lead.pk]
+    return greeter_allocations([lead], as_live=as_live)[lead.pk]
 
 
 def money_for(trip, *, restored: bool = False) -> TripMoney:

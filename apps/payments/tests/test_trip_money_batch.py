@@ -341,3 +341,48 @@ def test_greeter_allocations_match_each_orders_and_cost_one_query_more(
         trip_money.greeter_allocations(leads)
     with django_assert_num_queries(4):
         trip_money.allocations(leads)
+
+
+# --- the frozen pass runs in pickup order (fix round 1) -------------------------------------
+
+
+def _settled(lead, trip, share: str) -> None:
+    trip.trip_status = S.DONE
+    trip.save(update_fields=["trip_status", "updated_at"])
+    TripReview.objects.create(
+        reservation=trip, processed_at=timezone.now(), prepaid_share=Decimal(share)
+    )
+
+
+def test_a_short_pool_honours_settled_trips_in_pickup_order_not_sort_order():
+    lead = _order(S.DONE, S.DONE)
+    early, late = lead.reservations.order_by("pickup_date")
+    # The editor's sort order disagrees with the pickup order.
+    Reservation.objects.filter(pk=early.pk).update(sort_order=1)
+    Reservation.objects.filter(pk=late.pk).update(sort_order=0)
+    _settled(lead, early, "300.00")
+    _settled(lead, late, "300.00")  # $600 settled against a $300 pool
+    assert trip_money.allocation(lead) == {early.pk: Decimal("300.00"), late.pk: Decimal("0.00")}
+
+
+def test_a_settled_trip_keeps_its_share_when_an_earlier_greeter_is_added():
+    lead = _order(S.DONE, prepaid="185.00")
+    trip = lead.reservations.get()
+    _settled(lead, trip, "185.00")
+    greeter = _greeter(lead, on=date(2026, 11, 30), booked="100.00")  # before the trip
+    assert trip_money.allocation(lead) == {trip.pk: Decimal("185.00")}
+    assert trip_money.greeter_allocation(lead) == {greeter.pk: Decimal("0.00")}
+
+
+def test_allocations_with_greeters_is_both_maps_in_one_pass(django_assert_num_queries):
+    leads = _orders()
+    for lead in leads[1:4]:
+        _greeter(lead, on=date(2026, 12, 2))
+    restored = leads[1].reservations.get(trip_status=S.CANCELLED).pk
+    with django_assert_num_queries(4):
+        trips, greeters = trip_money.allocations_with_greeters(leads, as_live=(restored,))
+    assert trips == trip_money.allocations(leads, as_live=(restored,))
+    assert greeters == trip_money.greeter_allocations(leads, as_live=(restored,))
+    # Not vacuous: restoring the cancelled trip moves the greeter's share.
+    assert greeters[leads[1].pk] != trip_money.greeter_allocations(leads)[leads[1].pk]
+    assert trip_money.greeter_allocation(leads[1], as_live=(restored,)) == greeters[leads[1].pk]
