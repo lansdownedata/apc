@@ -297,31 +297,45 @@ def _refresh_deposit_basis(lead) -> None:
     refresh_deposit_basis(lead.pk)
 
 
+def _zone_for(trips: list[Reservation], day: date | None) -> str:
+    """The zone an order-level greeter meeting on ``day`` is stored in: the first live trip
+    that day (a DCA to LAX order's LA leg is Pacific), else the order's first live trip.
+    ``trips`` are the order's live trips by pickup."""
+    same_day = next((t for t in trips if day is not None and t.pickup_date == day), None)
+    return (same_day or trips[0]).pickup_timezone
+
+
 @transaction.atomic
 def add_order_greeter(lead, data: dict, *, user=None) -> Greeter:
     """Add a greeter to the whole order. `data` is one editor row (`pricing`, `amount`,
     `rate`, `hours`, `firstName`, `lastName`, `email`, `mobile`, `notes`, and who it is paid:
-    `vendor`, `payAmount`). It meets at the first live trip's date, time and zone, which
-    staff can then change. Refused on an order with no live trip, an imported history order
-    or a GNet farm-in order."""
+    `vendor`, `payAmount`). It meets at the first live trip's date and time unless staff
+    pick others, in the zone of the live trip on its day (`_zone_for`). Refused on an order
+    with no live trip, an imported history order or a GNet farm-in order. The order's row
+    is locked first, as a last-trip cancel locks it, so a greeter never lands on an order
+    whose last trip has just been cancelled."""
     from apps.dispatch.selectors import CANCELLED_STATUSES
+    from apps.leads.models import Lead
     from apps.leads.services import has_live_trip
 
+    Lead.objects.select_for_update(of=("self",)).filter(pk=lead.pk).first()
     if lead.imported_history:
         raise GreeterRefused(ERR_HISTORY)
     if lead.farm_in is not None:
         raise GreeterRefused(ERR_FARM_IN)
     if not has_live_trip(lead):
         raise GreeterRefused(ERR_NO_TRIP)
-    first = (
-        lead.reservations.exclude(trip_status__in=CANCELLED_STATUSES)
-        .order_by("pickup_date", "pickup_time", "pk")
-        .first()
+    trips = list(
+        lead.reservations.exclude(trip_status__in=CANCELLED_STATUSES).order_by(
+            "pickup_date", "pickup_time", "pk"
+        )
     )
+    first = trips[0]
     row = _row(data)
     row.pop("id")
     when = {"service_date": first.pickup_date, "start_time": first.pickup_time} | _when(data)
-    greeter = Greeter(lead=lead, created_by=user, timezone=first.pickup_timezone, **when, **row)
+    zone = _zone_for(trips, when["service_date"])
+    greeter = Greeter(lead=lead, created_by=user, timezone=zone, **when, **row)
     refused = payee_refusal(greeter, who="This greeter")
     if refused:
         raise GreeterRefused(refused)
@@ -355,43 +369,51 @@ def _rebills(greeter: Greeter, row: dict) -> bool:
 @transaction.atomic
 def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
     """Change an order-level greeter's price, person, pay, date and start time from one form
-    row. Its zone stays the one it was given. Once it has a vendor bill its vendor is fixed,
-    and its pay too once that bill is approved; a draft bill follows the new pay. Refused
-    once it is cancelled or reversed, and on a history or GNet farm-in order, as adding is.
-    While it is on a billing-account invoice, what the invoice billed (its price, date and
-    start time) is refused until that invoice is voided; its person, notes, vendor and pay
-    stay editable, and a save that posts the billed figures unchanged passes."""
+    row, and return it as saved. Its zone stays the one it was given. Once it has a vendor
+    bill its vendor is fixed, and its pay too once that bill is approved; a draft bill
+    follows the new pay. Refused once it is cancelled or reversed, read on its locked row so
+    a cancel that landed after ``greeter`` was read is seen, and on a history or GNet farm-in
+    order, as adding is. While it is on a billing-account invoice, what the invoice billed
+    (its price, date and start time) is refused until that invoice is voided; its person,
+    notes, vendor and pay stay editable, and a save that posts the billed figures unchanged
+    passes."""
     from apps.reservations.models import Reservation
 
     if not greeter.is_order_level:
         raise GreeterRefused(ERR_TRIP_LEVEL)
-    if greeter.cancelled_at or greeter.revenue_status == Reservation.RevenueStatus.REVERSED:
+    # Every check and the save read the locked row: a stale copy never makes an old change
+    # look new, and never writes back a cancel or a recognition it did not see.
+    locked = (
+        Greeter.objects.select_for_update(of=("self",))
+        .select_related("lead", "payable")
+        .get(pk=greeter.pk)
+    )
+    if locked.cancelled_at or locked.revenue_status == Reservation.RevenueStatus.REVERSED:
         raise GreeterRefused(ERR_CANCELLED)
-    if greeter.lead.imported_history:
+    if locked.lead.imported_history:
         raise GreeterRefused(ERR_HISTORY)
-    if greeter.lead.farm_in is not None:
+    if locked.lead.farm_in is not None:
         raise GreeterRefused(ERR_FARM_IN)
     row = _row(data) | _when(data)
     row.pop("id")
-    if _rebills(greeter, row):
-        label = invoiced_on([greeter])
+    if _rebills(locked, row):
+        label = invoiced_on([locked])
         if label:
             raise GreeterRefused(ERR_INVOICED_CHANGE.format(label=label))
-    refused = pay_refusal(greeter, row, who="This greeter")
+    refused = pay_refusal(locked, row, who="This greeter")
     if refused:
         raise GreeterRefused(refused)
-    # Read from the locked row, so a stale copy never makes an old change look new.
-    before = _told(Greeter.objects.select_for_update().get(pk=greeter.pk))
+    before = _told(locked)
     for field, value in row.items():
-        setattr(greeter, field, value)
-    refused = payee_refusal(greeter, who="This greeter")
+        setattr(locked, field, value)
+    refused = payee_refusal(locked, who="This greeter")
     if refused:
         raise GreeterRefused(refused)
-    greeter.save()
-    _settle_bill(greeter)
-    _refresh_deposit_basis(greeter.lead)
-    announce(greeter, before)
-    return greeter
+    locked.save()
+    _settle_bill(locked)
+    _refresh_deposit_basis(locked.lead)
+    announce(locked, before)
+    return locked
 
 
 @transaction.atomic

@@ -337,3 +337,106 @@ def test_booking_freezes_each_order_greeters_total():
     assert pricing.freeze_booked_totals(lead) == 0  # idempotent: nothing re-frozen
     g.refresh_from_db()
     assert g.booked_total == Decimal("40.00")
+
+
+# --- final review fixes: locks and the zone ---------------------------------------------
+
+
+def test_update_rechecks_a_cancel_that_landed_after_the_greeter_was_read():
+    """A cancel committed between reading the greeter and saving the edit is seen on the
+    locked row, so a refunded greeter's price never changes."""
+    lead = LeadFactory()
+    _trip(lead)
+    g = greeters.add_order_greeter(lead, _data(), user=None)
+    stale = Greeter.objects.get(pk=g.pk)
+    Greeter.objects.filter(pk=g.pk).update(
+        cancelled_at=timezone.now(), revenue_status=Reservation.RevenueStatus.REVERSED
+    )
+    with pytest.raises(greeters.GreeterRefused) as err:
+        greeters.update_greeter(stale, _data(amount="999"), user=None)
+    assert str(err.value) == "A cancelled greeter can't be changed."
+    assert Greeter.objects.get(pk=g.pk).amount == Decimal("120.00")
+
+
+def test_update_rechecks_a_kept_cancel_on_the_locked_row():
+    lead = LeadFactory()
+    _trip(lead)
+    g = greeters.add_order_greeter(lead, _data(), user=None)
+    stale = Greeter.objects.get(pk=g.pk)
+    Greeter.objects.filter(pk=g.pk).update(cancelled_at=timezone.now())
+    with pytest.raises(greeters.GreeterRefused):
+        greeters.update_greeter(stale, _data(amount="999"), user=None)
+    assert Greeter.objects.get(pk=g.pk).amount == Decimal("120.00")
+
+
+def test_add_locks_the_order_before_reading_its_live_trips():
+    """A last-trip cancel holds the order's row while it cancels the greeters: adding one
+    waits on the same lock, so it never lands on an order that just went Lost."""
+    import re
+
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    lead = LeadFactory()
+    _trip(lead)
+    with CaptureQueriesContext(connection) as ctx:
+        greeters.add_order_greeter(lead, _data(), user=None)
+    sql = [q["sql"] for q in ctx.captured_queries]
+    lead_table = Lead._meta.db_table
+    trip_table = Reservation._meta.db_table
+    lock = next(
+        i
+        for i, s in enumerate(sql)
+        if "FOR UPDATE" in s and re.search(rf"FROM [`\"]{lead_table}[`\"]", s)
+    )
+    first_trip_read = next(
+        i for i, s in enumerate(sql) if re.search(rf"FROM [`\"]{trip_table}[`\"]", s)
+    )
+    assert lock < first_trip_read
+
+
+def test_add_takes_the_zone_of_the_live_trip_on_the_chosen_day():
+    """A DCA to LAX order: a greeter meeting the LA leg is stored in Pacific time; a day
+    with no trip falls back to the first live trip's zone."""
+    lead = LeadFactory()
+    _trip(
+        lead,
+        pickup_date=date(2026, 6, 2),
+        pickup_time=time(7, 0),
+        pickup_timezone="America/New_York",
+    )
+    _trip(
+        lead,
+        pickup_date=date(2026, 6, 5),
+        pickup_time=time(18, 0),
+        pickup_timezone="America/Los_Angeles",
+    )
+    _trip(
+        lead,
+        pickup_date=date(2026, 6, 6),
+        pickup_time=time(9, 0),
+        pickup_timezone="America/Denver",
+        trip_status=Reservation.TripStatus.CANCELLED,
+    )
+    la = greeters.add_order_greeter(
+        lead, _data(serviceDate="2026-06-05", startTime="17:30"), user=None
+    )
+    assert (la.service_date, la.start_time, la.timezone) == (
+        date(2026, 6, 5),
+        time(17, 30),
+        "America/Los_Angeles",
+    )
+    cancelled_day = greeters.add_order_greeter(lead, _data(serviceDate="2026-06-06"), user=None)
+    assert cancelled_day.timezone == "America/New_York"
+    no_trip = greeters.add_order_greeter(lead, _data(serviceDate="2026-06-09"), user=None)
+    assert no_trip.timezone == "America/New_York"
+
+
+def test_update_moving_the_date_keeps_the_stored_zone():
+    lead = LeadFactory()
+    _trip(lead, pickup_date=date(2026, 6, 2), pickup_timezone="America/New_York")
+    _trip(lead, pickup_date=date(2026, 6, 5), pickup_timezone="America/Los_Angeles")
+    g = greeters.add_order_greeter(lead, _data(), user=None)
+    out = greeters.update_greeter(g, _data(serviceDate="2026-06-05"), user=None)
+    out.refresh_from_db()
+    assert out.timezone == "America/New_York"
