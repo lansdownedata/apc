@@ -20,7 +20,7 @@ from apps.payments.receipts import card_label
 
 from . import editor as reservation_editor
 from . import processing, review_views
-from .models import Reservation, TripReview
+from .models import ProcessingEvent, Reservation, TripReview
 
 # What an agent may set a trip's status to from here: the three that settle (spec §4.1).
 _SETTABLE = (
@@ -171,6 +171,8 @@ def _bills(request, filters, sort: str) -> HttpResponse:
 def _pane(request, trip) -> dict:
     """What the processing footer and history add to the review fragment."""
     review = TripReview.objects.select_related("processed_by", "unlocked_by").get(reservation=trip)
+    if not request.user.has_payments_access:
+        return _pane_without_money(trip, review)
     money = trip_money.money_for(trip)
     plan = getattr(trip.lead, "payment", None)
     charges = list(
@@ -237,6 +239,38 @@ def _pane(request, trip) -> dict:
         ),
         "trip_charges": charges,
         "events": list(review.events.select_related("actor", "charge")),
+    }
+
+
+def _pane_without_money(trip, review) -> dict:
+    """The pane for someone without payments access: no paid amount, charge, refund, card,
+    hold or money event is read, so none can reach the page. Photos and the trip's status
+    stay; the history keeps only the steps that move no money."""
+    return {
+        "hold": None,
+        "photos": list(review.photos.select_related("uploaded_by")),
+        "can_add_photos": False,
+        "review": review,
+        "prepaid": 0,
+        "paid_for_trip": 0,
+        "card_refundable": 0,
+        "refund_methods": [],
+        "needs_status": processing.needs_status(trip),
+        "settable_statuses": [(s.value, s.label) for s in _SETTABLE],
+        "difference": 0,
+        "from_hold": 0,
+        "from_card": 0,
+        "owed_back": 0,
+        "price_lines": trip.price_lines(),
+        "card_on_file": False,
+        "invoice_note": "",
+        "card_label": "",
+        "trip_charges": [],
+        "events": list(
+            review.events.filter(
+                kind__in=(ProcessingEvent.Kind.PROCESSED, ProcessingEvent.Kind.UNLOCKED)
+            ).select_related("actor")
+        ),
     }
 
 
@@ -321,7 +355,6 @@ def processing_refund(request: HttpRequest, pk: int) -> JsonResponse:
     from apps.payments import services as payments
 
     from . import reviews
-    from .models import ProcessingEvent
 
     trip = _trip(pk)
     if trip.lead.imported_history:

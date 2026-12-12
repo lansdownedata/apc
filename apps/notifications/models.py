@@ -12,8 +12,12 @@ class NotificationQuerySet(models.QuerySet):
     def for_user(self, user):
         """What `user`'s tray is allowed to show (APC-77): notifications addressed to them,
         plus the shared ones (`user` null — every `Notification.notify` caller that names
-        no one: payment, dispatch, sync and lead alerts), which all staff see."""
-        return self.filter(models.Q(user=user) | models.Q(user__isnull=True))
+        no one: payment, dispatch, sync and lead alerts), which all staff see. Money alerts
+        (`Notification.MONEY_KINDS`) go only to people with payments access."""
+        mine = self.filter(models.Q(user=user) | models.Q(user__isnull=True))
+        if user.has_payments_access:
+            return mine
+        return mine.exclude(kind__in=Notification.MONEY_KINDS)
 
     def unread_for(self, user):
         """`for_user`, minus what they've read. A shared alert is read per person (a
@@ -53,6 +57,21 @@ class Notification(TimeStampedModel):
         CUSTOMER_REQUEST = "customer_request", "Customer request"
         # An automated message (nobody clicked) failed for at least one of its recipients.
         MESSAGE_FAILED = "message_failed", "Message not sent"
+
+    # Kinds whose title or detail can carry an amount, a card or why a payment failed: the
+    # tray shows them only to people with payments access. SYNC_FAILED stays out: it is
+    # shared with LimoAnywhere, offer-email and driver-link failures.
+    MONEY_KINDS = frozenset(
+        {
+            Kind.BALANCE_FAILED,
+            Kind.BALANCE_PAID,
+            Kind.DEPOSIT_PAID,
+            Kind.AUTH_EXPIRING,
+            Kind.AUTH_EXPIRED,
+            Kind.HOLD_FAILED,
+            Kind.HOLD_UNBOOKED,
+        }
+    )
 
     # Every notification is about an order, except a vendor task's escalation (APC-71).
     lead = models.ForeignKey(

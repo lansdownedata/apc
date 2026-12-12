@@ -153,7 +153,7 @@ def trip_context(request: HttpRequest, trip: Reservation) -> dict:
         "state": _review_json(review, coverage),
         "payable": payable,
         "payable_state": payables.payable_json(payable) if payable else None,
-        "money": _money_json(trip),
+        "money": _money_json(trip, request.user),
         "card_on_file": bool(
             getattr(trip.lead, "payment", None) and trip.lead.payment.stripe_payment_method_id
         ),
@@ -246,7 +246,11 @@ def trip_review_save(request: HttpRequest, pk: int) -> JsonResponse:
     payables.refresh_for_trip(trip)
     trip.refresh_from_db()
     return JsonResponse(
-        {"ok": True, "review": _review_json(review, _coverage(trip)), "money": _money_json(trip)}
+        {
+            "ok": True,
+            "review": _review_json(review, _coverage(trip)),
+            "money": _money_json(trip, request.user),
+        }
     )
 
 
@@ -289,8 +293,11 @@ def trip_review_issue_resolve(request: HttpRequest, pk: int) -> JsonResponse:
 # --- a trip's money (APC-101) ---------------------------------------------------------
 
 
-def _money_json(trip) -> dict:
+def _money_json(trip, user) -> dict:
+    """The trip's price, plus what was paid and what is owed for people with payments access."""
     m = trip_money.money_for(trip)
+    if not user.has_payments_access:
+        return {"line_total": _money(m.line_total)}
     return {
         "line_total": _money(m.line_total),
         "allocated": _money(m.allocated),

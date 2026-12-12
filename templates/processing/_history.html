@@ -1,5 +1,5 @@
 {% load humanize time_filters %}
-{% if trip_charges or prepaid %}
+{% if can_pay and trip_charges or can_pay and prepaid %}
 <section class="px-6 py-4 border-t border-line">
   <p class="text-[11px] font-semibold uppercase tracking-wide text-muted mb-2">Charges on this trip</p>
   {% if prepaid %}
@@ -62,7 +62,7 @@
 <section class="px-6 py-4 border-t border-line">
   <p class="text-[11px] font-semibold uppercase tracking-wide text-muted mb-2">History</p>
   {% for e in events %}
-  <div class="text-[12.5px] text-muted py-0.5"><span class="num">{{ e.created_at|trip_clock:trip }}</span> · {{ e.get_kind_display }}{% if e.amount %} ${{ e.amount|floatformat:2|intcomma }}{% endif %}{% if e.actor %} by {% firstof e.actor.get_full_name e.actor.username %}{% endif %}{% if e.note %}: “{{ e.note }}”{% endif %}</div>
+  <div class="text-[12.5px] text-muted py-0.5"><span class="num">{{ e.created_at|trip_clock:trip }}</span> · {{ e.get_kind_display }}{% if can_pay and e.amount %} ${{ e.amount|floatformat:2|intcomma }}{% endif %}{% if e.actor %} by {% firstof e.actor.get_full_name e.actor.username %}{% endif %}{% if e.note %}: “{{ e.note }}”{% endif %}</div>
   {% endfor %}
 </section>
 {% endif %}

@@ -78,6 +78,7 @@ def _due_rule(rule: terms.TermRule) -> dict:
 
 
 @login_required
+@payment_access_required
 @require_GET
 def billing_list(request: HttpRequest) -> HttpResponse:
     filters = invoices.BillingFilters.from_query(request.GET)

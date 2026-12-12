@@ -131,11 +131,15 @@
             <span class="ml-auto text-[10.5px] font-semibold px-2 py-0.5 rounded-full chip-ring">Accounting</span>
           </div>
           <div class="flex justify-between"><span class="text-muted">Trip total</span><span class="num" x-text="'$' + money.line_total"></span></div>
+          {% if can_pay %}
           <div class="flex justify-between"><span class="text-muted">Already paid</span><span class="num" x-text="'$' + money.allocated"></span></div>
           <div class="flex justify-between items-baseline border-t border-dashed border-line mt-2 pt-2">
             <span class="text-[11px] font-semibold uppercase tracking-wide text-muted" x-text="owes() > 0 ? 'To charge' : owes() < 0 ? 'To refund' : 'Nothing owed'"></span>
             <b class="num text-[16px]" x-text="'$' + Math.abs(owes()).toFixed(2)"></b>
           </div>
+          {% else %}
+          <p class="text-[12.5px] text-muted">Payment details need payments access.</p>
+          {% endif %}
         </div>
       </section>
 
