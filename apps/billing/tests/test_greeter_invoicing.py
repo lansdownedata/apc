@@ -779,6 +779,43 @@ def test_an_invoiced_greeter_cannot_be_changed(accountant) -> None:
         update_greeter(greeter, row, user=accountant)
     assert str(err.value) == f"On {invoice.label}. Void and replace it to change the price."
     assert Greeter.objects.get(pk=greeter.pk).total == Decimal("75.00")
+    later = {**row, "amount": "75", "serviceDate": timezone.localdate().isoformat()}
+    with pytest.raises(GreeterRefused, match="Void and replace it to change the price"):
+        update_greeter(Greeter.objects.get(pk=greeter.pk), later, user=accountant)
+    with pytest.raises(GreeterRefused, match="Void and replace it to change the price"):
+        update_greeter(
+            Greeter.objects.get(pk=greeter.pk),
+            {**row, "pricing": "hourly", "rate": "25", "hours": "3"},
+            user=accountant,
+        )
+
+
+def test_an_invoiced_greeter_keeps_its_person_and_notes_editable(accountant) -> None:
+    from apps.reservations.greeters import update_greeter
+
+    lead = _order()
+    _trip(lead, accountant=accountant)
+    greeter = _order_greeter(lead, amount=Decimal("75"))
+    _create(lead.billing_group, greeters=[greeter])
+    greeter = Greeter.objects.get(pk=greeter.pk)
+    row = {
+        "id": greeter.pk,
+        "pricing": "fixed",
+        "amount": "75.00",
+        "serviceDate": greeter.service_date.isoformat(),
+        "firstName": "Bea",
+        "lastName": "Ortiz",
+        "notes": "Meets at door 4",
+    }
+    if greeter.start_time:
+        row["startTime"] = greeter.start_time.strftime("%H:%M")
+
+    update_greeter(greeter, row, user=accountant)
+
+    saved = Greeter.objects.get(pk=greeter.pk)
+    assert (saved.first_name, saved.last_name, saved.notes) == ("Bea", "Ortiz", "Meets at door 4")
+    assert saved.total == Decimal("75.00")
+    assert saved.invoice_line.amount == Decimal("75.00")
 
 
 def test_an_invoiced_greeter_is_not_cancelled_on_its_own(accountant) -> None:

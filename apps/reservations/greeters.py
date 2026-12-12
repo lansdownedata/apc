@@ -345,12 +345,22 @@ def invoiced_on(greeters) -> str | None:
     return line.invoice.label if line else None
 
 
+def _rebills(greeter: Greeter, row: dict) -> bool:
+    """Whether `row` changes what an invoice bills for `greeter`: its pricing, the figures of
+    that pricing (amount; or rate and hours), its service date or its start time."""
+    figures = ("amount",) if row["pricing"] == Greeter.Pricing.FIXED else ("rate", "hours")
+    billed = ("pricing", *figures, "service_date", "start_time")
+    return any(f in row and row[f] != getattr(greeter, f) for f in billed)
+
+
 def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
     """Change an order-level greeter's price, person, pay, date and start time from one form
     row. Its zone stays the one it was given. Once it has a vendor bill its vendor is fixed,
     and its pay too once that bill is approved; a draft bill follows the new pay. Refused
     once it is cancelled or reversed, and on a history or GNet farm-in order, as adding is.
-    Refused too while it is on a billing-account invoice, until that invoice is voided."""
+    While it is on a billing-account invoice, what the invoice billed (its price, date and
+    start time) is refused until that invoice is voided; its person, notes, vendor and pay
+    stay editable, and a save that posts the billed figures unchanged passes."""
     from apps.reservations.models import Reservation
 
     if not greeter.is_order_level:
@@ -361,11 +371,12 @@ def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
         raise GreeterRefused(ERR_HISTORY)
     if greeter.lead.farm_in is not None:
         raise GreeterRefused(ERR_FARM_IN)
-    label = invoiced_on([greeter])
-    if label:
-        raise GreeterRefused(ERR_INVOICED_CHANGE.format(label=label))
     row = _row(data) | _when(data)
     row.pop("id")
+    if _rebills(greeter, row):
+        label = invoiced_on([greeter])
+        if label:
+            raise GreeterRefused(ERR_INVOICED_CHANGE.format(label=label))
     refused = pay_refusal(greeter, row, who="This greeter")
     if refused:
         raise GreeterRefused(refused)
