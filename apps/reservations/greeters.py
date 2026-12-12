@@ -331,7 +331,6 @@ def add_order_greeter(lead, data: dict, *, user=None) -> Greeter:
     return greeter
 
 
-@transaction.atomic
 def invoiced_on(greeters) -> str | None:
     """The label of the invoice the first of `greeters` that is on one is on, else None."""
     from apps.billing.models import InvoiceLine
@@ -353,6 +352,7 @@ def _rebills(greeter: Greeter, row: dict) -> bool:
     return any(f in row and row[f] != getattr(greeter, f) for f in billed)
 
 
+@transaction.atomic
 def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
     """Change an order-level greeter's price, person, pay, date and start time from one form
     row. Its zone stays the one it was given. Once it has a vendor bill its vendor is fixed,

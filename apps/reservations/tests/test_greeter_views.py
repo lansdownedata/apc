@@ -254,3 +254,35 @@ def test_the_order_page_lists_the_greeter_and_offers_add(client):
     _agent(client)
     html = client.get(reverse("order_detail", args=[lead.pk])).content.decode()
     assert "Ana Diaz" in html and "$120.00" in html
+
+
+# A real request runs outside any transaction (no ATOMIC_REQUESTS): `update_greeter`'s row
+# locks need its own `transaction.atomic`, which the default per-test transaction would hide.
+# serialized_rollback + `restore_seeded_rows`: the flush would otherwise drop the seeded
+# rows (airports, message rows) later tests read.
+
+
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
+def test_update_view_saves_outside_a_transaction(client, restore_seeded_rows):
+    from django.db import transaction
+
+    _admin(client)
+    lead = _order()
+    g = GreeterFactory(order_level=True, lead=lead, amount=Decimal("75"))
+    assert transaction.get_autocommit()
+    res = _post(client, reverse("order_greeter_update", args=[g.pk]), **FORM)
+    assert res.status_code == 200 and res.json()["greeter"]["total"] == "120.00"
+    g.refresh_from_db()
+    assert g.total == Decimal("120.00") and g.first_name == "Ana"
+
+
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
+def test_update_greeter_runs_in_its_own_transaction(restore_seeded_rows):
+    from django.db import transaction
+
+    from apps.reservations.greeters import update_greeter
+
+    g = GreeterFactory(order_level=True, lead=_order(), amount=Decimal("75"))
+    assert transaction.get_autocommit()
+    update_greeter(g, {"id": g.pk, **FORM})
+    assert Greeter.objects.get(pk=g.pk).total == Decimal("120.00")
