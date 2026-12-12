@@ -36,6 +36,8 @@ document.addEventListener("alpine:init", () => {
     confirmText: "Confirm",
     cancelText: "Cancel",
     showCancel: true,
+    block: false, // html laid across the panel, clear of the icon (a form)
+    wide: false,
     busy: false,
     _confirm: null,
     _cancel: null,
@@ -57,6 +59,8 @@ document.addEventListener("alpine:init", () => {
       this.confirmText = opts.confirmText || "Confirm";
       this.cancelText = opts.cancelText || "Cancel";
       this.showCancel = opts.showCancel !== false;
+      this.block = !!opts.block;
+      this.wide = !!opts.wide;
       this._confirm = opts.onConfirm || null;
       this._cancel = opts.onCancel || null;
       this.busy = false;
@@ -1545,6 +1549,28 @@ function greeterTotalOf(g) {
   return Math.floor((units + 50) / 100) / 100;
 }
 
+/* The IANA zone an order-level greeter meets in: an edit's own stored zone; on add, the
+ * live trip's on the chosen day, else the order's first (as `greeters._zone_for` stores). */
+function greeterZoneOf(g) {
+  return g.timezone || (g.zones || {})[g.serviceDate] || g.fallbackZone || "";
+}
+
+/* That zone's abbreviation on the greeter's own day ("PDT"), the way its row names it; the
+ * zone's name when the browser can't abbreviate it, blank with no zone. */
+function greeterZoneLabel(g) {
+  const zone = greeterZoneOf(g);
+  if (!zone) return "";
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(g.serviceDate || "") ? new Date(g.serviceDate + "T12:00:00Z") : new Date();
+  try {
+    const part = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "short" })
+      .formatToParts(day)
+      .find((p) => p.type === "timeZoneName");
+    return part ? part.value : zone;
+  } catch (e) {
+    return zone;
+  }
+}
+
 /* The order-level greeter form (reservations/_greeter_form.html) inside $store.modal. The
  * modal's html is the page's <template data-greeter-form-tpl>; `orderGreeters` leaves the
  * starting row in `window.apcGreeterSeed` and reads it back through Alpine.$data. */
@@ -1556,6 +1582,7 @@ function greeterForm() {
       return "$" + (Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     },
     greeterTotal(g) { return greeterTotalOf(g); },
+    greeterZoneLabel(g) { return greeterZoneLabel(g); },
   };
 }
 window.greeterForm = greeterForm;
@@ -1589,6 +1616,8 @@ function orderGreeters(cfg) {
           firstName: "", lastName: "", email: "", mobile: "", notes: "",
           vendor: "", vendorName: "", payAmount: 0, billed: false, payLocked: false,
           serviceDate: cfg.defaults.serviceDate, startTime: cfg.defaults.startTime,
+          // Its zone follows the day picked until it is saved (`greeterZoneOf`).
+          timezone: "", zones: cfg.defaults.zones || {}, fallbackZone: cfg.defaults.timezone || "",
         };
       }
       return {
@@ -1598,6 +1627,7 @@ function orderGreeters(cfg) {
         notes: item.notes, serviceDate: item.serviceDate, startTime: item.startTime,
         vendor: item.vendor, vendorName: item.vendorName, payAmount: Number(item.payAmount) || 0,
         billed: item.billed, payLocked: item.payLocked,
+        timezone: item.timezone, zones: {}, fallbackZone: "",
       };
     },
     form(item, error, kept) {
@@ -1607,10 +1637,10 @@ function orderGreeters(cfg) {
       const tpl = this.$root.querySelector("template[data-greeter-form-tpl]");
       modal().show({
         title: item ? "Edit greeter" : "Add a greeter",
-        message: cfg.zone
-          ? "Meets at the date and time below, in " + cfg.zone + "."
-          : "Meets at the date and time below.",
         html: tpl.innerHTML,
+        // Across the whole panel, clear of the icon: at 375 px the date was clipped.
+        block: true,
+        wide: true,
         variant: "gold",
         confirmText: item ? "Save greeter" : "Add greeter",
         onConfirm: () => this.save(item, seed),
