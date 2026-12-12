@@ -136,6 +136,8 @@ _PREFETCH = (
     "lead__reservations__stops",
     "lead__reservations__vehicle",
     "lead__reservations__service_type",
+    "lead__reservations__greeters",
+    "lead__greeters",
 )
 # What a combining row reads off its same-day siblings: their key, recipients and sheet.
 _SIBLING_SELECT = (

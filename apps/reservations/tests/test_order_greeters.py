@@ -183,20 +183,26 @@ def test_remove_on_a_cancelled_order_that_took_money_says_cancel_instead():
 
 
 def test_remove_on_a_cancelled_order_with_cash_in_the_ledger_says_cancel_instead():
-    from apps.core.choices import Account
     from apps.payments import ledger
+    from apps.payments.models import JournalEntry
 
     lead = LeadFactory(status=Lead.Status.QUOTED)
     _trip(lead)
     g = greeters.add_order_greeter(lead, _data(), user=None)
+    ledger.post_capture(
+        lead=lead,
+        amount=Decimal("60.00"),
+        kind=JournalEntry.Kind.DEPOSIT_CAPTURED,
+        idempotency_key="greeter-cash",
+    )
     Lead.objects.filter(pk=lead.pk).update(status=Lead.Status.LOST)
     g = Greeter.objects.get(pk=g.pk)
-    from unittest import mock
 
-    with mock.patch.object(ledger, "account_balance", return_value=Decimal("60")) as bal:
-        with pytest.raises(greeters.GreeterRefused):
-            greeters.remove_greeter(g, user=None)
-    assert bal.call_args.args[1] == Account.CASH
+    with pytest.raises(greeters.GreeterRefused) as err:
+        greeters.remove_greeter(g, user=None)
+
+    assert str(err.value) == "Cancel this greeter instead."
+    assert Greeter.objects.filter(pk=g.pk).exists()
 
 
 def test_update_and_remove_leave_a_trip_greeter_to_the_editor():

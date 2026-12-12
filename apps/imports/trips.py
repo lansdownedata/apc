@@ -506,7 +506,7 @@ def line_total(payload: dict) -> Decimal:
     unplaced = [stop | {"lat": "", "lng": ""} for stop in payload["stops"]]
     data = parse_draft(payload | {"stops": unplaced})
     extras = data.pop("extras")
-    for key in ("stops", "passenger_list", "international"):
+    for key in ("stops", "passenger_list", "international", "greeters"):
         data.pop(key)
     trip = Reservation(**data)
     trip.extras_total = sum(

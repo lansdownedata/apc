@@ -451,12 +451,13 @@ def trip_detail(account: CustomerAccount, trip: Reservation) -> dict:
     `receipt_pending` (waiting for billing to process it); `can_request` and the rest of
     `_requests` (the change and cancel dialogs).
 
-    At most 30 queries whatever the trip holds: the scoped trip (with its stops and
+    At most 33 queries whatever the trip holds: the scoped trip (with its stops and
     passengers), the row's money, the stops' flights, the status history, the deposit, the
     driver from Dispatched on, the pay page's ledger reads for a booked order that may
     owe, and the open requests."""
     # The order's trips: the money split, the pay page and `quote_total` all read them.
-    prefetch_related_objects([trip.lead], "reservations")
+    prefetch_related_objects([trip], "greeters")
+    prefetch_related_objects([trip.lead], "reservations", "reservations__greeters", "greeters")
     paid = selectors.paid_amounts([trip])
     row = selectors.trip_rows([trip], paid)[0]
     key = selectors.label_key(trip)
