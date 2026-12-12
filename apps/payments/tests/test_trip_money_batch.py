@@ -13,6 +13,12 @@ from apps.leads.models import Lead
 from apps.payments import trip_money
 from apps.payments.factories import ChargeFactory, PaymentPlanFactory
 from apps.payments.models import Charge
+from apps.payments.tests.three_trip_order import (
+    add_overtime,
+    cancel_with_refund,
+    paid_three_trip_order,
+    restore_without_charge,
+)
 from apps.reservations.factories import ReservationFactory
 from apps.reservations.models import Reservation, TripReview
 
@@ -106,3 +112,69 @@ def test_allocations_cost_the_same_for_any_number_of_orders(django_assert_num_qu
 def test_no_orders_cost_nothing(django_assert_num_queries):
     with django_assert_num_queries(0):
         assert trip_money.allocations([]) == {}
+
+
+# --- a short pool: base prices first, then refund holes, then overtime ---------------------
+# The fixture's trips are $300 transfers at one billed hour, so an hour of overtime (wait
+# time) is $300.00 with no gratuity on it: trip A's live total becomes $600.00.
+
+
+def _succeeded(lead, kind: str, amount: str, *, trip=None) -> None:
+    lead.payment.charges.create(
+        kind=kind,
+        amount=Decimal(amount),
+        reservation=trip,
+        status=Charge.Status.SUCCEEDED,
+        stripe_payment_intent_id=f"pi_{kind}_{amount}_{getattr(trip, 'pk', 0)}",
+        idempotency_key=f"seed-{kind}-{amount}-{getattr(trip, 'pk', 0)}",
+    )
+
+
+def _apc_100086():
+    """APC-100086 as the run left it: $2,103.34 collected on the order (deposit, balance
+    and a later $542.34 balance), $300.00 refunded against A and $242.34 against C, both
+    trips live, A carrying an hour of overtime."""
+    lead, a, b, c = paid_three_trip_order()
+    _succeeded(lead, Charge.Kind.BALANCE, "542.34")
+    _succeeded(lead, Charge.Kind.REFUND, "300.00", trip=a)
+    _succeeded(lead, Charge.Kind.REFUND, "242.34", trip=c)
+    add_overtime(a, hours=1)
+    assert trip_money.order_prepaid(lead) == Decimal("2103.34")
+    return lead, a, b, c
+
+
+def test_overtime_is_owed_by_its_own_trip_when_the_pool_is_short():
+    lead, a, b, c = paid_three_trip_order()  # collected 1561 = 300 + 961 + 300
+    add_overtime(a, hours=1)
+    assert a.line_total == Decimal("600.00")
+    assert trip_money.money_for(a).difference == Decimal("300.00")
+    assert trip_money.money_for(c).difference == Decimal("0.00")
+    assert trip_money.money_for(b).difference == Decimal("0.00")
+
+
+def test_a_restored_unpaid_trip_is_the_one_that_owes():
+    lead, a, b, c = paid_three_trip_order()
+    lead = cancel_with_refund(lead, a, Decimal("300.00"))
+    restore_without_charge(lead, a)
+    assert trip_money.money_for(a).difference == Decimal("300.00")
+    assert trip_money.money_for(c).difference == Decimal("0.00")
+    assert trip_money.money_for(b).difference == Decimal("0.00")
+
+
+def test_a_later_balance_fills_refund_holes_before_overtime():
+    lead, a, b, c = _apc_100086()
+    assert trip_money.money_for(a).difference == Decimal("300.00")
+    assert trip_money.money_for(c).difference == Decimal("0.00")
+    assert trip_money.money_for(b).difference == Decimal("0.00")
+
+
+def test_fully_covered_order_allocates_as_before():
+    lead, a, b, c = _apc_100086()
+    _succeeded(lead, Charge.Kind.BALANCE, "300.00")  # pool 2403.34 = 1861 live + 542.34 holes
+    assert trip_money.allocation(lead) == {
+        a.pk: Decimal("900.00"),
+        b.pk: Decimal("961.00"),
+        c.pk: Decimal("542.34"),
+    }
+    for trip in (a, b, c):
+        assert trip_money.money_for(trip).difference == Decimal("0.00")

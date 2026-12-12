@@ -17,8 +17,9 @@ from apps.leads.models import Lead
 from apps.payments import ledger, services
 from apps.payments.factories import PaymentPlanFactory
 from apps.payments.models import Charge, JournalEntry, PaymentPlan
+from apps.reservations import pricing
 from apps.reservations.factories import TransferReservationFactory
-from apps.reservations.models import Reservation
+from apps.reservations.models import Reservation, TripReview
 
 
 def paid_three_trip_order(days: int = 60):
@@ -79,3 +80,27 @@ def cancel_with_refund(lead, trip, amount: Decimal):
     trip.refresh_from_db()
     assert trip.cancel_refund == amount
     return Lead.objects.get(pk=lead.pk)
+
+
+def restore_without_charge(lead, trip):
+    """Restore ``trip`` through the real service without charging back its refund."""
+    with patch("apps.integrations.la_sync.push_lead_bookings"):
+        services.restore_trip(
+            Lead.objects.get(pk=lead.pk),
+            trip,
+            user=UserFactory(role=User.Role.OWNER_ADMIN),
+            charge=False,
+        )
+    trip.refresh_from_db()
+    return Lead.objects.get(pk=lead.pk)
+
+
+def add_overtime(trip, *, hours: int):
+    """Bill ``hours`` of overtime on ``trip`` the way its review decides it (unprocessed)."""
+    review, _ = TripReview.objects.get_or_create(reservation=trip)
+    review.billable_overtime_minutes = hours * 60
+    review.decided_at = timezone.now()
+    review.save(update_fields=["billable_overtime_minutes", "decided_at", "updated_at"])
+    pricing.apply_review_overtime(review)
+    trip.refresh_from_db()
+    return trip

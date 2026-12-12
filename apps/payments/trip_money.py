@@ -4,7 +4,8 @@ Charges still hang off the order's `PaymentPlan`, but each finished trip is sett
 own: what the order *prepaid* (deposit, balance, a historical final bill) is allocated to
 its trips in pickup order, each taking up to the total frozen when the order booked
 (`Reservation.booked_total`), then whatever is left tops trips up to their live total (a
-balance collected after a trip was added or repriced paid for it), and the trip's own TRIP
+balance collected after a trip was added or repriced paid for it: base prices first, then
+holes left by refunds against a trip, then overtime), and the trip's own TRIP
 charges and refunds sit on top. The difference between the trip's live `line_total` and
 that allocation is what processing charges (> 0) or refunds (< 0).
 
@@ -104,6 +105,25 @@ def order_prepaid(lead) -> Decimal:
     return _prepaid([lead.pk]).get(lead.pk, ZERO)
 
 
+def _base(trip) -> Decimal:
+    """The trip's live total without its overtime and the gratuity on it: `line_total` adds
+    `overtime_amount` and `gratuity` (which carries `overtime_gratuity`) to the base."""
+    return trip.line_total - trip.overtime_amount - trip.overtime_gratuity
+
+
+def _top_up(pool: Decimal, trips: list, shares: dict[int, Decimal], room) -> Decimal:
+    """Give each trip, in order, up to ``room(trip)`` less its share so far from ``pool``;
+    returns what is left."""
+    for trip in trips:
+        if pool <= ZERO:
+            break
+        take = min(pool, room(trip) - shares[trip.pk])
+        if take > ZERO:
+            shares[trip.pk] = (shares[trip.pk] + take).quantize(_CENTS)
+            pool -= take
+    return pool
+
+
 def allocations(leads: Iterable, *, as_live: Collection[int] = ()) -> dict[int, dict[int, Decimal]]:
     """`allocation` for many orders at once: {lead pk: {reservation pk: prepaid share}}, in
     three queries however many orders there are (a customer's whole history in one export).
@@ -160,17 +180,21 @@ def allocations(leads: Iterable, *, as_live: Collection[int] = ()) -> dict[int, 
             pool -= take
         # What is left was collected against the live total (a balance paid after a trip
         # was added or repriced): it tops each unsettled, uncancelled trip up to what it
-        # still owes, in pickup order, so processing never charges that trip a second time.
-        for trip in trips:
-            if pool <= ZERO:
-                break
-            if trip.pk in frozen or (trip.trip_status in nothing and trip.pk not in as_live):
-                continue
-            paid = shares[trip.pk] + own_money.get(trip.pk, ZERO)
-            take = min(pool, trip.line_total - paid)
-            if take > ZERO:
-                shares[trip.pk] = (shares[trip.pk] + take).quantize(_CENTS)
-                pool -= take
+        # still owes, so processing never charges that trip a second time. Three rounds,
+        # each in pickup order, so a short pool leaves the gap on the trip that made it:
+        # every base price first; then the holes refunds made against a trip (a trip
+        # restored without charging back its refund owes that itself); overtime last, owed
+        # by the trip that ran over, never covered with money collected for a later trip.
+        live = [
+            t
+            for t in trips
+            if t.pk not in frozen and (t.trip_status not in nothing or t.pk in as_live)
+        ]
+        pool = _top_up(
+            pool, live, shares, lambda t: _base(t) - max(own_money.get(t.pk, ZERO), ZERO)
+        )
+        pool = _top_up(pool, live, shares, lambda t: _base(t) - own_money.get(t.pk, ZERO))
+        _top_up(pool, live, shares, lambda t: t.line_total - own_money.get(t.pk, ZERO))
         out[lead_id] = shares
     return out
 
