@@ -24,6 +24,7 @@ def post_entry(
     lines,
     idempotency_key,
     reservation=None,
+    greeter=None,
     charge=None,
     source=JournalEntry.Source.SYSTEM,
     memo="",
@@ -47,6 +48,7 @@ def post_entry(
             entry = JournalEntry.objects.create(
                 lead=lead,
                 reservation=reservation,
+                greeter=greeter,
                 kind=kind,
                 source=source,
                 memo=memo,
@@ -150,8 +152,11 @@ def post_capture(
     )
 
 
-def post_refund(*, lead, amount, idempotency_key, charge=None, created_by=None, memo="Refund"):
-    """Cash out. Reverses deferred first; any excess reverses recognized revenue (Refunds)."""
+def post_refund(
+    *, lead, amount, idempotency_key, charge=None, created_by=None, memo="Refund", greeter=None
+):
+    """Cash out. Reverses deferred first; any excess reverses recognized revenue (Refunds).
+    ``greeter`` names the order-level greeter it refunds."""
     amount = Decimal(amount)
     deferred = order_balances(lead)["deferred"]
     from_deferred = min(amount, deferred) if deferred > ZERO else ZERO
@@ -170,19 +175,30 @@ def post_refund(*, lead, amount, idempotency_key, charge=None, created_by=None, 
         created_by=created_by,
         source=JournalEntry.Source.MANUAL,
         memo=memo,
+        greeter=greeter,
     )
 
 
 def post_trip_refund(
-    *, lead, reservation, amount, idempotency_key, charge=None, created_by=None, memo="Refund"
+    *,
+    lead,
+    reservation,
+    amount,
+    idempotency_key,
+    charge=None,
+    created_by=None,
+    memo="Refund",
+    greeter=None,
 ):
     """Cash out for a trip whose revenue is already recognised (APC-101): straight to
     Refunds, the contra account every refund of earned money uses. Deferred revenue is
-    untouched — that is other trips' money, not this one's."""
+    untouched — that is other trips' money, not this one's. An order-level greeter already
+    recognised is refunded the same way: ``greeter`` set, ``reservation`` None."""
     amount = Decimal(amount)
     return post_entry(
         lead=lead,
         reservation=reservation,
+        greeter=greeter,
         kind=JournalEntry.Kind.REFUND_ISSUED,
         lines=[(Account.CASH, ZERO, amount), (Account.REFUNDS, amount, ZERO)],
         idempotency_key=idempotency_key,
@@ -271,6 +287,52 @@ def recognize_reservation(reservation):
         reservation.save(
             update_fields=["revenue_status", "recognized_at", "recognized_amount", "updated_at"]
         )
+    return entry
+
+
+def recognize_greeter(greeter):
+    """Recognize an order-level greeter's revenue, as `recognize_reservation` does a trip's:
+    its price less what was paid for it in LimoAnywhere, deferred first, overflow to A/R.
+    Idempotent on `recognize-greeter-<pk>`: once that entry exists it is returned and the
+    greeter is left as it stands, so one restored as Recognized, or refunded since, is never
+    booked twice. A trip-level greeter is part of its trip's `line_total` and is recognised
+    with it, never on its own."""
+    from apps.reservations.models import Reservation
+
+    if not greeter.is_order_level:
+        return None
+    key = f"recognize-greeter-{greeter.pk}"
+    existing = JournalEntry.objects.filter(idempotency_key=key).first()
+    if existing is not None:
+        return existing
+    lead = greeter.lead
+    amount = greeter.total - Decimal(greeter.paid_outside_amount or 0)
+    if amount <= ZERO:
+        return None  # nothing the portal is owed for it — post no entry
+    deferred = order_balances(lead)["deferred"]
+    from_deferred = min(amount, deferred) if deferred > ZERO else ZERO
+    to_ar = amount - from_deferred
+
+    lines = [(Account.RECOGNIZED_REVENUE, ZERO, amount)]
+    if from_deferred > ZERO:
+        lines.append((Account.CUSTOMER_DEPOSITS, from_deferred, ZERO))
+    if to_ar > ZERO:
+        lines.append((Account.ACCOUNTS_RECEIVABLE, to_ar, ZERO))
+
+    entry = post_entry(
+        lead=lead,
+        greeter=greeter,
+        kind=JournalEntry.Kind.REVENUE_RECOGNIZED,
+        lines=lines,
+        idempotency_key=key,
+        memo=f"Recognize greeter on {lead.quote_no}",
+    )
+    greeter.revenue_status = Reservation.RevenueStatus.RECOGNIZED
+    greeter.recognized_at = timezone.now()
+    greeter.recognized_amount = amount
+    greeter.save(
+        update_fields=["revenue_status", "recognized_at", "recognized_amount", "updated_at"]
+    )
     return entry
 
 

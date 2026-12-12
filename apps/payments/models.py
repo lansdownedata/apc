@@ -299,6 +299,15 @@ class JournalEntry(TimeStampedModel):
         blank=True,
         on_delete=models.SET_NULL,
     )
+    # An order-level greeter's own entries (its recognition, its refunds): the row revenue
+    # by trip shows instead of a blank one.
+    greeter = models.ForeignKey(
+        "reservations.Greeter",
+        related_name="journal_entries",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
     kind = models.CharField(max_length=32, choices=Kind.choices)
     source = models.CharField(max_length=20, choices=Source.choices, default=Source.SYSTEM)
     memo = models.CharField(max_length=255, blank=True)

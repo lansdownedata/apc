@@ -1234,17 +1234,21 @@ class Greeter(TimeStampedModel):
         return self.reservation_id is None
 
     @property
+    def zone(self) -> ZoneInfo:
+        """The greeter's own zone. A zone that is not a real IANA name reads as TIME_ZONE."""
+        try:
+            return ZoneInfo(self.timezone or settings.TIME_ZONE)
+        except (ZoneInfoNotFoundError, ValueError):
+            return ZoneInfo(settings.TIME_ZONE)
+
+    @property
     def service_passed_at(self) -> datetime | None:
         """When an order-level greeter's service counts as passed, read as a trip's pickup
         is (`Reservation.pickup_passed_at`): its start in its own zone, or with no start time
-        the midnight after its day. None without a date. A zone that is not a real IANA
-        name reads as TIME_ZONE."""
+        the midnight after its day. None without a date."""
         if self.service_date is None:
             return None
-        try:
-            zone = ZoneInfo(self.timezone or settings.TIME_ZONE)
-        except (ZoneInfoNotFoundError, ValueError):
-            zone = ZoneInfo(settings.TIME_ZONE)
+        zone = self.zone
         if self.start_time is not None:
             return datetime.combine(self.service_date, self.start_time, tzinfo=zone)
         return datetime.combine(self.service_date + timedelta(days=1), time(0, 0), tzinfo=zone)

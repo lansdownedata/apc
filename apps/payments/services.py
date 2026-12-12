@@ -503,6 +503,7 @@ def refund_payment(
     notify: bool = False,
     memo: str = "Refund",
     order_only: bool = False,
+    greeter=None,
 ):
     """Refund `amount` to the card — this trip's charges (APC-101) or the final bill first,
     then the balance, then the deposit (APC-75). Real Stripe refunds. `reservation` and
@@ -524,6 +525,9 @@ def refund_payment(
     is told by its own message, a processing refund by its receipt.
     `memo` names the refund in the journal. ``order_only`` (an order-level greeter) refunds
     the order's own money alone, and every row it makes stays order-level (no trip).
+    ``greeter`` (that greeter) is named on each journal entry, and once its revenue is
+    recognised its refund goes to Refunds, never other trips' deferred money, as a
+    recognised trip's does.
     """
     from . import receipts
 
@@ -545,6 +549,7 @@ def refund_payment(
             recorded=mine,
             memo=memo,
             order_only=order_only,
+            greeter=greeter,
         )
     finally:
         # Even when a later Stripe call fails, the part that did move gets its receipt,
@@ -567,8 +572,10 @@ def _refund_sources(
     recorded,
     memo: str = "Refund",
     order_only: bool = False,
+    greeter=None,
 ) -> Decimal:
     total_refunded = Decimal("0.00")
+    recognised = Reservation.RevenueStatus.RECOGNIZED
     head = None
     for src, refundable in _refundable_sources(plan, trip=reservation, order_only=order_only):
         if remaining <= Decimal("0.00"):
@@ -611,9 +618,12 @@ def _refund_sources(
                     receipt_due_at=timezone.now() if receipt and head is None else None,
                     receipt_parent=head if receipt else None,
                 )
-                if trip is not None and trip.revenue_status == Reservation.RevenueStatus.RECOGNIZED:
+                earned = (trip is not None and trip.revenue_status == recognised) or (
+                    greeter is not None and greeter.revenue_status == recognised
+                )
+                if earned:
                     # Earned money going back: contra revenue, never other trips' deferred
-                    # cash (APC-101).
+                    # cash (APC-101). An order-level greeter's the same way.
                     ledger.post_trip_refund(
                         lead=plan.lead,
                         reservation=trip,
@@ -621,6 +631,7 @@ def _refund_sources(
                         charge=charge,
                         idempotency_key=f"refund-{refund.id}",
                         memo=memo,
+                        greeter=greeter,
                     )
                     balance_part = Decimal("0.00")
                 elif src.kind == Charge.Kind.FINAL:
@@ -639,6 +650,7 @@ def _refund_sources(
                         charge=charge,
                         idempotency_key=f"refund-{refund.id}",
                         memo=memo,
+                        greeter=greeter,
                     )
         except IntegrityError:
             # A concurrent request sent Stripe the same key, got this same refund back, and
@@ -1612,7 +1624,12 @@ def _refund_greeter(plan, greeter, share: Decimal) -> Decimal:
     journal line ("Refund: Greeter Ana Diaz"), and return what went back."""
     label = greeter_reference(greeter).replace(" \u00b7 ", " ")
     return refund_payment(
-        plan, share, note=f"{label} cancelled", memo=f"Refund: {label}", order_only=True
+        plan,
+        share,
+        note=f"{label} cancelled",
+        memo=f"Refund: {label}",
+        order_only=True,
+        greeter=greeter,
     )
 
 

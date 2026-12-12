@@ -1,16 +1,20 @@
 import logging
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db.models import F
 from django.utils import timezone
 
-from apps.reservations.models import EARNED_TERMINAL_STATUSES, Reservation
+from apps.reservations.models import EARNED_TERMINAL_STATUSES, Greeter, Reservation
 
 from . import ledger, reports, services
 from .models import Charge, PaymentPlan
 
 logger = logging.getLogger(__name__)
+
+# The zone furthest ahead (UTC+14): no greeter's own "today" is later than its date.
+_EARLIEST_ZONE = ZoneInfo("Pacific/Kiritimati")
 
 # Old enough never to race the customer's own `complete` POST or a just-in-time webhook.
 RECONCILE_MIN_AGE = timedelta(minutes=10)
@@ -200,7 +204,8 @@ def charge_due_balances() -> int:
 
 
 def recognize_due_revenue() -> int:
-    """Recognize each earned, past-pickup, still-deferred trip's revenue (spec §5)."""
+    """Recognize each earned, past-pickup, still-deferred trip's revenue (spec §5), then
+    each order-level greeter's whose date has passed (`_recognize_due_greeters`)."""
     today = timezone.localdate()
     due = Reservation.objects.filter(
         pickup_date__lt=today,
@@ -214,6 +219,32 @@ def recognize_due_revenue() -> int:
     for reservation in due:
         ledger.recognize_reservation(reservation)
         count += 1
+    return count + _recognize_due_greeters()
+
+
+def _recognize_due_greeters() -> int:
+    """Recognize each booked order's own greeter whose service date has passed in its own
+    zone (spec 2026-12-11, "Revenue recognition"): on date alone, since a greeter has no
+    status. One cancelled with its money kept still recognises; one refunded is Reversed
+    and never does. A LimoAnywhere history order is closed there (APC-146), as for trips.
+    A trip-level greeter is recognised inside its trip."""
+    from apps.leads.models import Lead
+
+    due = (
+        Greeter.objects.filter(
+            reservation__isnull=True,
+            service_date__lt=timezone.localdate(timezone=_EARLIEST_ZONE),
+            revenue_status=Reservation.RevenueStatus.DEFERRED,
+            lead__status=Lead.Status.BOOKED,
+        )
+        .exclude(lead__imported_history=True)
+        .select_related("lead")
+    )
+    count = 0
+    for greeter in due:
+        if greeter.service_date < timezone.localdate(timezone=greeter.zone):
+            ledger.recognize_greeter(greeter)
+            count += 1
     return count
 
 
