@@ -1,8 +1,13 @@
-"""The Contacts directory's row set, shared by the list and its Excel export (APC-141)."""
+"""The Contacts directory's row set, shared by the list and its Excel export (APC-141), and
+lifetime value, shared by the directory, the contact page and the company page."""
 
-from django.db.models import Exists, OuterRef, QuerySet
+from decimal import Decimal
+
+from django.db.models import DecimalField, Exists, OuterRef, QuerySet, Subquery, Sum, Value
+from django.db.models.functions import Coalesce
 
 from apps.leads.models import Lead
+from apps.reservations.models import Reservation
 
 from .models import Contact
 
@@ -29,3 +34,31 @@ def directory(scope: str, q: str) -> QuerySet[Contact]:
         # Same matching rule as the booking modal's type-ahead — see ContactManager.search.
         contacts = contacts.filter(pk__in=Contact.objects.search(q).values("pk"))
     return contacts
+
+
+def lifetime_trips(**lead_filter) -> QuerySet[Reservation]:
+    """The trips lifetime value adds up: every trip on a booked order, at its current price,
+    unless its money went back (revenue Reversed). `lead_filter` says whose, e.g.
+    `lead__contact=contact`."""
+    return Reservation.objects.filter(lead__status=Lead.Status.BOOKED, **lead_filter).exclude(
+        revenue_status=Reservation.RevenueStatus.REVERSED
+    )
+
+
+def lifetime_value(**lead_filter) -> Decimal:
+    total = lifetime_trips(**lead_filter).aggregate(total=Sum("price"))["total"]
+    return total or Decimal("0.00")
+
+
+def lifetime_value_expr() -> Coalesce:
+    """`lifetime_value` of each contact in a Contact queryset, to annotate it with. A
+    subquery, so no other join on the queryset can multiply the sum."""
+    money = DecimalField(max_digits=12, decimal_places=2)
+    per_contact = (
+        lifetime_trips(lead__contact=OuterRef("pk"))
+        .order_by()
+        .values("lead__contact")
+        .annotate(total=Sum("price"))
+        .values("total")
+    )
+    return Coalesce(Subquery(per_contact, output_field=money), Value(Decimal("0.00"), money))
