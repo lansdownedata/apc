@@ -419,6 +419,23 @@ def true_up_recognition(reservation):
     delta = (target - effective_recognized(reservation)).quantize(Decimal("0.01"))
     if delta == ZERO:
         return None
+    entry = post_entry(
+        lead=lead,
+        reservation=reservation,
+        kind=JournalEntry.Kind.ADJUSTMENT,
+        lines=_true_up_lines(lead, delta),
+        idempotency_key=f"recognize-res{reservation.pk}-adj{_adjustments(reservation) + 1}",
+        memo=f"Revenue true-up {reservation.reference}",
+    )
+    reservation.recognized_amount = Decimal(reservation.recognized_amount or 0) + delta
+    reservation.save(update_fields=["recognized_amount", "updated_at"])
+    return entry
+
+
+def _true_up_lines(lead, delta: Decimal) -> list[tuple]:
+    """The lines that move recognised revenue by ``delta``: more revenue draws deferred
+    cash first, then A/R (recognition's rule); less gives A/R back first, then deferred (an
+    overpayment the customer can be refunded)."""
     balances = order_balances(lead)
     if delta > ZERO:
         from_deferred = min(delta, balances["deferred"]) if balances["deferred"] > ZERO else ZERO
@@ -427,22 +444,54 @@ def true_up_recognition(reservation):
             lines.append((Account.CUSTOMER_DEPOSITS, from_deferred, ZERO))
         if delta - from_deferred > ZERO:
             lines.append((Account.ACCOUNTS_RECEIVABLE, delta - from_deferred, ZERO))
-    else:
-        back = -delta
-        to_ar = min(back, balances["ar"]) if balances["ar"] > ZERO else ZERO
-        lines = [(Account.RECOGNIZED_REVENUE, back, ZERO)]
-        if to_ar > ZERO:
-            lines.append((Account.ACCOUNTS_RECEIVABLE, ZERO, to_ar))
-        if back - to_ar > ZERO:
-            lines.append((Account.CUSTOMER_DEPOSITS, ZERO, back - to_ar))
-    entry = post_entry(
-        lead=lead,
-        reservation=reservation,
-        kind=JournalEntry.Kind.ADJUSTMENT,
-        lines=lines,
-        idempotency_key=f"recognize-res{reservation.pk}-adj{_adjustments(reservation) + 1}",
-        memo=f"Revenue true-up {reservation.reference}",
-    )
-    reservation.recognized_amount = Decimal(reservation.recognized_amount or 0) + delta
-    reservation.save(update_fields=["recognized_amount", "updated_at"])
+        return lines
+    back = -delta
+    to_ar = min(back, balances["ar"]) if balances["ar"] > ZERO else ZERO
+    lines = [(Account.RECOGNIZED_REVENUE, back, ZERO)]
+    if to_ar > ZERO:
+        lines.append((Account.ACCOUNTS_RECEIVABLE, ZERO, to_ar))
+    if back - to_ar > ZERO:
+        lines.append((Account.CUSTOMER_DEPOSITS, ZERO, back - to_ar))
+    return lines
+
+
+def true_up_greeter(greeter):
+    """Bring a recognised order-level greeter's revenue to its live price, as
+    `true_up_recognition` does a trip's: the greeter's price less what was paid for it in
+    LimoAnywhere (what `recognize_greeter` booked), against its `recognized_amount`. The
+    difference posts as an ADJUSTMENT naming the greeter (`_true_up_lines`), and
+    `recognized_amount` moves by exactly that, in one transaction under a lock on the
+    greeter's row. A greeter not Recognized is left alone: the nightly job books whatever
+    it then costs, and a Reversed one has left the total. Idempotent at the same price.
+
+    A greeter's revenue moves only with its price: money it is paid lands in deferred or
+    clears A/R (`post_capture`) and changes nothing here, and a greeter is never refunded
+    without being cancelled, after which it can't be repriced."""
+    from apps.reservations.models import Greeter, Reservation
+
+    if not greeter.is_order_level:
+        return None
+    with transaction.atomic():
+        locked = Greeter.objects.select_for_update().select_related("lead").get(pk=greeter.pk)
+        if locked.revenue_status != Reservation.RevenueStatus.RECOGNIZED:
+            return None
+        target = max(locked.total - Decimal(locked.paid_outside_amount or 0), ZERO)
+        recognized = Decimal(locked.recognized_amount or 0)
+        delta = (target - recognized).quantize(Decimal("0.01"))
+        if delta == ZERO:
+            return None
+        done = JournalEntry.objects.filter(
+            greeter=locked, kind=JournalEntry.Kind.ADJUSTMENT
+        ).count()
+        entry = post_entry(
+            lead=locked.lead,
+            greeter=locked,
+            kind=JournalEntry.Kind.ADJUSTMENT,
+            lines=_true_up_lines(locked.lead, delta),
+            idempotency_key=f"recognize-greeter-{locked.pk}-adj{done + 1}",
+            memo=f"Revenue true-up greeter on {locked.lead.quote_no}",
+        )
+        locked.recognized_amount = recognized + delta
+        locked.save(update_fields=["recognized_amount", "updated_at"])
+    greeter.recognized_amount = locked.recognized_amount
     return entry
