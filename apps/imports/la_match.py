@@ -6,9 +6,10 @@ plain JSON mapping on the run:
 
     {kind: {key: {"id", "name", "trips", "state", "choice", "options"}}}
 
-`choice` is a record's pk as text, "new" (create one), "none" (leave it blank) or ""
-(undecided: the import waits). `state` says how the default was reached, for the page:
-matched, suggested, several, new or unmatched.
+`choice` is a record's pk as text, "new" (create one), "none" (leave it blank), "greeter"
+(a vehicle name whose rows are greeters, not trips) or "" (undecided: the import waits).
+`state` says how the default was reached, for the page: matched, suggested, several, new or
+unmatched.
 """
 
 from __future__ import annotations
@@ -27,6 +28,11 @@ from .la_parse import RowError, norm_name
 S = Reservation.TripStatus
 KINDS = ("customers", "vendors", "vehicles", "services")
 NEW, NONE = "new", "none"
+# A vehicle choice: the rows are a greeter or coordinator, imported as a greeter on the
+# order (spec 2026-12-11, "LimoAnywhere import"), never a trip.
+GREETER = "greeter"
+GREETER_LABEL = "Greeter (not a vehicle)"
+GREETER_WORDS = ("greeter", "coordinator")
 SURNAME_OPTIONS = 25
 
 # LimoAnywhere's statuses, case-blind. None: a cancelled trip, which is not imported.
@@ -192,6 +198,18 @@ def _catalog(trips: list[dict], field: str, model, *, required: bool) -> dict:
     return out
 
 
+def _vehicles(trips: list[dict]) -> dict:
+    """The vehicle names, each also offered as a greeter; a name no vehicle type matches
+    that reads as a greeter or coordinator is suggested as one."""
+    out = _catalog(trips, "vehicle", VehicleType, required=True)
+    for entry in out.values():
+        entry["options"] = [*entry["options"], [GREETER, GREETER_LABEL]]
+        name = entry["name"].casefold()
+        if entry["state"] == "unmatched" and any(word in name for word in GREETER_WORDS):
+            entry["state"], entry["choice"] = "suggested", GREETER
+    return out
+
+
 def _numbered(entries: dict) -> dict:
     """Undecided and unmatched names first, then by name; each gets a form id."""
     order = {"several": 0, "unmatched": 1, "new": 2, "suggested": 3, "matched": 4}
@@ -207,7 +225,7 @@ def default_mapping(trips: list[dict]) -> dict:
     return {
         "customers": _numbered(_customers(trips)),
         "vendors": _numbered(_vendors(trips)),
-        "vehicles": _numbered(_catalog(trips, "vehicle", VehicleType, required=True)),
+        "vehicles": _numbered(_vehicles(trips)),
         "services": _numbered(_catalog(trips, "service", ServiceType, required=False)),
     }
 
@@ -245,3 +263,8 @@ def choice(mapping: dict, kind: str, name: str) -> str:
     """The decision for one trip's `name` under `kind` ("" when the name is blank)."""
     entry = mapping[kind].get(norm_name(name))
     return entry["choice"] if entry else ""
+
+
+def is_greeter(mapping: dict, trip: dict) -> bool:
+    """The row's vehicle is mapped to a greeter: it imports as a greeter, not a trip."""
+    return choice(mapping, "vehicles", trip["vehicle"]) == GREETER

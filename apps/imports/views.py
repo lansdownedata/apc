@@ -473,8 +473,25 @@ def _la_run(request: HttpRequest, run: ImportRun) -> HttpResponse:
         sum(1 for e in mapping["customers"].values() if e["state"] == "matched") if mapping else 0
     )
     orders = run.lookups.get("orders", []) if not failed else []
-    made = sum(1 for o in orders if o.get("lead"))
-    trips_to_go = sum(1 for r in run.rows if r["outcome"] == "new") if not failed else 0
+    made = sum(1 for o in orders if o.get("lead") and not o.get("attached"))
+    to_go = [r for r in run.rows if r["outcome"] == "new"] if not failed else []
+    greeters_to_go = sum(1 for r in to_go if la_match.is_greeter(mapping, r))
+    trips_to_go = len(to_go) - greeters_to_go
+    # Groups with a trip become orders; a group of greeters only attaches to existing ones.
+    rows_by_conf = {r["conf"]: r for r in to_go}
+    orders_to_go = sum(
+        1
+        for o in orders
+        if not o.get("lead")
+        and any(
+            c in rows_by_conf and not la_match.is_greeter(mapping, rows_by_conf[c])
+            for c in o["confs"]
+        )
+    )
+    apply_text = " and ".join(
+        _plural(n, noun) for n, noun in ((trips_to_go, "trip"), (greeters_to_go, "greeter")) if n
+    ) or _plural(0, "trip")
+    attaching = (counts or {}).get("greeters_attached", 0)
     # Stored as ISO text in the run's counts; dates here so the page reads "Nov 20, 2026".
     largest = [
         o | {"first": date.fromisoformat(o["first"]), "last": date.fromisoformat(o["last"])}
@@ -498,15 +515,20 @@ def _la_run(request: HttpRequest, run: ImportRun) -> HttpResponse:
             "unresolved": unresolved,
             "expired": run.is_expired,
             "can_apply": run.status == ImportRun.Status.APPLYING
-            or (previewed and not unresolved and not run.is_expired and trips_to_go),
+            or (previewed and not unresolved and not run.is_expired and to_go),
             "can_undo": run.status
             in (ImportRun.Status.APPLIED, ImportRun.Status.APPLYING, ImportRun.Status.UNDOING),
             "orders_made": made,
-            "trips_to_go": trips_to_go,
-            "confirm_title": f"Import {_plural(trips_to_go, 'trip')}?",
+            "apply_text": f"Import {apply_text}",
+            "confirm_title": f"Import {apply_text}?",
             "confirm_message": (
-                f"Creates {_plural(len([o for o in orders if not o.get('lead')]), 'order')}. "
+                f"Creates {_plural(orders_to_go, 'order')}. "
                 "Past orders come in as history; future ones become live booked orders."
+                + (
+                    f" Attaches {_plural(attaching, 'greeter')} to existing orders."
+                    if attaching and previewed
+                    else ""
+                )
             ),
             "nav": "settings",
             "page_title": "LimoAnywhere import",
@@ -530,7 +552,9 @@ def la_mapping(request: HttpRequest, pk: int) -> HttpResponse:
         messages.error(request, services.EXPIRED if run.is_expired else services.ALREADY_APPLIED)
         return redirect("import_run", pk=pk)
     run.filters = {"mapping": la_match.apply_choices(run.filters["mapping"], request.POST)}
-    run.save(update_fields=["filters", "updated_at"])
+    # Which rows are greeters follows the vehicle choices, so the counts are read again.
+    run.preview_counts = la_import.summary(run)
+    run.save(update_fields=["filters", "preview_counts", "updated_at"])
     messages.success(request, "Choices saved.")
     return redirect("import_run", pk=pk)
 
