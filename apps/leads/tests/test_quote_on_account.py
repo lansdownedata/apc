@@ -66,7 +66,10 @@ def test_a_card_quote_still_goes_to_the_pay_page(client):
     lead = _quote(account=False)
     html = client.get(_url("quote_page", lead)).content.decode()
 
-    assert _url("quote_pay", lead) in html
+    # The token carries a timestamp, so a token minted here a second later differs from the
+    # page's; read the page's own pay link and check it names this lead.
+    pay = re.search(r'href="/quote/([^/"]+)/pay/"', html)
+    assert pay and services.read_deposit_token(pay.group(1)) == Lead.objects.get(pk=lead.pk)
     assert "row deposit" in html
 
 

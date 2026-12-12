@@ -477,6 +477,81 @@ def test_query_count_does_not_grow_with_orders(django_assert_num_queries):
         assert len(reports.balance_rows(N60, NOW)) == 6
 
 
+# --- a greeter added after the balance was paid (final review I2) ---
+
+
+def _greeter_after_balance(pickup: date, amount: str = "120") -> Lead:
+    """A paid-in-full order whose balance is PAID, then an order greeter added: staff were
+    prompted with the pay link and chose Not now, so nothing was collected for it."""
+    from apps.reservations import greeters
+
+    lead = _order(pickup, balance=Bal.PAID, collected="2400.00")
+    greeters.add_order_greeter(
+        lead, {"pricing": "fixed", "amount": amount, "firstName": "Ana"}, user=None
+    )
+    return lead
+
+
+def test_a_paid_balance_owing_for_a_later_greeter_is_listed_with_the_greeters_amount():
+    lead = _greeter_after_balance(date(2026, 12, 9))
+
+    [row] = reports.balance_rows(N60, NOW)
+
+    assert row.id == str(lead.pk)
+    assert row.sort["owed"] == Decimal("120.00")
+    assert row.cells["owed"] == "$120.00 of $2,520.00"
+    assert row.cells["status"] == row.status == "Greeter unpaid · send pay link"
+    assert (row.tone, row.problem) == ("danger", True)
+    assert row.tags == frozenset({"problem"})
+
+
+def test_a_greeter_paid_by_the_pay_link_leaves_the_report():
+    lead = _greeter_after_balance(date(2026, 12, 9))
+    ChargeFactory(
+        plan=lead.payment,
+        kind=Charge.Kind.BALANCE,
+        status=Charge.Status.SUCCEEDED,
+        amount=Decimal("120.00"),
+    )
+    ledger.post_capture(
+        lead=lead,
+        amount=Decimal("120.00"),
+        kind=JournalEntry.Kind.BALANCE_CAPTURED,
+        idempotency_key="greeter-link",
+    )
+
+    assert reports.balance_rows(N60, NOW) == []
+
+
+def test_a_reversed_greeter_on_a_paid_balance_is_not_listed():
+    from apps.reservations import greeters
+
+    lead = _greeter_after_balance(date(2026, 12, 9))
+    greeters.cancel_greeter(lead.greeters.get(), user=None, refund=Decimal("0"), whole=False)
+
+    assert reports.balance_rows(N60, NOW) == []
+
+
+def test_a_paid_balance_owing_only_trip_money_is_not_listed():
+    """Processing collects a trip's raise or overtime: the report does not chase it."""
+    lead = _order(date(2026, 12, 9), balance=Bal.PAID, collected="2400.00")
+    lead.reservations.update(rate=Decimal("2600.00"))
+
+    assert services.remaining_balance(Lead.objects.get(pk=lead.pk)) == Decimal("200.00")
+    assert reports.balance_rows(N60, NOW) == []
+
+
+def test_greeter_rows_cost_no_query_per_order(django_assert_num_queries):
+    for i in range(2):
+        _greeter_after_balance(TODAY + timedelta(days=5 + i))
+    with CaptureQueriesContext(connection) as two:
+        assert len(reports.balance_rows(N60, NOW)) == 2
+    for i in range(4):
+        _greeter_after_balance(TODAY + timedelta(days=8 + i))
+    with django_assert_num_queries(len(two.captured_queries)):
+        assert len(reports.balance_rows(N60, NOW)) == 6
+
+
 # --- registration ---
 
 

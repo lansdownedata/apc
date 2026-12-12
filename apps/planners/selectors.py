@@ -5,6 +5,7 @@ an attribute someone reaches for later — the fields simply aren't there."""
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
@@ -18,7 +19,8 @@ from apps.dispatch.models import Assignment
 from apps.dispatch.selectors import coverage_prefetch
 from apps.leads.models import Lead, LeadContact
 from apps.public.wedding import format_clock, format_long_date
-from apps.reservations.models import Reservation, Stop, today_at
+from apps.reservations.greeters import person_of, shown_to_customer
+from apps.reservations.models import Greeter, Reservation, Stop, today_at
 from apps.tasks.models import Task
 
 from . import services
@@ -180,8 +182,12 @@ def _driver(trip: Reservation) -> dict | None:
     return {"name": info["name"], "cell": _phone(info["cell"] or ""), "vehicle": vehicle}
 
 
-def _trip_row(trip: Reservation, home_abbr_for) -> dict:
+def _trip_row(trip: Reservation, home_abbr_for, greeters: list) -> dict:
+    """`greeters` are the trip's own (`greeters.shown_to_customer`): each a line on the
+    trip, its person (`greeters.person_of`) only once the trip is Dispatched, as the
+    driver's, else None."""
     stops = list(trip.stops.all())
+    dispatched = trip.trip_status in DISPATCHED_STATUSES
     origin, origin_sub = _place(stops[0]) if stops else ("Pickup to be confirmed", "")
     dest = _place(stops[-1])[0] if len(stops) > 1 else ""
     abbr = _abbr(trip)
@@ -197,17 +203,41 @@ def _trip_row(trip: Reservation, home_abbr_for) -> dict:
         "extra_stops": max(len(stops) - 2, 0),
         "vehicle": vehicle.name if vehicle else "Vehicle to be confirmed",
         "seats": vehicle.capacity if vehicle else 0,
-        "dispatched": trip.trip_status in DISPATCHED_STATUSES,
+        "dispatched": dispatched,
         "driver": _driver(trip),
+        "greeters": [person_of(g) if dispatched else None for g in greeters],
     }
 
 
-def _schedule(trips: list[Reservation], home: ZoneInfo) -> list[dict]:
-    """Days in order; each day's runs (a linked set, or a lone trip) by their first pickup."""
+def _greeter_row(greeter: Greeter, home_abbr_for) -> dict:
+    """An order's own greeter in its day: its start in its own zone, and its person, shown
+    as soon as one is set (the schedule only shows on a booked order)."""
+    abbr = greeter.zone_label
+    return {
+        "pk": greeter.pk,
+        "time": format_clock(greeter.start_time) if greeter.start_time else "Time to be confirmed",
+        "abbr": abbr,
+        "away": abbr != home_abbr_for(greeter.service_date),
+        "person": person_of(greeter),
+    }
+
+
+def _schedule(
+    trips: list[Reservation],
+    home: ZoneInfo,
+    greeters: Sequence[Greeter] = (),
+) -> list[dict]:
+    """Days in order; each day's runs (a linked set, or a lone trip) by their first pickup,
+    then the order's own greeters on that day (`greeters`, live ones only: a cancelled
+    greeter is left off as a cancelled trip is). A trip's greeters ride on its row."""
 
     def home_abbr_for(day):
         return datetime.combine(day, time(12, 0), tzinfo=home).tzname()
 
+    by_trip: dict[int, list[Greeter]] = {}
+    for greeter in greeters:
+        if greeter.reservation_id is not None:
+            by_trip.setdefault(greeter.reservation_id, []).append(greeter)
     days: dict = {}
     for trip in trips:
         if trip.pickup_date is None:
@@ -215,14 +245,26 @@ def _schedule(trips: list[Reservation], home: ZoneInfo) -> list[dict]:
         runs = days.setdefault(trip.pickup_date, {})
         key = str(trip.group_key) if trip.group_key else f"trip-{trip.pk}"
         run = runs.setdefault(key, {"key": key, "name": trip.service_label, "trips": []})
-        run["trips"].append(_trip_row(trip, home_abbr_for))
+        run["trips"].append(_trip_row(trip, home_abbr_for, by_trip.get(trip.pk, [])))
+    own: dict = {}
+    for greeter in greeters:
+        if greeter.reservation_id is None and greeter.service_date and not greeter.cancelled_at:
+            days.setdefault(greeter.service_date, {})
+            own.setdefault(greeter.service_date, []).append(_greeter_row(greeter, home_abbr_for))
     out = []
     for day in sorted(days):
         runs = list(days[day].values())
         for run in runs:
             run["vehicles"] = len(run["trips"])
             run["seats"] = sum(t["seats"] for t in run["trips"])
-        out.append({"date": day, "label": f"{day:%A, %B} {day.day}", "runs": runs})
+        out.append(
+            {
+                "date": day,
+                "label": f"{day:%A, %B} {day.day}",
+                "runs": runs,
+                "greeters": own.get(day, []),
+            }
+        )
     return out
 
 
@@ -311,7 +353,7 @@ def dashboard(lead: Lead) -> dict:
     )
     lead = (
         Lead.objects.select_related("contact", "assigned_agent")
-        .prefetch_related(Prefetch("reservations", queryset=trips_qs))
+        .prefetch_related(Prefetch("reservations", queryset=trips_qs), "greeters")
         .get(pk=lead.pk)
     )
     lead.planner_roles = []
@@ -320,7 +362,11 @@ def dashboard(lead: Lead) -> dict:
     scheduled = lead.status in _SCHEDULED_STATUSES and bool(trips)
     shown = trips if scheduled else []
     home = ZoneInfo(_home_zone(trips) or settings.TIME_ZONE)
-    schedule = _schedule(shown, home)
+    live = {t.pk for t in shown}
+    greeters = shown_to_customer(
+        g for g in lead.greeters.all() if g.reservation_id is None or g.reservation_id in live
+    )
+    schedule = _schedule(shown, home, greeters if scheduled else [])
     guests = (lead.intake_payload or {}).get("guest_count")
     outstanding = _outstanding(lead, home)
     rows = [t for d in schedule for r in d["runs"] for t in r["trips"]]

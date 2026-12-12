@@ -210,9 +210,11 @@ class Assignment(TimeStampedModel):
 
     @property
     def margin(self) -> Decimal:
-        """What we keep — customer price minus the affiliate payout (the whole price on an
-        in-house row, where payout is 0; the drawer doesn't show it there)."""
-        return self.reservation.line_total - self.payout
+        """What we keep — customer price minus the affiliate payout and the trip's greeters'
+        pay (the whole price on an in-house row, where payout is 0; the drawer doesn't show
+        it there)."""
+        trip = self.reservation
+        return trip.line_total - self.payout - trip.greeter_pay
 
     def __str__(self) -> str:
         return f"{self.provider_name} · {self.get_status_display()}"

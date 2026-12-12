@@ -7,10 +7,12 @@ Copy is verbatim client copy — do not rewrite; %TOKENS% became {format} keys.
 import string
 from dataclasses import dataclass
 from datetime import timedelta
+from decimal import Decimal
 
 from django.conf import settings
 
 from apps.core.templatetags.phone_filters import phone_display
+from apps.reservations.greeters import order_greeters_shown
 
 
 @dataclass(frozen=True)
@@ -566,6 +568,26 @@ TEMPLATES: dict[str, TouchPointTemplate] = {
             "{trip_payment_status} Questions? Call {company_phone}."
         ),
     ),
+    # DRAFT COPY (greeter add-on, 2026-12-12) until the client supplies the wording; the row
+    # ships switched off. `{greeter_info}` is the greeter who triggered it, name and mobile
+    # (`TouchPoint.values`).
+    "greeter_assigned": TouchPointTemplate(
+        kind="greeter_assigned",
+        anchor="triggered",
+        offset=timedelta(0),
+        channels=("email", "sms"),
+        subject="Your greeter — {quote_no}",
+        email_body=(
+            "{first_name},\n\n"
+            "Your greeter for reservation {quote_no} is {greeter_info}.\n\n"
+            "If you have a question, call us at {company_phone}.\n\n"
+            "{company_name}"
+        ),
+        sms_body=(
+            "{first_name}, it's {company_name}. Your greeter for reservation {quote_no} is "
+            "{greeter_info}. Questions? Call {company_phone}."
+        ),
+    ),
 }
 
 
@@ -705,6 +727,18 @@ def _trip_context(reservation) -> dict[str, str]:
     return ctx
 
 
+def _balance_figure(plan) -> Decimal:
+    """`{balance_amount}`: what the balance run will collect while it is still to run (the
+    money card's BALANCE figure, `payments.services.scheduled_balance`), what the plan froze
+    once it is paid."""
+    from apps.payments.models import PaymentPlan
+    from apps.payments.services import scheduled_balance
+
+    if plan.balance_status == PaymentPlan.BalanceStatus.PAID:
+        return plan.balance_amount
+    return scheduled_balance(plan)
+
+
 def build_context(lead, reservation=None) -> dict[str, str]:
     """Build rendering context from a lead and its relationships.
 
@@ -753,7 +787,21 @@ def build_context(lead, reservation=None) -> dict[str, str]:
         )
         return f"{head}\n{extras}"
 
-    breakdown = "\n".join(format_breakdown(r) for r in reservations)
+    def format_greeter(g) -> str:
+        """An order's own greeter after the trips, in its own zone, so the lines add up to
+        the quote total. Never the person: that is `{greeter_info}`."""
+        when = [f"{g.service_date:%b %-d}"] if g.service_date else []
+        if g.customer_clock:
+            when.append(g.customer_clock)
+        label = "Greeter (cancelled)" if g.cancelled_at else "Greeter"
+        return " · ".join([*when, label, f"${g.total:,.2f}"])
+
+    breakdown = "\n".join(
+        [
+            *(format_breakdown(r) for r in reservations),
+            *(format_greeter(g) for g in order_greeters_shown(lead)),
+        ]
+    )
     pickup_date = (
         f"{first_res.pickup_date:%b %-d, %Y}" if first_res and first_res.pickup_date else ""
     )
@@ -782,7 +830,7 @@ def build_context(lead, reservation=None) -> dict[str, str]:
         "confirm_link": "",  # filled by the reservation-anchored senders
         "ack_link": "",  # filled by the affiliate-confirmation sender
         "driver_link": "",  # filled by the driver-link sends and the affiliate confirmation
-        "balance_amount": f"${plan.balance_amount:,.2f}" if plan else "",
+        "balance_amount": f"${_balance_figure(plan):,.2f}" if plan else "",
         "balance_due_date": f"{balance_due:%b %-d, %Y}" if balance_due else "",
         "card_last4": plan.card_last4 if plan else "",
         "payment_status": "",  # filled for a message that uses it (`rules.fill_payment_status`)
@@ -797,7 +845,7 @@ def build_context(lead, reservation=None) -> dict[str, str]:
 
 
 # The values a money event hands over (`fields._EVENT_GROUPS`), kept on its queued row.
-_EVENT_KEYS = ("card_label", "amount_charged", "charged_on", "amount_refunded")
+_EVENT_KEYS = ("card_label", "amount_charged", "charged_on", "amount_refunded", "greeter_info")
 
 
 # The values and generated parts a staff click hands over (`fields._GROUPS`, the click

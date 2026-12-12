@@ -66,6 +66,8 @@ _GROUPS: dict[str, list[tuple[str, str]]] = {
         ("vehicle_number", "Vehicle number"),
         ("trip_sheet_drivers", "Trip details with drivers"),
     ],
+    # The greeter's name and mobile (`rules.greeter_info`): blank while nobody is assigned.
+    "Greeter": [("greeter_info", "Greeter name and mobile")],
     "Affiliate": [("vendor_name", "Affiliate name")],
     "Payout": [("payout", "Payout")],
     "Links": [
@@ -205,7 +207,7 @@ _CLICK_GROUPS = (
 )
 CLICK_FIELDS = frozenset(key for group in _CLICK_GROUPS for key, _ in _GROUPS[group])
 # The groups a money event fills from its own values (`events.emit(..., values=...)`).
-_EVENT_GROUPS = ("Card", "Card charge", "Refund")
+_EVENT_GROUPS = ("Card", "Card charge", "Refund", "Greeter")
 EVENT_FIELDS = frozenset(key for group in _EVENT_GROUPS for key, _ in _GROUPS[group])
 
 FIELDS: dict[str, Field] = {
@@ -282,6 +284,8 @@ def _keys_for(kind: str) -> set[str]:
         keys |= group("Card") | group("Refund")
     if kind == "trip_cancelled_customer":
         keys |= group("Trip") | group("Trip cancellation")
+    if kind in ("greeter_assigned", "driver_released", "driver_updated"):
+        keys |= group("Greeter")
     return keys
 
 

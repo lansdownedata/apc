@@ -15,7 +15,16 @@ from django.utils import timezone
 from .format import money
 from .ranges import ALL_TIME_START, DateRange
 from .registry import Card, Column, Row
-from .sales import ZERO, SaleLine, change, change_text, sale_lines, total
+from .sales import (
+    ZERO,
+    SaleLine,
+    change,
+    change_text,
+    sale_lines,
+    total,
+    trip_count,
+    trip_total,
+)
 
 TOP = 5
 
@@ -63,8 +72,16 @@ SALES_COLUMNS = (
 )
 
 
+def _per_trip(lines: list[SaleLine]) -> str:
+    """The trips' revenue over the trips (an order greeter's money is in the revenue, not
+    here); blank with no trip (only a greeter's money in the dates)."""
+    trips = trip_count(lines)
+    return money(trip_total(lines) / trips, cents=True) if trips else ""
+
+
 def sales_rows(rng: DateRange, now: datetime) -> list[Row]:
-    """One row per customer (company, else contact) with sales in the range, biggest first."""
+    """One row per customer (company, else contact) with sales in the range, biggest first.
+    An order-level greeter's money is in the customer's revenue; it is not a trip."""
     lines = sale_lines(rng.start, rng.end)
     grand = total(lines)
     by_customer: dict[str, list[SaleLine]] = defaultdict(list)
@@ -73,7 +90,7 @@ def sales_rows(rng: DateRange, now: datetime) -> list[Row]:
     rows = []
     for key, mine in by_customer.items():
         first = mine[0]
-        revenue, trips = total(mine), len(mine)
+        revenue, trips = total(mine), trip_count(mine)
         pct = share(revenue, grand)
         rows.append(
             Row(
@@ -83,13 +100,15 @@ def sales_rows(rng: DateRange, now: datetime) -> list[Row]:
                     "trips": str(trips),
                     "revenue": money(revenue, cents=True),
                     "share": percent(pct),
-                    "per_trip": money(revenue / trips, cents=True),
+                    "per_trip": _per_trip(mine),
                 },
                 sort={
                     "customer": first.customer.casefold(),
                     "trips": trips,
                     "revenue": revenue,
                     "share": pct,
+                    # Not a column: the trips' own revenue, for the card's per-trip figure.
+                    "trip_revenue": trip_total(mine),
                 },
                 tags=frozenset(),
                 problem=False,
@@ -108,6 +127,7 @@ def sales_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
     """Revenue for the range, revenue per trip, the same dates a year earlier, and the
     top customers with their share."""
     revenue = sum((r.sort["revenue"] for r in rows), ZERO)
+    trip_revenue = sum((r.sort["trip_revenue"] for r in rows), ZERO)
     trips = sum(r.sort["trips"] for r in rows)
     trend = label = ""
     tone = "quiet"
@@ -120,7 +140,7 @@ def sales_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
     return Card(
         big=money(revenue),
         big_label=f"revenue from {plural(trips, 'trip')}",
-        stat_value=money(revenue / trips if trips else ZERO),
+        stat_value=money(trip_revenue / trips if trips else ZERO),
         stat_text="per trip",
         tone="ok",
         next=(
@@ -130,7 +150,7 @@ def sales_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
         ),
         visual={
             "kind": "ranked",
-            "empty": "No trips in these dates.",
+            "empty": "Nothing sold in these dates.",
             "items": [
                 {
                     "label": r.cells["customer"],
@@ -196,8 +216,8 @@ def month_rows(rng: DateRange, now: datetime) -> list[Row]:
                     "sales": money(sales, cents=True),
                     "prior": money(prior, cents=True),
                     "change": text,
-                    "trips": str(len(mine)),
-                    "prior_trips": str(len(before)),
+                    "trips": str(trip_count(mine)),
+                    "prior_trips": str(trip_count(before)),
                 },
                 sort={
                     "month": month,
@@ -289,7 +309,7 @@ def year_rows(rng: DateRange, now: datetime) -> list[Row]:
     rows = []
     for year in [*later, *range(this_year, first - 1, -1)]:
         mine = by_year.get(year, [])
-        sales, prior = total(mine), total(by_year.get(year - 1, []))
+        sales, prior, trips = total(mine), total(by_year.get(year - 1, [])), trip_count(mine)
         text = change_text(sales, prior)
         rows.append(
             Row(
@@ -297,14 +317,15 @@ def year_rows(rng: DateRange, now: datetime) -> list[Row]:
                 cells={
                     "year": str(year),
                     "sales": money(sales, cents=True),
-                    "trips": str(len(mine)),
+                    "trips": str(trips),
                     "change": text,
-                    "per_trip": money(sales / len(mine) if mine else ZERO, cents=True),
+                    # An empty year reads $0.00; a year with only a greeter's money, blank.
+                    "per_trip": _per_trip(mine) if mine else money(ZERO, cents=True),
                 },
                 sort={
                     "year": year,
                     "sales": sales,
-                    "trips": len(mine),
+                    "trips": trips,
                     "change": change(sales, prior),
                 },
                 tags=frozenset(),

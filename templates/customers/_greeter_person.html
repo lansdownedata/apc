@@ -1,0 +1,2 @@
+{# A greeter's name and mobile under its charges line (`greeters.person_of`): booked orders only. #}
+<span class="block text-[12.5px] text-muted [overflow-wrap:anywhere]">{{ person.name }}{% if person.name and person.cell %} · {% endif %}{% if person.cell %}<a href="tel:{{ person.cell.tel }}" class="rounded font-semibold text-goldd focus-gold hover:underline">{{ person.cell.display }}</a>{% endif %}</span>

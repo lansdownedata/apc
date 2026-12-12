@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from functools import cached_property
@@ -7,8 +8,8 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
-from django.db.models import Exists, OuterRef, Q
-from django.db.models.functions import Lower
+from django.db.models import CharField, Exists, F, OuterRef, Q, Value
+from django.db.models.functions import Cast, Concat, Lower
 from django.utils import dateformat, timezone
 
 from apps.contacts.models import Contact
@@ -127,7 +128,7 @@ class VehicleType(TimeStampedModel):
 # 100000 base so the number reads as a real reference and transfers cleanly into
 # LimoAnywhere / GNet, which is what the old four-digit "Q-1108" form did badly.
 # Derived from the pk, never stored — change the base and every reference moves with it.
-# The Leads-list search rebuilds this same expression in SQL (see lead_list); keep them
+# `LeadQuerySet.search` rebuilds this same expression in SQL; keep them
 # in step or searching by quote number silently stops matching.
 QUOTE_PREFIX = "APC"
 QUOTE_NUMBER_BASE = 100_000
@@ -199,18 +200,44 @@ class LeadQuerySet(models.QuerySet):
             leads = leads.filter(created_at__lt=_local_midnight(end + timedelta(days=1)))
         return leads
 
+    def search(self, query: str):
+        """Leads matching what staff typed: the quote number (whole, bare or partial), the
+        customer's name, company, email or phone (however it is punctuated), or a trip's
+        service."""
+        # `quote_no` is computed, not a column: rebuilt here in SQL, and it must mirror
+        # `Lead.quote_no` exactly.
+        ref = Concat(
+            Value(f"{QUOTE_PREFIX}-"),
+            Cast(QUOTE_NUMBER_BASE + F("id"), output_field=CharField()),
+            output_field=CharField(),
+        )
+        match = (
+            Q(quote_ref__icontains=query)
+            | Q(contact__name__icontains=query)
+            | Q(contact__company__name__icontains=query)
+            | Q(contact__email__icontains=query)
+            | Q(reservations__service_type__name__icontains=query)
+        )
+        digits = re.sub(r"\D", "", query)
+        if len(digits) >= 4 and re.fullmatch(r"[\d\s()+.\-]+", query):
+            match |= Q(contact__phone__icontains=digits)
+        return self.annotate(quote_ref=ref).filter(match).distinct()
+
     def open(self):
         """Leads still in play (new or quoted)."""
         return self.filter(status__in=[Lead.Status.NEW, Lead.Status.QUOTED])
 
     def open_pipeline_value(self) -> Decimal:
         """What the New and Quoted orders add up to. Two queries however many there are:
-        `quote_total` reads the prefetched trips."""
-        return pipeline_value(self.open().prefetch_related("reservations"))
+        `quote_total` reads the prefetched trips and order-level greeters."""
+        from apps.reservations.greeters import ORDER_GREETERS
+
+        return pipeline_value(self.open().prefetch_related("reservations", ORDER_GREETERS))
 
 
 def pipeline_value(leads) -> Decimal:
-    """The sum of `quote_total` over `leads`; prefetch their `reservations` first."""
+    """The sum of `quote_total` over `leads`; prefetch their `reservations` and
+    `greeters.ORDER_GREETERS` first."""
     return sum((lead.quote_total for lead in leads), Decimal("0.00"))
 
 
@@ -227,14 +254,26 @@ class Lead(TimeStampedModel):
         # is on hold, nothing is captured, and the order is deliberately NOT dispatchable:
         # every `status=BOOKED` gate in the app — the dispatch board, the LA push, the
         # service-date touch-points, revenue — stays correctly shut until a human confirms.
-        ENGAGED = "engaged", "Engaged"
+        # Staff and the client know it as "Awaiting confirmation" (client, 2026-12-12): the
+        # pipeline keeps it at the top of Booked until APC confirms or cancels.
+        ENGAGED = "engaged", "Awaiting confirmation"
         BOOKED = "booked", "Booked"
         LOST = "lost", "Lost"
+        # The same request came in twice; the other order carries on.
+        DUPLICATE = "duplicate", "Duplicate"
+        # Never booked, and every trip's pickup has passed (`services.expire_quotes`). Not
+        # `quote_expired`, which is a live quote past its valid-until date.
+        EXPIRED = "expired", "Expired"
 
-    # The closed statuses that archive once their last activity is over a year old (see
+    # Closed without a booking to run: nothing is paid, booked, quoted or sent until staff
+    # reopen it. Ask `is_closed`, not `status == LOST`, unless the question is about Lost
+    # alone (its reason, or an order cancelled after it booked).
+    CLOSED_STATUSES = (Status.LOST, Status.DUPLICATE, Status.EXPIRED)
+
+    # The statuses that archive once their last activity is over a year old (see
     # `LeadQuerySet.archived`). The client asked for Lost; Booked is included because the
     # LimoAnywhere history is mostly Booked. Narrow the rule here and nowhere else.
-    ARCHIVE_STATUSES = (Status.BOOKED, Status.LOST)
+    ARCHIVE_STATUSES = (Status.BOOKED, *CLOSED_STATUSES)
 
     contact = models.ForeignKey("contacts.Contact", related_name="leads", on_delete=models.PROTECT)
     started_by = models.ForeignKey(
@@ -256,6 +295,9 @@ class Lead(TimeStampedModel):
     channel = models.CharField(max_length=20, choices=Channel.choices, default=Channel.WEBSITE)
     notes = models.TextField(blank=True)
     lost_reason = models.CharField(max_length=255, blank=True)
+    # When staff last reopened it: pickups that passed before then don't expire it again
+    # (`services.expire_quotes`), so there is time to put new dates on it.
+    reopened_at = models.DateTimeField(null=True, blank=True)
     has_alert = models.BooleanField(default=False)
     quote_sent_at = models.DateTimeField(null=True, blank=True)
     # First time the public quote page was opened (not every view — see quote_view_count).
@@ -337,6 +379,11 @@ class Lead(TimeStampedModel):
         return self.farm_in_requests.order_by("pk").first()
 
     @property
+    def is_closed(self) -> bool:
+        """Lost, Duplicate or Expired (`CLOSED_STATUSES`)."""
+        return self.status in self.CLOSED_STATUSES
+
+    @property
     def on_account(self) -> bool:
         return self.billing_group_id is not None
 
@@ -354,10 +401,27 @@ class Lead(TimeStampedModel):
         return f"{QUOTE_PREFIX}-{QUOTE_NUMBER_BASE + self.pk}" if self.pk else f"{QUOTE_PREFIX}-—"
 
     @property
-    def quote_total(self) -> Decimal:
-        """What the order's trips add up to. A trip cancelled with its money refunded
-        (revenue Reversed, APC-127) no longer counts."""
+    def order_greeter_total(self) -> Decimal:
+        """What the order's own greeters (not a trip's) add up to. One that was cancelled
+        with its money kept still counts; one refunded (revenue Reversed) no longer does.
+        Reads a prefetched `greeters` (`greeters.ORDER_GREETERS`) without a query."""
+        from apps.reservations.models import Reservation
+
+        if "greeters" in getattr(self, "_prefetched_objects_cache", {}):
+            rows = [g for g in self.greeters.all() if g.reservation_id is None]
+        else:
+            rows = self.greeters.filter(reservation__isnull=True)
         return sum(
+            (g.total for g in rows if g.revenue_status != Reservation.RevenueStatus.REVERSED),
+            Decimal("0.00"),
+        )
+
+    @property
+    def quote_total(self) -> Decimal:
+        """What the order adds up to: its trips plus its order-level greeters. A trip
+        cancelled with its money refunded (revenue Reversed, APC-127) no longer counts,
+        and neither does a refunded greeter."""
+        trips = sum(
             (
                 r.line_total
                 for r in self.reservations.all()
@@ -365,6 +429,7 @@ class Lead(TimeStampedModel):
             ),
             Decimal("0.00"),
         )
+        return trips + self.order_greeter_total
 
     @property
     def reservation_count(self) -> int:
@@ -490,11 +555,21 @@ ALLOWED_TRANSITIONS: dict[str, set[str]] = {
         Lead.Status.LOST,
         Lead.Status.BOOKED,
         Lead.Status.ENGAGED,
+        Lead.Status.DUPLICATE,
+        Lead.Status.EXPIRED,
     },
-    Lead.Status.QUOTED: {Lead.Status.ENGAGED, Lead.Status.LOST, Lead.Status.BOOKED},
+    Lead.Status.QUOTED: {
+        Lead.Status.ENGAGED,
+        Lead.Status.LOST,
+        Lead.Status.BOOKED,
+        Lead.Status.DUPLICATE,
+        Lead.Status.EXPIRED,
+    },
     # Confirm captures and books; Cancel releases the hold and loses it. Nothing else.
     Lead.Status.ENGAGED: {Lead.Status.BOOKED, Lead.Status.LOST},
     Lead.Status.LOST: {Lead.Status.NEW},
+    Lead.Status.DUPLICATE: {Lead.Status.NEW},
+    Lead.Status.EXPIRED: {Lead.Status.NEW},
     Lead.Status.BOOKED: set(),
 }
 # NEW/QUOTED -> BOOKED stays legal on purpose: the staff "Book now" path (direct bookings,

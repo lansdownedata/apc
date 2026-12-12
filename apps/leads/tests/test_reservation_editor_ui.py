@@ -1970,7 +1970,7 @@ def test_the_rate_card_fills_travel_and_garage_time():
       out.none = [ed.draft.travelHours, ed.draft.garageHours];
     """)
     assert out["fresh"] == [0.5, 1]
-    assert out["hourly"] == [0.5, 1, 4], "the type switch reapplies the whole rate card"
+    assert out["hourly"] == [2, 1, 4], "the type switch changes the minimum and nothing else"
     assert out["none"] == [0, 0]
 
 
@@ -2226,11 +2226,24 @@ def test_vehicle_and_airline_dropdowns_escape_the_modal(client, agent, field_id)
 
 
 def test_price_box_shows_gratuity_and_extras_between_vendor_pay_and_you_keep():
-    """The margin box must add up to the line total: vendor pay + passed through + you keep."""
+    """The margin box must add up to the line total: vendor pay + greeter pay + passed
+    through + you keep. A greeter's price is in what we keep, its pay a cost (Task 12)."""
     src = EDITOR.read_text()
     vendor = src.index("Vendor pay")
     keep = src.index("You keep")
+    greeter = src.index(">Greeter pay<")
     label = src.index("Gratuity and extras (passed through)")
-    assert vendor < label < keep
-    assert 'x-show="resGratuity(draft) + resExtras(draft) > 0"' in src[vendor:label]
+    assert vendor < greeter < label < keep
+    assert 'x-text="money2(resGreeterPay(draft))"' in src[greeter:label]
+    assert 'x-show="resGratuity(draft) + resExtras(draft) > 0"' in src[greeter:label]
     assert 'x-text="money2(resGratuity(draft) + resExtras(draft))"' in src[label:keep]
+
+
+def test_the_price_summary_writes_every_amount_in_cents():
+    """One money format in the summary (E2E U2): "$380.00" beside "$95.00", never a whole
+    dollar figure next to cents."""
+    src = EDITOR.read_text()
+    step = src[src.index('data-step="4"') :]
+    summary = step[step.index(">Subtotal<") - 2000 : step.index("You keep")]
+    figures = re.findall(r'x-text="[^"]*?\b(money2?)\(', summary)
+    assert figures and set(figures) == {"money2"}

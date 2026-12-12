@@ -9,7 +9,8 @@
   the change one on load); while one is with staff its button reads "Change requested
   Nov 20". Booked trips only: a quote or a deposit being confirmed shows the dispatch
   line instead. Not in this release, so not drawn: Book this trip again, Email receipt.
-  The receipt link joins the charges card's foot.
+  The receipt link joins the charges card's foot. The order's own greeters (spec 2026-12-11)
+  follow the trip's total as "Also on this booking", outside it.
 {% endcomment %}
 {% block title %}Trip {{ trip.confirmation_label }}{% endblock %}
 {% block content %}
@@ -120,7 +121,7 @@
       <dl class="mt-3 space-y-2 text-[13.5px] text-ink num">
         {% for line in trip.price_lines %}
         <div class="flex items-baseline justify-between gap-4">
-          <dt class="min-w-0">{{ line.label }}</dt>
+          <dt class="min-w-0">{{ line.label }}{% if line.person %}{% include "customers/_greeter_person.html" with person=line.person %}{% endif %}</dt>
           <dd class="shrink-0">{% if line.amount < 0 %}&minus;{% endif %}${{ line.abs_amount|floatformat:2|intcomma }}</dd>
         </div>
         {% endfor %}
@@ -131,6 +132,20 @@
       </dl>
       {% if trip.paid_line %}
       <p class="mt-3.5"><span class="inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-[12.5px] font-semibold {% if trip.paid_tone == 'ok' %}chip-ok{% elif trip.paid_tone == 'gold' %}chip-gold{% else %}bg-surface2 text-muted{% endif %}">{{ trip.paid_line }}</span></p>
+      {% endif %}
+      {% if trip.order_greeters %}
+      <p class="mt-5 text-[12.5px] text-muted">Also on this booking</p>
+      <dl class="mt-2 space-y-2 text-[13.5px] text-ink num" data-order-greeters>
+        {% for g in trip.order_greeters %}
+        <div class="flex items-baseline justify-between gap-4">
+          <dt class="min-w-0">{{ g.label }}{% if g.cancelled %} <span class="text-muted">· Cancelled</span>{% endif %}
+            {% if g.when %}<span class="block text-[12.5px] text-muted">{{ g.when }}</span>{% endif %}
+            {% if g.person %}{% include "customers/_greeter_person.html" with person=g.person %}{% endif %}
+          </dt>
+          <dd class="shrink-0 {% if g.cancelled %}text-muted{% endif %}">${{ g.amount|floatformat:2|intcomma }}</dd>
+        </div>
+        {% endfor %}
+      </dl>
       {% endif %}
       {% endif %}
 

@@ -300,7 +300,7 @@ def trips(account: CustomerAccount, f: TripFilter) -> dict:
 
     The count is a count; the total reads the set's completed and cancelled trips without
     stops or passengers (Past and All only: no other tab holds one) and their kept amounts
-    once (`selectors.kept_amounts`: four queries when any is cancelled), never per row."""
+    once (`selectors.kept_amounts`: five queries when any is cancelled), never per row."""
     found = filtered(account, f)
     count = found.count()
     total, counted, kept = Decimal("0.00"), 0, {}

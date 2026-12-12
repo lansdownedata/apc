@@ -25,6 +25,7 @@ pytestmark = pytest.mark.django_db
 ROOT = Path(__file__).resolve().parents[3]
 APP_JS = (ROOT / "static" / "js" / "app.js").read_text()
 EDITOR = (ROOT / "templates" / "leads" / "_reservation_editor.html").read_text()
+GREETER_FORM = (ROOT / "templates" / "reservations" / "_greeter_form.html").read_text()
 TRIP_LINE = (ROOT / "templates" / "components" / "trip_line.html").read_text()
 
 
@@ -318,3 +319,159 @@ def test_the_type_menu_sits_above_the_editor():
     assert ".stop-menu" in css
     rule = css[css.index("body > .stop-menu") :]
     assert "position: fixed" in rule[: rule.index("}")]
+
+
+# --- greeters in the editor (greeter add-on, Task 3) -------------------------------------
+
+
+def test_the_editor_has_a_greeter_block_under_the_extras():
+    start = EDITOR.index("data-greeters")
+    block = EDITOR[start : EDITOR.index("Subtotal", start)]
+    assert EDITOR.index("addExtra(kind)") < start
+    assert "<select" not in block
+    assert '{% include "reservations/_greeter_form.html"' in block
+    assert "<phone-input" in GREETER_FORM
+    assert "<select" not in GREETER_FORM
+    assert "data-add-greeter" in block
+
+
+def test_the_greeter_total_mirror_and_remove_confirm():
+    assert "greeterTotal(g) {" in APP_JS
+    body = APP_JS[APP_JS.index("resTotal(r) {") :][:300]
+    assert "this.resGreeters(r)" in body
+    remove = APP_JS[APP_JS.index("removeGreeter(i) {") :][:600]
+    assert 'Alpine.store("modal").confirm' in remove
+    assert "this.draft.greeters" in APP_JS
+
+
+def test_the_editor_context_carries_greeters(rf):
+    from apps.reservations.editor import editor_context
+    from apps.reservations.factories import GreeterFactory
+
+    trip = ReservationFactory()
+    GreeterFactory(reservation=trip, lead=trip.lead, first_name="Ana")
+
+    ctx = editor_context(rf.get("/"), trip.lead, [trip])
+
+    assert ctx["reservations_json"][0]["greeters"][0]["firstName"] == "Ana"
+
+
+def test_the_greeter_preview_rounds_half_up_and_rows_key_on_a_uid():
+    body = APP_JS[APP_JS.index("function greeterTotalOf(g) {") :][:400]
+    assert "Math.floor((units + 50) / 100) / 100" in body
+    assert "this.atRate" not in body
+    assert ':key="g.uid"' in EDITOR
+    assert "delete g.uid" in APP_JS
+    assert "greeter prices" in APP_JS
+
+
+# --- the order-level greeter form (final review M1, M7) ----------------------------------
+
+MODAL = (ROOT / "templates" / "components" / "modal.html").read_text()
+ORDER_GREETERS = (ROOT / "templates" / "reservations" / "_order_greeters.html").read_text()
+
+_ZONE_HARNESS = r"""
+let src = "";
+process.stdin.on("data", (d) => (src += d));
+process.stdin.on("end", () => {
+  const exported = "; return { greeterZoneOf, greeterZoneLabel };";
+  const { greeterZoneOf, greeterZoneLabel } = new Function(src + exported)();
+  const zones = { "2026-06-02": "America/New_York", "2026-06-05": "America/Los_Angeles" };
+  const ny = "America/New_York";
+  const add = (day) => ({ serviceDate: day, timezone: "", zones, fallbackZone: ny });
+  const edit = { serviceDate: "2026-06-05", timezone: "America/Chicago", zones, fallbackZone: ny };
+  process.stdout.write(JSON.stringify({
+    la: [greeterZoneOf(add("2026-06-05")), greeterZoneLabel(add("2026-06-05"))],
+    other: [greeterZoneOf(add("2026-06-09")), greeterZoneLabel(add("2026-01-09"))],
+    edit: [greeterZoneOf(edit), greeterZoneLabel(edit)],
+    none: greeterZoneLabel({ serviceDate: "", timezone: "", zones: {}, fallbackZone: "" }),
+  }));
+});
+"""
+
+
+def test_the_greeter_form_names_the_zone_it_meets_in():
+    """Edit: the greeter's own stored zone. Add: the live trip's on the chosen day, else the
+    order's first; as the abbreviation on that day (EDT in June, EST in January)."""
+    import json
+    import shutil
+    import subprocess
+
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    start = APP_JS.index("function greeterZoneOf(")
+    source = APP_JS[start : APP_JS.index("function greeterForm(", start)]
+    result = subprocess.run(
+        ["node", "-e", _ZONE_HARNESS], input=source, capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "la": ["America/Los_Angeles", "PDT"],
+        "other": ["America/New_York", "EST"],
+        "edit": ["America/Chicago", "CDT"],
+        "none": "",
+    }
+
+
+def test_the_time_label_reads_the_zone_from_the_form_not_the_page():
+    when = GREETER_FORM[GREETER_FORM.index("data-greeter-when") :]
+    assert "zone_label" not in GREETER_FORM
+    assert "greeterZoneLabel(g)" in when[: when.index("data-flatpickr-time")]
+    assert "greeter_zone" not in ORDER_GREETERS
+
+
+def test_the_add_form_seeds_its_zone_choices_and_the_edit_form_its_own_zone():
+    body = APP_JS[APP_JS.index("function orderGreeters(cfg) {") :]
+    seed = body[: body.index("form(item, error, kept)")]
+    assert "zones: cfg.defaults.zones" in seed and "fallbackZone: cfg.defaults.timezone" in seed
+    assert "timezone: item.timezone" in seed
+
+
+def test_the_greeter_form_spans_the_modal_and_its_date_and_time_stack_on_a_phone():
+    """At 375 px the form sat behind the modal's icon gutter and the date was clipped."""
+    form = APP_JS[APP_JS.index("form(item, error, kept) {") :][:900]
+    assert "block: true" in form and "wide: true" in form
+    assert "$store.modal.block" in MODAL and "$store.modal.wide" in MODAL
+    when = GREETER_FORM[GREETER_FORM.index("data-greeter-when") - 60 :][:200]
+    assert "grid-cols-1 sm:grid-cols-2" in when
+
+
+def test_the_modal_renders_its_html_once_whichever_way_it_is_laid_out():
+    """Two x-html copies would put two greeter forms in the page; the save reads one."""
+    assert MODAL.count("x-html=") == 2
+    assert "$store.modal.block ? '' : $store.modal.html" in MODAL
+    assert "$store.modal.block ? $store.modal.html : ''" in MODAL
+
+
+def test_the_order_page_offers_each_days_zone_to_the_add_form(client):
+    import json
+    from datetime import date, time
+
+    from apps.reservations.greeter_views import order_greeter_context
+
+    lead = LeadFactory(status=Lead.Status.BOOKED)
+    days = ((date(2026, 6, 5), "America/Los_Angeles"), (date(2026, 6, 2), "America/New_York"))
+    for day, zone in days:
+        ReservationFactory(lead=lead, pickup_date=day, pickup_time=time(9, 0), pickup_timezone=zone)
+    ReservationFactory(
+        lead=lead,
+        pickup_date=date(2026, 6, 7),
+        pickup_time=time(9, 0),
+        pickup_timezone="America/Denver",
+        trip_status="cancelled",
+    )
+
+    context = order_greeter_context(lead, UserFactory(role=User.Role.OWNER_ADMIN))
+
+    defaults = json.loads(context["greeter_defaults_json"])
+    assert defaults["timezone"] == "America/New_York"
+    assert defaults["zones"] == {
+        "2026-06-02": "America/New_York",
+        "2026-06-05": "America/Los_Angeles",
+    }
+
+
+def test_on_a_phone_the_vendor_picker_takes_its_own_row():
+    """Vendor names truncated beside the pay box at 375 px; the pay box wraps below."""
+    row = GREETER_FORM[GREETER_FORM.index("data-greeter-pay-row") :][:300]
+    assert "basis-full sm:basis-0" in row

@@ -127,6 +127,21 @@ def _extra_label(extra: Model) -> str:
     return f"{extra.label or extra.get_kind_display()} {display.money(extra.amount)}"
 
 
+def _greeter_parents(greeter: Model) -> dict:
+    """Filed on its order, and on its trip when it has one."""
+    parents = {"order_id": greeter.lead_id}
+    if greeter.reservation_id is not None:
+        parents["trip_id"] = greeter.reservation_id
+    return parents
+
+
+def _greeter_label(greeter: Model) -> str:
+    kind = "hourly" if greeter.pricing == "hourly" else "fixed"
+    person = greeter.person_name
+    head = f"Greeter ({kind}, {display.money(greeter.total)})"
+    return f"{head}: {person}" if person else head
+
+
 def _assignment_label(assignment: Model) -> str:
     return "In-house assignment" if assignment.driver_id else "Vendor assignment"
 
@@ -140,30 +155,32 @@ def _lead_contact_label(row: Model) -> str:
 
 
 def _payable_parents(payable: Model) -> dict:
-    """Trip, order and vendor through the assignment: one query when it is not loaded."""
-    field = payable._meta.get_field("assignment")
+    """Trip, order and vendor through the greeter or the assignment, whichever is set: one
+    query when it is not loaded. An order-level greeter's has no trip."""
+    greeter = payable.greeter_id is not None
+    field = payable._meta.get_field("greeter" if greeter else "assignment")
+    lead_path = "lead_id" if greeter else "reservation__lead_id"
     if field.is_cached(payable):
-        assignment = field.get_cached_value(payable)
-        if assignment is None:
+        source = field.get_cached_value(payable)
+        if source is None:
             return {}
-        reservation_id, vendor_id = assignment.reservation_id, assignment.vendor_id
-        lead_id = _through(assignment, "reservation__lead_id")
-    elif payable.assignment_id is None:
+        reservation_id, vendor_id = source.reservation_id, source.vendor_id
+        lead_id = _through(source, lead_path)
+    elif getattr(payable, field.attname) is None:
         return {}
     else:
         row = (
-            field.related_model._base_manager.filter(pk=payable.assignment_id)
-            .values_list("reservation_id", "vendor_id", "reservation__lead_id")
+            field.related_model._base_manager.filter(pk=getattr(payable, field.attname))
+            .values_list("reservation_id", "vendor_id", lead_path)
             .first()
         )
         if row is None:
             return {}
         reservation_id, vendor_id, lead_id = row
-    return {
-        "trip_id": reservation_id,
-        "order_id": lead_id,
-        "profile": _profile("vendor", vendor_id),
-    }
+    parents = {"order_id": lead_id, "profile": _profile("vendor", vendor_id)}
+    if reservation_id is not None:
+        parents["trip_id"] = reservation_id
+    return parents
 
 
 def _invoice_contact(invoice: Model) -> str | None:
@@ -171,11 +188,20 @@ def _invoice_contact(invoice: Model) -> str | None:
 
 
 def _invoice_line_parents(line: Model) -> dict:
-    return {
-        "trip_id": line.reservation_id,
-        "order_id": _through(line, "reservation__lead_id"),
-        "profile": _profile("contact", _through(line, "invoice__group__account__contact_id")),
-    }
+    """A trip's line files on its trip; a greeter's on its order, and its trip when it has
+    one (spec 2026-12-11)."""
+    profile = _profile("contact", _through(line, "invoice__group__account__contact_id"))
+    if line.greeter_id is None:
+        return {
+            "trip_id": line.reservation_id,
+            "order_id": _through(line, "reservation__lead_id"),
+            "profile": profile,
+        }
+    parents = {"order_id": _through(line, "greeter__lead_id"), "profile": profile}
+    trip_id = _through(line, "greeter__reservation_id")
+    if trip_id is not None:
+        parents["trip_id"] = trip_id
+    return parents
 
 
 SPECS: list[ModelSpec] = [
@@ -197,6 +223,7 @@ SPECS: list[ModelSpec] = [
         model="reservations.Reservation",
         exclude=(
             "extras_total",
+            "price",  # worked out from the tracked rate, hours and discounts
             "sort_order",
             "group_key",
             "source_leg_id",
@@ -235,6 +262,12 @@ SPECS: list[ModelSpec] = [
         exclude=("created_by",),
         parents=_trip_child_parents,
         label=_extra_label,
+    ),
+    ModelSpec(
+        model="reservations.Greeter",
+        exclude=("created_by", "la_confirmation", "imported_run"),
+        parents=_greeter_parents,
+        label=_greeter_label,
     ),
     ModelSpec(
         model="dispatch.Assignment",

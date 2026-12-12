@@ -34,6 +34,12 @@
           <input type="text" name="q" value="{{ filters.q }}" placeholder="{% if filters.view == 'bills' %}Vendor, customer or trip #{% else %}Customer or trip #{% endif %}" aria-label="Find a {% if filters.view == 'bills' %}vendor, {% endif %}customer or trip"
                  class="flex-1 text-[12.5px] outline-none bg-transparent placeholder:text-muted/70">
         </label>
+        {% if filters.view == 'bills' %}
+        {% comment %} Which bills (Task 12): the Exceptions page's greeter lines land on their own kind. {% endcomment %}
+        <div class="text-[12px]">
+          {% include "components/searchable_select.html" with name="kind" field_id="proc-kind" options=kind_options selected=filters.kind autosubmit=1 search="off" aria_label="Which bills to list" %}
+        </div>
+        {% endif %}
         <div class="grid grid-cols-2 gap-2">
           <input type="text" name="from" class="field text-[12px]" data-flatpickr value="{{ filters.date_from|date:'Y-m-d' }}" placeholder="From" aria-label="Pickups from">
           <input type="text" name="to" class="field text-[12px]" data-flatpickr value="{{ filters.date_to|date:'Y-m-d' }}" placeholder="To" aria-label="Pickups to">

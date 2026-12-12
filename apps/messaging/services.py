@@ -8,11 +8,29 @@ channel map has already been duplicated and diverged once; see apps/messaging/vi
 
 from __future__ import annotations
 
+import logging
+
 from django.utils import timezone
 
 from apps.contacts.models import Contact
+from apps.core import outbound
+from apps.integrations import podium
+from apps.integrations.podium import PodiumAPIError, PodiumNotConnected
 
 from .models import Conversation, Message
+
+logger = logging.getLogger(__name__)
+
+# The channels staff can write on, by the name the composers send.
+COMPOSE_CHANNELS = {"sms": Message.Channel.SMS, "email": Message.Channel.EMAIL}
+
+
+class ComposeError(Exception):
+    """A message staff wrote that did not go, in words for them, with the HTTP status."""
+
+    def __init__(self, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def conversation_for(contact: Contact) -> Conversation:
@@ -83,3 +101,35 @@ def record_outbound(
     )
     _touch(conversation, now)
     return message
+
+
+def send_from_staff(contact: Contact, *, channel: str, body: str, sender_name: str) -> Message:
+    """Text or email the contact through Podium and record it on their conversation, which
+    starts here if they have none. Raises `ComposeError`, with nothing recorded, when it
+    can't go."""
+    from .sender import PODIUM_CHANNEL, podium_uid
+
+    if not outbound.enabled():
+        raise ComposeError(outbound.OFF_MESSAGE, 409)
+    if channel not in COMPOSE_CHANNELS:
+        raise ComposeError("Channel must be 'sms' or 'email'.")
+    if not body:
+        raise ComposeError("Message body cannot be blank.")
+    identifier = contact.phone if channel == "sms" else contact.email
+    if not identifier:
+        label = "phone number" if channel == "sms" else "email address"
+        raise ComposeError(f"This contact has no {label} on file.")
+    try:
+        response = podium.send_message(
+            identifier=identifier, body=body, channel_type=PODIUM_CHANNEL[channel]
+        )
+    except (PodiumAPIError, PodiumNotConnected) as exc:
+        logger.warning("staff message to contact %s refused: %s", contact.pk, exc)
+        raise ComposeError(podium.describe_error(str(exc)), 502) from exc
+    return record_outbound(
+        conversation_for(contact),
+        channel=COMPOSE_CHANNELS[channel],
+        body=body,
+        podium_message_uid=podium_uid(response),
+        sender_name=sender_name,
+    )

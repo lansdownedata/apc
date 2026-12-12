@@ -2,6 +2,8 @@
   Reusable modal — driven entirely by $store.modal. The ONLY modal in the app.
   Open from anywhere: $store.modal.confirm({title, message, variant, confirmText, onConfirm})
   or $store.modal.alert({title, message, variant}). Never use native window.confirm/alert.
+  show({..., block: true}) lays its html across the panel under the title, clear of the icon
+  (a form); wide: true widens the panel. Either way the html is rendered once.
 {% endcomment %}
 <div x-data x-show="$store.modal.open" x-cloak
      class="fixed inset-0 z-[60] flex items-center justify-center p-4"
@@ -10,7 +12,8 @@
      @keydown.escape.window="$store.modal.open && $store.modal.cancel()">
   <div class="modal-overlay absolute inset-0" @click="$store.modal.cancel()"></div>
 
-  <div class="modal-panel relative bg-surface rounded-2xl w-full max-w-md overflow-hidden pop">
+  <div class="modal-panel relative bg-surface rounded-2xl w-full overflow-hidden pop"
+       :class="$store.modal.wide ? 'max-w-lg' : 'max-w-md'">
     <div class="p-6">
       <div class="flex items-start gap-4">
         <span class="w-11 h-11 rounded-xl grid place-items-center shrink-0"
@@ -25,9 +28,10 @@
         <div class="min-w-0 flex-1 pt-0.5">
           <h3 class="font-display text-[18px] font-semibold text-ink leading-snug" x-text="$store.modal.title"></h3>
           <p class="text-[13.5px] text-muted mt-1.5 leading-relaxed" x-show="$store.modal.message" x-text="$store.modal.message"></p>
-          <div class="text-[13.5px] text-muted mt-1.5 leading-relaxed" x-show="$store.modal.html" x-html="$store.modal.html"></div>
+          <div class="text-[13.5px] text-muted mt-1.5 leading-relaxed" x-show="$store.modal.html && !$store.modal.block" x-html="$store.modal.block ? '' : $store.modal.html"></div>
         </div>
       </div>
+      <div class="text-[13.5px] text-muted mt-1 leading-relaxed" x-show="$store.modal.html && $store.modal.block" x-html="$store.modal.block ? $store.modal.html : ''"></div>
     </div>
     <div class="flex items-center justify-end gap-2.5 px-6 py-4 bg-surface2 border-t border-line">
       <button x-show="$store.modal.showCancel" @click="$store.modal.cancel()"

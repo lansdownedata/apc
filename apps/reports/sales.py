@@ -6,7 +6,12 @@ cancelled), not reversed, priced at the figure staff and the customer see for it
 (`customers.receipts.customer_total`): the trip's live total, overtime included, or on a
 cancellation (or a late cancel not yet processed) the money kept, which is $0 when the
 customer got it all back. Each
-sale falls on the trip's own local pickup date, so no UTC maths happens here."""
+sale falls on the trip's own local pickup date, so no UTC maths happens here.
+
+An order-level greeter (spec 2026-12-11) is a sale of its own, on its own `service_date` (a
+date in its own zone): its total while it is in the order's total (`Lead.quote_total`: live,
+or cancelled with its money kept), nothing once refunded (Reversed). A trip-level greeter is
+inside its trip's total already, so it is never a line."""
 
 from __future__ import annotations
 
@@ -19,11 +24,12 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from operator import attrgetter
 
+from django.db.models import Exists, OuterRef, Q
 from django.urls import reverse
 
 from apps.customers import selectors as customer_selectors
 from apps.leads.models import Lead
-from apps.reservations.models import Reservation
+from apps.reservations.models import Greeter, Reservation
 
 ZERO = Decimal("0.00")
 # Orders whose trips were sold: Booked, or Lost by cancelling a booked order (a trip that
@@ -33,13 +39,16 @@ SOLD_STATUSES = (Lead.Status.BOOKED, Lead.Status.LOST)
 
 @dataclass(frozen=True)
 class SaleLine:
-    trip_id: int
+    """A trip sold (`trip_id`), or an order-level greeter sold (`greeter_id`)."""
+
+    trip_id: int | None
     lead_id: int
     day: date
     amount: Decimal
     customer_key: str
     customer: str
     customer_url: str
+    greeter_id: int | None = None
 
 
 def _customer(lead: Lead) -> tuple[str, str, str]:
@@ -72,6 +81,31 @@ def sold_trips(start: date | None, end: date | None):
     )
 
 
+def sold_greeters(start: date | None, end: date | None):
+    """The order-level greeters that can be sales, `service_date` from `start` to `end`
+    inclusive (None: no bound, but always dated), refunded ones left out. On the trips' rule
+    (`sold_trips`): a Booked order's, or a Lost one's that booked. A greeter's own
+    `booked_total` can't say so (it is 0 when frozen nowhere, as on one added after booking),
+    so a Lost order counts as booked when any trip on it carries a booked total."""
+    dates = {"service_date__isnull": False}
+    if start is not None:
+        dates["service_date__gte"] = start
+    if end is not None:
+        dates["service_date__lte"] = end
+    was_booked = Exists(
+        Reservation.objects.filter(lead_id=OuterRef("pk"), booked_total__isnull=False)
+    )
+    sold = Lead.objects.real().filter(
+        Q(status=Lead.Status.BOOKED) | Q(was_booked, status=Lead.Status.LOST)
+    )
+    return (
+        Greeter.objects.filter(lead__in=sold, reservation__isnull=True, **dates)
+        .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
+        .select_related("lead__contact__company")
+        .order_by("service_date", "pk")
+    )
+
+
 # Inside `one_pass()`: every sale, read once, in pickup-date order.
 _PASS: ContextVar[dict | None] = ContextVar("reports_sales_pass", default=None)
 _DAY = attrgetter("day")
@@ -95,8 +129,9 @@ def one_pass() -> Iterator[None]:
 
 
 def sale_lines(start: date, end: date) -> list[SaleLine]:
-    """One line per trip sold with a pickup date in the range. Outside `one_pass()`, at
-    most five queries: the trips, and the kept money of any cancellation among them."""
+    """One line per trip sold with a pickup date in the range, and per order-level greeter
+    sold with its date in it, in date order. Outside `one_pass()`, at most six queries: the
+    trips, the kept money of any cancellation among them, and the order greeters."""
     shared = _PASS.get()
     if shared is None:
         return _read(start, end)
@@ -109,6 +144,7 @@ def sale_lines(start: date, end: date) -> list[SaleLine]:
 
 
 def _read(start: date | None, end: date | None) -> list[SaleLine]:
+    """The trips' lines, then the order greeters', merged by day (a trip first on a tie)."""
     trips = list(sold_trips(start, end))
     kept = customer_selectors.kept_amounts(trips)
     lines = []
@@ -128,7 +164,34 @@ def _read(start: date | None, end: date | None) -> list[SaleLine]:
                 customer_url=url,
             )
         )
-    return lines
+    for greeter in sold_greeters(start, end):
+        if greeter.total <= ZERO:
+            continue
+        key, name, url = _customer(greeter.lead)
+        lines.append(
+            SaleLine(
+                trip_id=None,
+                greeter_id=greeter.pk,
+                lead_id=greeter.lead_id,
+                day=greeter.service_date,
+                amount=greeter.total,
+                customer_key=key,
+                customer=name,
+                customer_url=url,
+            )
+        )
+    return sorted(lines, key=_DAY)
+
+
+def trip_count(lines: list[SaleLine]) -> int:
+    """How many of `lines` are trips: a greeter's money counts in a total, never as a trip."""
+    return sum(1 for line in lines if line.trip_id is not None)
+
+
+def trip_total(lines: list[SaleLine]) -> Decimal:
+    """The trips' money alone: what a per-trip figure divides, so a greeter's money is never
+    spread over the trips."""
+    return sum((line.amount for line in lines if line.trip_id is not None), ZERO)
 
 
 def total(lines: list[SaleLine]) -> Decimal:

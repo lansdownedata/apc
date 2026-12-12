@@ -9,6 +9,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from django.conf import settings
+from django.db.models import Q
 from django.urls import reverse
 
 from . import terms as terms_module
@@ -299,7 +300,11 @@ def paid_by_context(lead) -> dict:
     uninvoiced = 0
     if lead.on_account:
         order_invoices = list(
-            Invoice.objects.filter(lines__reservation__lead=lead, status=Invoice.Status.OPEN)
+            # A trip's line, or an order greeter's (spec 2026-12-11).
+            Invoice.objects.filter(
+                Q(lines__reservation__lead=lead) | Q(lines__greeter__lead=lead),
+                status=Invoice.Status.OPEN,
+            )
             .select_related("group")
             .distinct()
             .order_by("-invoice_date", "-pk")

@@ -172,6 +172,8 @@ def test_labels_are_the_spec_table():
         (Lead.Status.BOOKED, S.LATE_CANCEL, "cancelled"),
         (Lead.Status.BOOKED, S.NO_SHOW, "no_show"),
         (Lead.Status.LOST, S.PENDING, "closed"),
+        (Lead.Status.DUPLICATE, S.PENDING, "closed"),
+        (Lead.Status.EXPIRED, S.PENDING, "closed"),  # ran out of days before any quote went
         # The rest of the table's rows, beyond the brief's ten.
         (Lead.Status.BOOKED, S.PENDING, "confirmed"),
         (Lead.Status.BOOKED, S.ASSIGNED, "confirmed"),
@@ -272,6 +274,11 @@ def test_a_released_deposit_was_never_booked_so_it_is_closed(account):
     assert _labels(account) == [("Closed", "requests")]
 
 
+def test_an_expired_order_whose_quote_went_out_is_quote_expired():
+    trip = ReservationFactory(lead__status=Lead.Status.EXPIRED, lead__quote_sent_at=timezone.now())
+    assert selectors.label_key(trip) == "quote_expired"
+
+
 def test_expired_quote_is_quote_expired():
     now = timezone.now()
     trip = ReservationFactory(
@@ -315,7 +322,12 @@ def test_label_and_bucket_filters_agree_with_python(account):
     now = timezone.now()
     today = timezone.localdate()
     leads = [
-        LeadFactory(contact=account.contact, status=status, quote_expires_at=expires)
+        LeadFactory(
+            contact=account.contact,
+            status=status,
+            quote_expires_at=expires,
+            quote_sent_at=now if expires else None,
+        )
         for status in Lead.Status.values
         for expires in (None, now - timedelta(days=1), now + timedelta(days=1))
     ]
@@ -569,9 +581,10 @@ def test_cancelled_rows_cost_a_fixed_number_of_queries_per_order(
         status=Charge.Status.SUCCEEDED,
     )
 
-    # 3 for the rows, 1 for every cancelled trip's own charges, and 3 for the allocation of
-    # every order holding one (prepaid sums, frozen shares, sibling trips), all at once.
-    with django_assert_num_queries(3 + 1 + 3):
+    # 3 for the rows, 1 for every cancelled trip's own charges, and 4 for the allocation of
+    # every order holding one (prepaid sums, frozen shares, sibling trips, the orders' own
+    # greeters), all at once.
+    with django_assert_num_queries(3 + 1 + 4):
         rows = selectors.trip_rows(selectors.visible_trips(account))
     totals = {r["pk"]: r["total"] for r in rows}
     for trip in [*a, charged, refunded]:
@@ -587,7 +600,7 @@ def test_cancelled_rows_cost_a_fixed_number_of_queries_per_order(
     a += [_cancelled(first, days=5), _cancelled(first, S.CANCELLED, days=6)]
     third, _ = _order_with_money(account, "300.00")
     _cancelled(third, days=1)
-    with django_assert_num_queries(3 + 1 + 3):
+    with django_assert_num_queries(3 + 1 + 4):
         rows = selectors.trip_rows(selectors.visible_trips(account))
     assert len(rows) == 5 + 4 + 2 + 2 + 1
 

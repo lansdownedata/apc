@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
+from dataclasses import replace
+from datetime import date
 from decimal import Decimal
 from functools import wraps
 from urllib.parse import urlencode
@@ -16,14 +19,22 @@ from django.core.paginator import Paginator
 from django.core.signing import BadSignature
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
-from django.db.models import CharField, Count, F, Prefetch, Q, Value, Window
-from django.db.models.functions import Cast, Concat, RowNumber
-from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
+from django.db.models import Count, F, Prefetch, Window, prefetch_related_objects
+from django.db.models.functions import RowNumber
+from django.http import (
+    Http404,
+    HttpRequest,
+    HttpResponse,
+    HttpResponseBadRequest,
+    JsonResponse,
+)
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import content_disposition_header
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from apps.accounts.permissions import owner_admin_required
 from apps.billing import selectors as billing_selectors
 from apps.contacts import services as contact_services
 from apps.contacts.models import Contact
@@ -33,6 +44,7 @@ from apps.core.phone import to_e164
 from apps.dispatch import farm_in_drawer
 from apps.dispatch import selectors as dispatch_selectors
 from apps.dispatch.models import FarmInRequest
+from apps.imports.models import ImportRun
 from apps.messaging import events
 from apps.messaging import history as message_history
 from apps.notifications.models import Notification
@@ -45,20 +57,22 @@ from apps.public.wedding import (
     venue_cap_line,
     wedding_answers,
 )
+from apps.reports import exports
 from apps.reservations import editor as reservation_editor
 from apps.reservations import groups
 from apps.reservations import services as reservation_services
-from apps.reservations.models import Reservation, Stop
+from apps.reservations.greeter_views import order_greeter_context
+from apps.reservations.greeters import ORDER_GREETERS, TRIP_GREETERS, order_greeters_shown
+from apps.reservations.models import Greeter, Reservation, Stop
 from apps.tasks import schedule as task_schedule
 from apps.tasks import selectors as task_selectors
 
 from . import came_in as came_in_filter
 from . import contact_roles, services
+from . import pipeline as pipeline_rows
 from .forms import ChangeCustomerForm, NewLeadForm, PortalWeddingForm
 from .models import (
     HISTORY_CLOSED_CUSTOMER,
-    QUOTE_NUMBER_BASE,
-    QUOTE_PREFIX,
     Lead,
     LeadContact,
 )
@@ -97,7 +111,7 @@ def lead_list(request):
         leads = everything
     leads = (
         leads.select_related("contact__company", "assigned_agent")
-        .prefetch_related(_TRIPS_FOR_ROWS)
+        .prefetch_related(_TRIPS_FOR_ROWS, ORDER_GREETERS)
         .order_by("-created_at")
     )
     if status in Lead.Status.values:
@@ -117,34 +131,12 @@ def lead_list(request):
 
     query = request.GET.get("q", "").strip()
     if query:
-        # quote_no is a computed property (Lead.QUOTE_PREFIX + QUOTE_NUMBER_BASE + pk),
-        # not a column — rebuild it in SQL so the grid is searchable by "100065",
-        # "APC-100065", or a partial. Must mirror Lead.quote_no exactly.
-        leads = (
-            leads.annotate(
-                quote_ref=Concat(
-                    Value(f"{QUOTE_PREFIX}-"),
-                    Cast(QUOTE_NUMBER_BASE + F("id"), output_field=CharField()),
-                    output_field=CharField(),
-                )
-            )
-            .filter(
-                Q(quote_ref__icontains=query)
-                | Q(contact__name__icontains=query)
-                | Q(contact__company__name__icontains=query)
-                | Q(contact__email__icontains=query)
-                | Q(reservations__service_type__name__icontains=query)
-            )
-            .distinct()
-        )
+        leads = leads.search(query)
 
+    by_status = dict(everything.order_by().values_list("status").annotate(n=Count("pk")))
     counts = {
-        "all": everything.count(),
-        "new": everything.filter(status=Lead.Status.NEW).count(),
-        "quoted": everything.filter(status=Lead.Status.QUOTED).count(),
-        "engaged": everything.filter(status=Lead.Status.ENGAGED).count(),
-        "booked": everything.filter(status=Lead.Status.BOOKED).count(),
-        "lost": everything.filter(status=Lead.Status.LOST).count(),
+        "all": sum(by_status.values()),
+        **{s.value: by_status.get(s, 0) for s in Lead.Status},
         "draft": drafts.count(),
         ARCHIVED: everything.archived().count(),
     }
@@ -191,10 +183,12 @@ def _without(request: HttpRequest, *names: str) -> str:
 
 def _status_tabs(request: HttpRequest, current: str, counts: dict[str, int]) -> list[dict]:
     """The Leads list's status tabs as plain links, each keeping the search and channel (and
-    starting again at page one). The Drafts and Archived tabs show only while there are any."""
+    starting again at page one). The Duplicate, Expired, Drafts and
+    Archived tabs show only while there are any."""
     tabs = [("all", "All"), ("new", "New"), ("quoted", "Quoted")]
-    tabs += [("engaged", "Engaged"), ("booked", "Booked")]
-    tabs += [("lost", "Lost")] + ([("draft", "Drafts")] if counts["draft"] else [])
+    tabs += [("engaged", Lead.Status.ENGAGED.label), ("booked", "Booked"), ("lost", "Lost")]
+    tabs += [(s, s.label) for s in (Lead.Status.DUPLICATE, Lead.Status.EXPIRED) if counts[s]]
+    tabs += [("draft", "Drafts")] if counts["draft"] else []
     tabs += [(ARCHIVED, "Archived")] if counts[ARCHIVED] else []
     rows = []
     for value, label in tabs:
@@ -215,80 +209,200 @@ def _status_tabs(request: HttpRequest, current: str, counts: dict[str, int]) -> 
 
 @login_required
 def pipeline(request: HttpRequest) -> HttpResponse:
-    """Kanban of leads by status with per-column value (spec 2026-07-12 §1).
+    """The sales pipeline (spec 2026-07-12 §1), as a board of lanes or, with `?view=list`,
+    as a table of every status.
 
-    Archived orders never show; `?range=` or `?from=`/`?to=` narrows the rest by the day
-    they came in."""
-    came_in = came_in_filter.resolve(request.GET, timezone.localdate())
+    Archived orders stay off the board; `?range=` or `?from=`/`?to=` narrows either view by
+    the day the orders came in."""
+    today = timezone.localdate()
+    query = pipeline_rows.ListQuery.from_params(request.GET, today)
+    listing = request.GET.get("view") == "list"
+    came_in, path = query.came_in, request.path
+    keep = {"view": "list"} if listing else {}
+    others = {k: v for k, v in query.params().items() if k not in came_in.params and listing}
     return render(
         request,
         "leads/pipeline.html",
         {
             "nav": "pipeline",
             "page_title": "Pipeline",
+            "view": "list" if listing else "board",
+            "board_url": _with_query(path, came_in.params),
+            "list_url": _with_query(path, {**came_in.params, "view": "list"}),
             "came_in": came_in,
-            "came_in_chips": came_in_filter.chips(came_in, request.path),
-            "archive_url": _list_link(status=ARCHIVED),
-            **_pipeline_board(came_in),
+            "came_in_chips": came_in_filter.chips(came_in, path, {**others, **keep}),
+            "clear_url": _with_query(path, {**others, **keep}),
+            **(_pipeline_list(request, query, today) if listing else _pipeline_board(came_in)),
         },
     )
 
 
-def _pipeline_board(came_in: came_in_filter.CameIn) -> dict:
-    """The board's columns, its open value and how many orders sit in the archive.
+def _with_query(path: str, params: dict[str, str]) -> str:
+    return f"{path}?{urlencode(params)}" if params else path
 
-    A column holds its newest `PIPELINE_COLUMN_CARDS` cards, while its count and value are
-    the whole column's. Five queries however many leads there are: the counts, the trips
-    behind the values, the cards, the cards' trips, the archive count."""
+
+def _pipeline_list(
+    request: HttpRequest, query: pipeline_rows.ListQuery, today: date
+) -> dict[str, object]:
+    """One page of the list, its tabs with their counts, and its sortable headings."""
+    path = request.path
+    leads = pipeline_rows.with_facts(query.leads(today))
+    page_obj = Paginator(leads, LEADS_PAGE_SIZE).get_page(request.GET.get("page"))
+
+    def link(page: int = 1, **changes) -> str:
+        extra = {"view": "list", **({"page": str(page)} if page > 1 else {})}
+        return replace(query, **changes).url(path, **extra)
+
+    headers = []
+    for column in pipeline_rows.COLUMNS:
+        on = query.sort == column.key
+        headers.append(
+            {
+                "label": column.label,
+                "aria_sort": ("descending" if query.desc else "ascending") if on else "none",
+                "url": link(sort=column.key, desc=on and not query.desc) if column.sort else "",
+            }
+        )
+    counts = query.counts()
+    labels = {pipeline_rows.ALL: "All", **dict(Lead.Status.choices)}
+    archived = Lead.objects.real().archived().came_in(query.came_in.start, query.came_in.end)
+    export = reverse("pipeline_export")
+    return {
+        "query": query,
+        "rows": [
+            {"lead": lead, "facts": pipeline_rows.facts(lead, today)}
+            for lead in page_obj.object_list
+        ],
+        "headers": headers,
+        "tabs": [
+            {
+                "label": labels[key],
+                "count": count,
+                "url": link(status=key),
+                "active": key == query.status,
+            }
+            for key, count in counts.items()
+        ],
+        "page_obj": page_obj,
+        "previous_link": link(page_obj.previous_page_number()) if page_obj.has_previous() else "",
+        "next_link": link(page_obj.next_page_number()) if page_obj.has_next() else "",
+        "archived_count": archived.count(),
+        "archive_url": link(archive=not query.archive),
+        "export_links": {fmt: query.url(export, format=fmt) for fmt in exports.FORMATS},
+    }
+
+
+@login_required
+@owner_admin_required
+@require_GET
+def pipeline_export(request: HttpRequest) -> HttpResponse:
+    """Every order in the list view as it stands (all pages), as .xlsx or .csv. It carries
+    customers' details, so it follows the contacts export: admins only, and logged."""
+    fmt = request.GET.get("format", "xlsx")
+    if fmt not in exports.FORMATS:
+        return HttpResponseBadRequest("Unknown format")
+    now = timezone.now()
+    today = timezone.localdate(now)
+    query = pipeline_rows.ListQuery.from_params(request.GET, today)
+    columns = pipeline_rows.COLUMNS
+    table = [
+        [row[c.key] for c in columns]
+        for row in (
+            pipeline_rows.cells(lead, today)
+            for lead in pipeline_rows.with_facts(query.leads(today))
+        )
+    ]
+    content, content_type = exports.render_table("Pipeline", [c.label for c in columns], table, fmt)
+    filename = f"pipeline-{today:%Y-%m-%d}.{fmt}"
+    ImportRun.objects.create(
+        kind=ImportRun.Kind.EXPORT,
+        status=ImportRun.Status.APPLIED,
+        screen=ImportRun.Screen.PIPELINE,
+        user=request.user,
+        filename=filename,
+        filters=query.params(),
+        counts={"rows": len(table)},
+        applied_at=now,
+    )
+    response = HttpResponse(content, content_type=content_type)
+    response["Content-Disposition"] = content_disposition_header(True, filename)
+    return response
+
+
+def _pipeline_board(came_in: came_in_filter.CameIn) -> dict:
+    """The board's lanes, its open value and how many orders sit in the archive.
+
+    A lane holds its newest `PIPELINE_COLUMN_CARDS` cards of each status, while its count and
+    value are the whole lane's. The queries don't grow with the leads. Booked starts with the
+    orders awaiting confirmation, the hold that lapses soonest first, and their money is
+    given apart (`awaiting_value`): it isn't booked until APC confirms."""
     board = Lead.objects.real().not_archived().came_in(came_in.start, came_in.end)
-    # A draft has no column: it isn't in the pipeline until its first trip makes it New.
-    statuses = [(s, label) for s, label in Lead.Status.choices if s != Lead.Status.DRAFT]
+    lanes = pipeline_rows.LANES
     counts = dict(board.values_list("status").annotate(n=Count("pk")))
     values = _column_values(board)
     newest = Window(
         RowNumber(), partition_by=F("status"), order_by=[F("created_at").desc(), F("pk").desc()]
     )
-    cards: dict[str, list[Lead]] = {s: [] for s, _ in statuses}
-    for lead in (
-        board.annotate(place=newest)
+    cards: dict[str, list[Lead]] = defaultdict(list)
+    today = timezone.localdate()
+    for lead in pipeline_rows.with_facts(
+        board.filter(status__in=[s for group in lanes.values() for s in group])
+        .annotate(place=newest)
         .filter(place__lte=PIPELINE_COLUMN_CARDS)
-        .select_related("contact", "payment")
-        .prefetch_related(_TRIPS_FOR_ROWS)
-        .order_by("-created_at", "-pk")
-    ):
+    ).order_by("-created_at", "-pk"):
+        lead.facts = pipeline_rows.facts(lead, today)
         cards[lead.status].append(lead)
-    columns = [
-        {
-            "status": status,
-            "label": label,
-            "leads": cards[status],
-            "count": counts.get(status, 0),
-            "value": values.get(status, ZERO),
-            "more_url": (
-                _list_link(status=status, archive="hide", **came_in.params)
-                if counts.get(status, 0) > len(cards[status])
-                else ""
-            ),
-        }
-        for status, label in statuses
-    ]
+    _attach_holds(cards[Lead.Status.ENGAGED])
+    columns = []
+    for lane, statuses in lanes.items():
+        leads = [lead for status in statuses for lead in cards[status]]
+        count = sum(counts.get(status, 0) for status in statuses)
+        waiting = Lead.Status.ENGAGED in statuses
+        more = {**came_in.params, "status": str(lane), "view": "list"}
+        columns.append(
+            {
+                "status": str(lane),
+                "label": Lead.Status(lane).label,
+                "leads": leads,
+                "count": count,
+                "value": values.get(lane, ZERO),
+                "awaiting_value": values.get(Lead.Status.ENGAGED, ZERO) if waiting else ZERO,
+                "more_url": (_with_query(reverse("pipeline"), more) if count > len(leads) else ""),
+            }
+        )
     return {
         "columns": columns,
         "open_value": sum(
             (values.get(s, ZERO) for s in (Lead.Status.NEW, Lead.Status.QUOTED)), ZERO
         ),
         "archived_count": Lead.objects.real().archived().count(),
+        "archive_url": _list_link(status=ARCHIVED),
     }
+
+
+def _attach_holds(leads: list[Lead]) -> None:
+    """Give each order awaiting confirmation its held deposit (`lead.hold`) and put the one
+    that lapses soonest first; one with no deadline goes last."""
+    prefetch_related_objects(leads, "payment__charges")
+    for lead in leads:
+        lead.hold = payment_reports.authorized_hold(lead)
+    leads.sort(
+        key=lambda lead: (
+            lead.hold["authorized_expires_at"] is None,
+            lead.hold["authorized_expires_at"] or lead.created_at,
+        )
+    )
 
 
 def _column_values(board) -> dict[str, Decimal]:
     """What each status's orders on `board` add up to: the sum of `Lead.quote_total`.
 
-    One query for the trips, added up here. A trip's `line_total` is not a column: it is
-    rate x hours, travel and garage time, a flat-or-percent discount, overtime at the
-    discounted rate and gratuity, each rounded to the cent and the whole floored at zero.
-    Rebuilding that in SQL would be a second copy of the pricing rules, free to drift from
-    the one every quote and invoice uses. So the trip rows are read, never the orders."""
+    One query for the trips and one for the order-level greeters, added up here. A trip's
+    `line_total` is not a column: it is rate x hours, travel and garage time, a
+    flat-or-percent discount, overtime at the discounted rate and gratuity, each rounded to
+    the cent and the whole floored at zero. Rebuilding that in SQL would be a second copy of
+    the pricing rules, free to drift from the one every quote and invoice uses. So the trip
+    rows are read, never the orders."""
     values: dict[str, Decimal] = {}
     trips = (
         Reservation.objects.filter(lead__in=board)
@@ -298,6 +412,16 @@ def _column_values(board) -> dict[str, Decimal]:
     )
     for trip in trips.iterator(chunk_size=2000):
         values[trip.lead_status] = values.get(trip.lead_status, ZERO) + trip.line_total
+    # The order-level greeters, one more query: each is priced by `Greeter.total`, a refunded
+    # one is left out like a refunded trip.
+    greeters = (
+        Greeter.objects.filter(lead__in=board, reservation__isnull=True)
+        .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
+        .annotate(lead_status=F("lead__status"))
+        .order_by()
+    )
+    for greeter in greeters.iterator(chunk_size=2000):
+        values[greeter.lead_status] = values.get(greeter.lead_status, ZERO) + greeter.total
     return values
 
 
@@ -333,11 +457,12 @@ def _wedding_trip_defaults(wedding_state: dict | None) -> dict:
 def lead_detail(request, pk):
     lead = get_object_or_404(
         Lead.objects.select_related(
-            "contact", "assigned_agent", "billing_group__account"
+            "contact__conversation", "contact", "assigned_agent", "billing_group__account"
         ).prefetch_related(
             "reservations__vehicle",
             "reservations__service_type",
             "reservations__extras",  # the editor's drafts list them; one query, not one per trip
+            TRIP_GREETERS,
             "reservations__named_passengers",
             "reservations__cancelled_by",  # the trip line's cancel line names who
             Prefetch(
@@ -408,6 +533,7 @@ def lead_detail(request, pk):
         "channels": Channel.choices,
         "agents": services.agent_options(),
         "reservation_lines": reservation_lines,
+        **order_greeter_context(lead, request.user),
         "order_tasks": task_selectors.checklist_for_order(lead),
         "is_booked": lead.status == Lead.Status.BOOKED,
         "message_history": message_history.for_lead(lead),
@@ -595,6 +721,21 @@ def lead_mark_lost(request, pk: int) -> HttpResponse:
 
 @login_required
 @require_POST
+def lead_mark_duplicate(request, pk: int) -> HttpResponse:
+    lead = get_object_or_404(Lead, pk=pk)
+    if lead.farm_in_requests.filter(status=FarmInRequest.Status.PENDING).exists():
+        return _transition_refused(request, "Use Decline on the GNet request")
+    try:
+        services.mark_duplicate(lead)
+    except services.LeadStateError as exc:
+        return _transition_refused(request, str(exc))
+    if _wants_json(request):
+        return JsonResponse({"ok": True, "status": lead.status})
+    return redirect("lead_detail", pk=pk)
+
+
+@login_required
+@require_POST
 def lead_discard(request, pk: int) -> HttpResponse:
     lead = get_object_or_404(Lead, pk=pk)
     was_draft = lead.status == Lead.Status.DRAFT
@@ -613,12 +754,10 @@ def lead_discard(request, pk: int) -> HttpResponse:
 @require_POST
 def lead_reopen(request, pk: int) -> HttpResponse:
     lead = get_object_or_404(Lead, pk=pk)
-    # Not `can_transition(NEW)`: a Draft may move to New too, but only by gaining a trip.
-    if lead.status != Lead.Status.LOST:
-        return _transition_refused(request, "Only lost leads can be reopened.")
-    lead.status = Lead.Status.NEW
-    lead.lost_reason = ""
-    lead.save(update_fields=["status", "lost_reason", "updated_at"])
+    try:
+        services.reopen(lead)
+    except services.LeadStateError as exc:
+        return _transition_refused(request, str(exc))
     if _wants_json(request):
         return JsonResponse({"ok": True, "status": lead.status})
     return redirect("lead_detail", pk=pk)
@@ -760,13 +899,15 @@ def quote_deposit_success(request, token: str) -> HttpResponse:
 
 def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
     plan = getattr(lead, "payment", None)
-    is_expired = lead.status == Lead.Status.QUOTED and lead.quote_expired
+    is_expired = _quote_is_expired(lead)
     # A booked order is paid for, not quoted: its button follows what the pay page asks for.
     pay_kind, _ = payment_services.pay_state(lead)
     owes_on_booking = lead.status == Lead.Status.BOOKED and pay_kind is not None
     is_active = (lead.status == Lead.Status.QUOTED and not lead.quote_expired) or owes_on_booking
     # LimoAnywhere history (APC-146): paid and closed there, so no Book, Pay or terms here.
     closed = HISTORY_CLOSED_CUSTOMER if lead.imported_history else ""
+    # The order's own greeters: their lines below, and `quote_total`, read this one fetch.
+    prefetch_related_objects([lead], ORDER_GREETERS)
     return {
         "lead": lead,
         "token": token,
@@ -774,6 +915,7 @@ def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
         "reservations": lead.reservations.select_related("vehicle").prefetch_related(
             Prefetch("stops", queryset=Stop.objects.select_related("airline").order_by("sequence")),
             "extras",
+            "greeters",
             "named_passengers",
         ),
         "billing_contact": lead.effective_billing_contact,
@@ -788,6 +930,8 @@ def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
         # Live, so the per-trip lines on the page always sum to it (spec 2026-10-25 §3); the
         # plan's snapshot stays the deposit basis (`deposit_amount` above).
         "quote_total": lead.quote_total,
+        # Each its own line after the trips, so the lines add up to `quote_total`.
+        "order_greeters": order_greeters_shown(lead),
         "is_active": is_active and not closed,
         "is_expired": is_expired,
         "is_booked": lead.status == Lead.Status.BOOKED and not owes_on_booking,
@@ -801,16 +945,27 @@ def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
 
 
 def _quote_page_opens(lead: Lead) -> bool:
-    """Whether `quote_page` shows this order rather than 404ing: only QUOTED and BOOKED."""
+    """Whether `quote_page` shows this order rather than 404ing: QUOTED, BOOKED, and a
+    quote that went out and then EXPIRED, which says so."""
+    if lead.status == Lead.Status.EXPIRED:
+        return lead.quote_sent_at is not None
     return lead.status in (Lead.Status.QUOTED, Lead.Status.BOOKED)
+
+
+def _quote_is_expired(lead: Lead) -> bool:
+    """What the customer reads as "expired": a live quote past its valid-until date, or an
+    order closed because its trips have passed."""
+    if lead.status == Lead.Status.EXPIRED:
+        return True
+    return lead.status == Lead.Status.QUOTED and lead.quote_expired
 
 
 @require_GET
 @_expiring_link()
 def quote_page(request, token: str) -> HttpResponse:
     """The customer-facing quote page a `send_quote` link points to. Forged/stale
-    tokens 404; NEW/LOST leads (never quoted / dead) 404 too — only QUOTED and
-    BOOKED are shown."""
+    tokens 404; NEW, LOST and DUPLICATE leads (never quoted / dead) 404 too
+    (`_quote_page_opens`)."""
     lead = _lead_from_token(token)
     if not _quote_page_opens(lead):
         raise Http404
@@ -963,8 +1118,8 @@ def quote_pay(request, token: str) -> HttpResponse:
             "pay_kind": kind,
             "amount": amount,
             "amount_cents": int(amount * 100),
-            "is_expired": lead.status == Lead.Status.QUOTED and lead.quote_expired,
-            "is_lost": lead.status == Lead.Status.LOST,
+            "is_expired": _quote_is_expired(lead),
+            "is_closed": lead.is_closed,
             "closed": HISTORY_CLOSED_CUSTOMER if lead.imported_history else "",
             "on_account": lead.on_account,
             # ENGAGED has nothing to pay (`pay_state`) but is emphatically NOT paid —

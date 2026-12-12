@@ -7,7 +7,9 @@ its trips in pickup order, each taking up to the total frozen when the order boo
 balance collected after a trip was added or repriced paid for it: base prices first, then
 holes left by refunds against a trip, then overtime), and the trip's own TRIP
 charges and refunds sit on top. The difference between the trip's live `line_total` and
-that allocation is what processing charges (> 0) or refunds (< 0).
+that allocation is what processing charges (> 0) or refunds (< 0). An order-level greeter
+claims its own share of the prepaid money beside the trips, like a trip with no vehicle
+(`greeter_allocations`).
 
 The booked-total pass is deterministic whatever order trips are processed in: it reads
 frozen booked totals, never the processing sequence, and a processed trip keeps the share
@@ -27,7 +29,7 @@ from django.db import transaction
 from django.db.models import Q, Sum
 
 from apps.notifications.models import Notification
-from apps.reservations.models import TripExtra, TripReview
+from apps.reservations.models import Greeter, TripExtra, TripReview
 
 from . import ledger, services
 from .models import Charge, PaymentPlan
@@ -111,29 +113,56 @@ def _base(trip) -> Decimal:
     return trip.line_total - trip.overtime_amount - trip.overtime_gratuity
 
 
-def _top_up(pool: Decimal, trips: list, shares: dict[int, Decimal], room) -> Decimal:
-    """Give each trip, in order, up to ``room(trip)`` less its share so far from ``pool``;
-    returns what is left."""
-    for trip in trips:
+def _claim(claimant) -> tuple[int, int]:
+    """A claimant's key in the shares: trips and greeters do not share a pk space."""
+    return (1 if isinstance(claimant, Greeter) else 0, claimant.pk)
+
+
+def _when(claimant) -> tuple[date, time, int, int]:
+    """Pickup order for trips and order-level greeters together: by date then time (a
+    greeter's `service_date` and `start_time`), undated last, a trip before a greeter at
+    the same moment, then pk."""
+    if isinstance(claimant, Greeter):
+        day, at = claimant.service_date, claimant.start_time
+    else:
+        day, at = claimant.pickup_date, claimant.pickup_time
+    return (day or date.max, at or time.max, *_claim(claimant))
+
+
+def _top_up(
+    pool: Decimal, claimants: list, shares: dict[tuple[int, int], Decimal], room
+) -> Decimal:
+    """Give each claimant, in order, up to ``room(claimant)`` less its share so far from
+    ``pool``; returns what is left."""
+    for claimant in claimants:
         if pool <= ZERO:
             break
-        take = min(pool, room(trip) - shares[trip.pk])
+        key = _claim(claimant)
+        take = min(pool, room(claimant) - shares[key])
         if take > ZERO:
-            shares[trip.pk] = (shares[trip.pk] + take).quantize(_CENTS)
+            shares[key] = (shares[key] + take).quantize(_CENTS)
             pool -= take
     return pool
 
 
-def allocations(leads: Iterable, *, as_live: Collection[int] = ()) -> dict[int, dict[int, Decimal]]:
-    """`allocation` for many orders at once: {lead pk: {reservation pk: prepaid share}}, in
-    three queries however many orders there are (a customer's whole history in one export).
-    The rule lives here; `allocation` is this for one order. A cancelled trip named in
-    ``as_live`` is allocated as if it were live again (what restoring it would owe)."""
+def _allocate(
+    leads: Iterable, as_live: Collection[int]
+) -> tuple[dict[int, dict[int, Decimal]], dict[int, dict[int, Decimal]]]:
+    """The prepaid rule for many orders at once, in four queries however many orders there
+    are: ({lead pk: {reservation pk: share}}, {lead pk: {order-level greeter pk: share}}).
+
+    An order-level greeter claims like a trip with no vehicle, for money only (spec
+    2026-12-11, Prepaid allocation): ordered with the trips by `_when`, it takes up to its
+    `booked_total` in the booked pass (its LimoAnywhere money first) and tops up to its full
+    `total` in the base-price round; it never joins the refund-hole or overtime rounds, so
+    money collected for it never pays a trip's overtime. One cancelled with its money kept
+    stays in the order total, so it claims like a late-cancelled trip does: booked share and
+    base-price top-up both. A refunded one (revenue Reversed) takes nothing from the pool."""
     from apps.reservations.models import Reservation
 
     lead_ids = {lead.pk for lead in leads}
     if not lead_ids:
-        return {}
+        return {}, {}
     nothing = (Reservation.TripStatus.CANCELLED,)  # COVID-19 is Cancelled with a flag
     pools, own_money = _money(lead_ids)
     # A processed trip keeps the share it was settled against (APC-102, Moe 2026-10-25): a
@@ -146,17 +175,20 @@ def allocations(leads: Iterable, *, as_live: Collection[int] = ()) -> dict[int, 
         ).values_list("reservation_id", "prepaid_share")
     )
     by_lead: dict[int, list] = {pk: [] for pk in lead_ids}
-    # A trip's own money paid in LimoAnywhere (APC-146) is its share first, never pooled.
-    outside: dict[int, Decimal] = {}
     for trip in Reservation.objects.filter(lead_id__in=lead_ids):
         by_lead[trip.lead_id].append(trip)
-        if trip.paid_outside_amount:
-            outside[trip.pk] = Decimal(trip.paid_outside_amount)
+    # A trip's own greeter is inside its `line_total`; only the order's own greeters claim.
+    greeters_by_lead: dict[int, list] = {pk: [] for pk in lead_ids}
+    for greeter in Greeter.objects.filter(lead_id__in=lead_ids, reservation__isnull=True):
+        greeters_by_lead[greeter.lead_id].append(greeter)
+    reversed_ = Reservation.RevenueStatus.REVERSED
 
-    out: dict[int, dict[int, Decimal]] = {}
+    trip_out: dict[int, dict[int, Decimal]] = {}
+    greeter_out: dict[int, dict[int, Decimal]] = {}
     for lead_id, trips in by_lead.items():
+        greeters = greeters_by_lead[lead_id]
         # An undated trip (a quote still being built) sorts last; it has no booked total.
-        trips.sort(key=lambda t: (t.pickup_date or date.max, t.pickup_time or time.max, t.pk))
+        claimants = sorted(trips + greeters, key=_when)
         pool = pools.get(lead_id, ZERO)
         # A refund against a trip sits on that trip (`own_money`), where a live trip's
         # total reads it as a hole to fill. A plainly cancelled trip takes nothing from the
@@ -175,56 +207,111 @@ def allocations(leads: Iterable, *, as_live: Collection[int] = ()) -> dict[int, 
             ),
             ZERO,
         )
-        shares: dict[int, Decimal] = {}
-        for trip in trips:
-            if trip.pk in frozen:
-                own = min(outside.get(trip.pk, ZERO), Decimal(frozen[trip.pk]))
+        shares: dict[tuple[int, int], Decimal] = {}
+        # Money paid in LimoAnywhere (APC-146) is its trip's or greeter's share first,
+        # never pooled. Settled trips are honoured in pickup order, never the editor's.
+        for trip in claimants:
+            if not isinstance(trip, Greeter) and trip.pk in frozen:
+                own = min(Decimal(trip.paid_outside_amount or 0), Decimal(frozen[trip.pk]))
                 take = min(pool, Decimal(frozen[trip.pk]) - own)
-                shares[trip.pk] = (own + take).quantize(_CENTS)
+                shares[_claim(trip)] = (own + take).quantize(_CENTS)
                 pool -= take
-        for trip in trips:
-            if trip.pk in shares:
+        for claimant in claimants:
+            key = _claim(claimant)
+            if key in shares:
                 continue
-            booked = Decimal(trip.booked_total or 0)
-            # Money paid in LimoAnywhere stays on its trip, even a cancelled one: it goes
-            # back through LimoAnywhere, never to a sibling.
-            own = min(outside.get(trip.pk, ZERO), booked)
-            if trip.trip_status in nothing and trip.pk not in as_live:
-                shares[trip.pk] = own.quantize(_CENTS)
+            booked = Decimal(claimant.booked_total or 0)
+            # Money paid in LimoAnywhere stays on its trip or greeter, even a cancelled
+            # one: it goes back through LimoAnywhere, never to a sibling.
+            own = min(Decimal(claimant.paid_outside_amount or 0), booked)
+            if isinstance(claimant, Greeter):
+                cancelled = claimant.revenue_status == reversed_
+            else:
+                cancelled = claimant.trip_status in nothing and claimant.pk not in as_live
+            if cancelled:
+                shares[key] = own.quantize(_CENTS)
                 continue
             take = min(pool, booked - own)
-            shares[trip.pk] = (own + take).quantize(_CENTS)
+            shares[key] = (own + take).quantize(_CENTS)
             pool -= take
         # What is left was collected against the live total (a balance paid after a trip
         # was added or repriced): it tops each unsettled, uncancelled trip up to what it
         # still owes, so processing never charges that trip a second time. Three rounds,
         # each in pickup order, so a short pool leaves the gap on the trip that made it:
-        # every base price first; then the holes refunds made against a trip (a trip
-        # restored without charging back its refund owes that itself); overtime last, owed
-        # by the trip that ran over, never covered with money collected for a later trip.
+        # every base price (and the total of each order-level greeter still in the order
+        # total, a kept late cancel too) first; then the holes refunds made against a trip
+        # (a trip restored without charging back its refund owes that itself); overtime
+        # last, owed by the trip that ran over, never covered with money collected for a
+        # later trip or for a greeter.
         live = [
-            t
-            for t in trips
-            if t.pk not in frozen and (t.trip_status not in nothing or t.pk in as_live)
+            c
+            for c in claimants
+            if (
+                c.revenue_status != reversed_
+                if isinstance(c, Greeter)
+                else c.pk not in frozen and (c.trip_status not in nothing or c.pk in as_live)
+            )
         ]
+        live_trips = [c for c in live if not isinstance(c, Greeter)]
         pool = _top_up(
-            pool, live, shares, lambda t: _base(t) - max(own_money.get(t.pk, ZERO), ZERO)
+            pool,
+            live,
+            shares,
+            lambda c: (
+                c.total
+                if isinstance(c, Greeter)
+                else _base(c) - max(own_money.get(c.pk, ZERO), ZERO)
+            ),
         )
-        pool = _top_up(pool, live, shares, lambda t: _base(t) - own_money.get(t.pk, ZERO))
-        _top_up(pool, live, shares, lambda t: t.line_total - own_money.get(t.pk, ZERO))
-        out[lead_id] = shares
-    return out
+        pool = _top_up(pool, live_trips, shares, lambda t: _base(t) - own_money.get(t.pk, ZERO))
+        _top_up(pool, live_trips, shares, lambda t: t.line_total - own_money.get(t.pk, ZERO))
+        trip_out[lead_id] = {t.pk: shares[_claim(t)] for t in trips}
+        greeter_out[lead_id] = {g.pk: shares[_claim(g)] for g in greeters}
+    return trip_out, greeter_out
+
+
+def allocations(leads: Iterable, *, as_live: Collection[int] = ()) -> dict[int, dict[int, Decimal]]:
+    """`allocation` for many orders at once: {lead pk: {reservation pk: prepaid share}}, in
+    four queries however many orders there are (a customer's whole history in one export).
+    The rule lives in `_allocate`; `allocation` is this for one order. A cancelled trip named
+    in ``as_live`` is allocated as if it were live again (what restoring it would owe). The
+    order-level greeters' shares are `greeter_allocations`."""
+    return _allocate(leads, as_live)[0]
+
+
+def greeter_allocations(
+    leads: Iterable, *, as_live: Collection[int] = ()
+) -> dict[int, dict[int, Decimal]]:
+    """{lead pk: {order-level greeter pk: prepaid share}}, by the same rule and in the same
+    four queries as `allocations` (``as_live`` likewise names cancelled trips read as live).
+    A trip's own greeter is part of its trip's share."""
+    return _allocate(leads, as_live)[1]
+
+
+def allocations_with_greeters(
+    leads: Iterable, *, as_live: Collection[int] = ()
+) -> tuple[dict[int, dict[int, Decimal]], dict[int, dict[int, Decimal]]]:
+    """(`allocations`, `greeter_allocations`) in one pass: four queries, not eight, for a
+    caller that needs both sides."""
+    return _allocate(leads, as_live)
 
 
 def allocation(lead, *, as_live: Collection[int] = ()) -> dict[int, Decimal]:
-    """The prepaid share of each trip, by reservation pk: trips in pickup order, each taking
-    up to its `booked_total` (0 when it was added after booking or never frozen), then what
-    is left filling the live trips in three rounds, each in pickup order: base prices, then
-    the holes refunds made against a trip, then overtime (`allocations`). A plain
-    cancellation takes nothing: its money is the next trip's, less whatever was refunded
-    against it, which has left the order. A no-show, a late cancel or a trip the affiliate
-    dropped keeps its share: that is exactly the money processing settles (spec §4.1)."""
+    """The prepaid share of each trip, by reservation pk: trips (and the order's own
+    greeters) in pickup order, each taking up to its `booked_total` (0 when it was added
+    after booking or never frozen), then what is left filling the live trips in three
+    rounds, each in pickup order: base prices (and greeter totals), then the holes refunds
+    made against a trip, then overtime (`_allocate`). A plain cancellation takes nothing:
+    its money is the next trip's, less whatever was refunded against it, which has left the
+    order. A no-show, a late cancel or a trip the affiliate dropped keeps its share: that is
+    exactly the money processing settles (spec §4.1)."""
     return allocations([lead], as_live=as_live)[lead.pk]
+
+
+def greeter_allocation(lead, *, as_live: Collection[int] = ()) -> dict[int, Decimal]:
+    """The prepaid share of each of the order's own greeters, by greeter pk
+    (`greeter_allocations` for one order)."""
+    return greeter_allocations([lead], as_live=as_live)[lead.pk]
 
 
 def money_for(trip, *, restored: bool = False) -> TripMoney:

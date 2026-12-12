@@ -23,14 +23,8 @@ def test_columns_group_and_sum(logged_in_client):
     LeadFactory(status=Lead.Status.NEW)
     resp = logged_in_client.get(reverse("pipeline"))
     columns = {c["status"]: c for c in resp.context["columns"]}
-    # Engaged sits between quoted and booked — the customer has paid, we haven't confirmed.
-    assert [c["status"] for c in resp.context["columns"]] == [
-        "new",
-        "quoted",
-        "engaged",
-        "booked",
-        "lost",
-    ]
+    # Duplicate and Expired have no lane (client, 2026-12-12): the list view shows them.
+    assert [c["status"] for c in resp.context["columns"]] == ["new", "quoted", "booked", "lost"]
     assert len(columns["quoted"]["leads"]) == 1
     assert columns["quoted"]["value"] == Decimal("500")
     assert len(columns["new"]["leads"]) == 1
@@ -243,7 +237,7 @@ def test_a_long_column_shows_the_newest_cards_and_links_to_the_rest(logged_in_cl
     assert columns["quoted"]["count"] == 5
     assert columns["quoted"]["value"] == Decimal("500.00")
     assert columns["quoted"]["more_url"] == (
-        reverse("lead_list") + "?status=quoted&archive=hide&range=30d"
+        reverse("pipeline") + "?range=30d&status=quoted&view=list"
     )
     assert columns["new"]["leads"] == [short]
     assert columns["new"]["more_url"] == ""
@@ -260,3 +254,84 @@ def test_a_refunded_trip_leaves_the_column_value(logged_in_client):
     )
     resp = logged_in_client.get(reverse("pipeline"))
     assert _columns(resp)["booked"]["value"] == Decimal("100.00") == lead.quote_total
+
+
+# --- awaiting confirmation, and the card (client, 2026-12-12) ---
+
+
+def _held(hours: int, rate: str = "500") -> Lead:
+    """An order whose deposit is on hold for another `hours`."""
+    from apps.payments.models import Charge, PaymentPlan
+
+    lead = LeadFactory(status=Lead.Status.ENGAGED)
+    ReservationFactory(lead=lead, rate=Decimal(rate))
+    plan = PaymentPlanFactory(lead=lead, deposit_status=PaymentPlan.DepositStatus.AUTHORIZED)
+    Charge.objects.create(
+        plan=plan,
+        kind=Charge.Kind.DEPOSIT,
+        status=Charge.Status.AUTHORIZED,
+        amount=Decimal("250"),
+        idempotency_key=f"hold-{lead.pk}",
+        capture_expires_at=timezone.now() + timedelta(hours=hours),
+    )
+    return lead
+
+
+def test_orders_awaiting_confirmation_lead_the_booked_lane_soonest_deadline_first(
+    logged_in_client,
+):
+    soon, later = _held(5), _held(100)
+    booked = LeadFactory(status=Lead.Status.BOOKED)
+    ReservationFactory(lead=booked, rate=Decimal("300"))
+    resp = logged_in_client.get(reverse("pipeline"))
+    lane = _columns(resp)["booked"]
+    assert lane["leads"] == [soon, later, booked]
+    assert lane["count"] == 3
+    # Money that is only on hold is never in the Booked figure.
+    assert lane["value"] == Decimal("300")
+    assert lane["awaiting_value"] == Decimal("1000")
+    html = resp.content.decode()
+    assert html.count("data-confirm-by") == 2
+    assert "Confirm by" in html
+
+
+def test_a_lane_with_nothing_to_confirm_says_nothing_about_it(logged_in_client):
+    LeadFactory(status=Lead.Status.BOOKED)
+    html = logged_in_client.get(reverse("pipeline")).content.decode()
+    assert "data-awaiting-value" not in html
+    assert "data-confirm-by" not in html
+
+
+@pytest.mark.parametrize("status", [Lead.Status.DUPLICATE, Lead.Status.EXPIRED])
+def test_a_status_with_no_lane_is_off_the_board(logged_in_client, status):
+    lead = LeadFactory(status=status)
+    html = logged_in_client.get(reverse("pipeline")).content.decode()
+    assert f'data-card="{lead.pk}"' not in html
+
+
+def test_a_card_shows_the_contact_the_trip_and_the_number(logged_in_client):
+    from apps.contacts.factories import ContactFactory
+    from apps.leads.factories import VehicleTypeFactory
+
+    lead = LeadFactory(
+        contact=ContactFactory(name="Abbe Murphy", phone="+16308801655", email="abbe@example.com")
+    )
+    ReservationFactory(
+        lead=lead,
+        vehicle=VehicleTypeFactory(name="55-Passenger Coach"),
+        pickup_date=date(2099, 9, 18),
+        pickup_time=time(16, 30),
+        dropoff_time=time(16, 57),
+    )
+    html = logged_in_client.get(reverse("pipeline")).content.decode()
+    card = html[html.index(f'data-card="{lead.pk}"') :]
+    for text in (
+        "Abbe Murphy",
+        "(630) 880-1655",
+        "abbe@example.com",
+        "Sep 18, 2099, 16:30 to 16:57",
+        "55-Passenger Coach",
+        lead.quote_no,
+        "New",
+    ):
+        assert text in card

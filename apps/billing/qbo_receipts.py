@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db.models import Exists, OuterRef, Prefetch, Q
 
-from apps.billing.invoices import in_closed_period, line_description
+from apps.billing.invoices import in_closed_period, line_head
 from apps.billing.models import AccountGroup, BillingAccount, CustomerLink, SyncState
 from apps.billing.qbo_invoices import (
     DESCRIPTION_MAX,
@@ -365,7 +365,7 @@ def _item_line(charge, item: dict, description: str) -> dict:
 def _trip_details(trip) -> str:
     """The first line of the trip's invoice description without its "Trip #…" head: kind,
     date and vehicle. No money: a receipt's amount is the charge's, not the trip's."""
-    head = line_description(trip).split("\n", 1)[0]
+    head = line_head(trip)
     return head.removeprefix(f"Trip #{trip.reference}").removeprefix(" \u00b7 ")
 
 

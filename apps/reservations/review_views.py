@@ -29,7 +29,8 @@ from apps.payments.forms import PayableInvoiceForm
 from apps.payments.models import AffiliatePayable
 
 from . import reviews
-from .models import Reservation, Stop, TripIssue
+from .greeter_views import greeter_bills
+from .models import Greeter, Reservation, Stop, TripIssue
 
 
 class _Bad(Exception):
@@ -158,6 +159,10 @@ def trip_context(request: HttpRequest, trip: Reservation) -> dict:
             getattr(trip.lead, "payment", None) and trip.lead.payment.stripe_payment_method_id
         ),
         "invoice_form": PayableInvoiceForm(instance=payable) if payable else None,
+        # The trip's greeters' vendor bills (Task 12), each with the payable's own actions.
+        "greeter_bills": greeter_bills(
+            Greeter.objects.filter(reservation=trip).select_related("vendor", "payable")
+        ),
         "can_pay": request.user.has_payments_access,
         "paid_methods": AffiliatePayable.Method.choices,
         "stops": stops,

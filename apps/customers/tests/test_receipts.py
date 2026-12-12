@@ -1076,8 +1076,8 @@ def test_has_receipt_rows_cost_no_query_per_row(
         _cancel(trip)
     client = client_as(account)
 
-    # As the Trips page's own budget: 9, plus 4 once any trip is cancelled.
-    with django_assert_max_num_queries(9 + 4):
+    # As the Trips page's own budget: 9, plus 5 once any trip is cancelled.
+    with django_assert_max_num_queries(9 + 5):
         response = client.get("/account/trips/", {"tab": "past"})
     rows = [row for group in response.context["groups"] for row in group["rows"]]
     assert len(rows) == 8

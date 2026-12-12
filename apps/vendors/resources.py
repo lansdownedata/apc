@@ -39,6 +39,7 @@ VENDOR_COLUMNS = (
     Column("Service area"),
     Column("Website"),
     Column("USDOT number", text=True),
+    Column("GNet griddID", text=True),
     Column("Street"),
     Column("Street 2"),
     Column("City"),
@@ -104,6 +105,7 @@ class VendorResource(PortalResource):
     service_area = Field(attribute="service_area", column_name="Service area")
     website = Field(attribute="website", column_name="Website")
     usdot_number = Field(attribute="usdot_number", column_name="USDOT number")
+    gnet_grid_id = Field(attribute="gnet_grid_id", column_name="GNet griddID")
     street = _address_field("Street")
     street_2 = _address_field("Street 2")
     city = _address_field("City")
@@ -123,6 +125,7 @@ class VendorResource(PortalResource):
             "service_area",
             "website",
             "usdot_number",
+            "gnet_grid_id",
             "street",
             "street_2",
             "city",
@@ -175,6 +178,8 @@ class VendorResource(PortalResource):
         website = cell(row, "Website").strip()
         if website and "://" not in website:
             row["Website"] = f"https://{website}"  # as VendorForm's URLField takes it
+        if "GNet griddID" in row:
+            row["GNet griddID"] = cell(row, "GNet griddID").strip()
         clean_address(row)
         self._parsed.update(phone=phone, phone_e164=e164, types=self._parse_types(row))
 

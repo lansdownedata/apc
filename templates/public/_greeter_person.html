@@ -1,0 +1,1 @@
+{# A greeter's name and mobile on the quote page, from `greeter_person` (`p`). #}{{ p.name }}{% if p.name and p.cell %} &middot; {% endif %}{% if p.cell %}<a href="tel:{{ p.cell.tel }}">{{ p.cell.display }}</a>{% endif %}

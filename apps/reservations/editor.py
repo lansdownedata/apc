@@ -14,6 +14,35 @@ from apps.leads.models import Lead, VehicleType
 from . import groups
 
 
+def greeter_draft(g) -> dict:
+    """One greeter as the editor's row holds it, with who is paid and how much. Vendor pay
+    is shown to every staff user (as the trip's own vendor pay is), so greeter pay is too.
+    `billed`: it has a vendor bill, so its vendor is fixed; `payLocked`: that bill is
+    approved, so its pay is fixed too (`greeters.pay_refusal`)."""
+    from apps.payments.models import AffiliatePayable
+
+    from .greeters import bill_of
+
+    bill = bill_of(g)
+    return {
+        "id": g.pk,
+        "pricing": g.pricing,
+        "amount": float(g.amount),
+        "rate": float(g.rate),
+        "hours": float(g.hours),
+        "firstName": g.first_name,
+        "lastName": g.last_name,
+        "email": g.email,
+        "mobile": phone_display(g.mobile),
+        "notes": g.notes,
+        "vendor": g.vendor_id or "",
+        "vendorName": g.vendor.name if g.vendor_id else "",
+        "payAmount": float(g.pay_amount),
+        "billed": bill is not None,
+        "payLocked": bill is not None and bill.status != AffiliatePayable.Status.DRAFT,
+    }
+
+
 def reservation_draft(r, *, quantity: int = 1) -> dict:
     """The editor's view of one saved trip. `quantity` is the size of the linked set it
     belongs to (APC-14) — 1 for a trip that stands alone."""
@@ -41,6 +70,7 @@ def reservation_draft(r, *, quantity: int = 1) -> dict:
             {"id": e.pk, "kind": e.kind, "label": e.label, "amount": float(e.amount)}
             for e in r.extras.all()
         ],
+        "greeters": [greeter_draft(g) for g in r.greeters.all()],
         "affiliateCost": float(r.affiliate_cost),
         "costRatioPct": float(r.cost_ratio_pct),
         "dropoffDate": r.dropoff_date.isoformat() if r.dropoff_date else "",

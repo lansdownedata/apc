@@ -210,8 +210,11 @@ def _refuse_to_account(lead, group: AccountGroup, *, locked: bool = False) -> No
 
     from . import selectors
 
-    if lead.status == Lead.Status.LOST:
-        raise BillingError("A lost order can't be billed to an account.")
+    if lead.is_closed:
+        raise BillingError(
+            f"This order is {lead.get_status_display().lower()}, "
+            "so it can't be billed to an account."
+        )
     plan = getattr(lead, "payment", None)
     authorized = (
         plan.charges.filter(status=Charge.Status.AUTHORIZED)

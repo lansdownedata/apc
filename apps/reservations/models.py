@@ -1,10 +1,12 @@
+import copy
 import re
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import ROUND_UP, Decimal
+from decimal import ROUND_HALF_UP, ROUND_UP, Decimal
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import dateformat
@@ -99,6 +101,8 @@ class PriceLine(NamedTuple):
 
     label: str
     amount: Decimal
+    # The trip's greeter a "Greeter" line is for, so a page that may name the person can.
+    greeter: "Greeter | None" = None
 
     @property
     def is_credit(self) -> bool:
@@ -196,6 +200,9 @@ class Reservation(TimeStampedModel):
     # row math and no list view pays a query per trip; `TripExtra.save/delete` and
     # `pricing.replace_extras` keep it current.
     extras_total = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    # What the trip costs now: `line_total`, stored by `save()` so SQL can add prices up
+    # (lifetime value). Never set it by hand. `booked_total` is the price at booking.
+    price = MoneyField()
     # Vendor pay (cost-based pricing, spec 2026-09-05; per-trip pay 2026-09-19). Internal
     # only — neither value may ever reach the customer or the affiliate.
     #
@@ -355,6 +362,22 @@ class Reservation(TimeStampedModel):
 
     # --- pricing ---
     _CENTS = Decimal("0.01")
+    # Every column `line_total` reads. A new one belongs here, or `price` goes stale.
+    PRICE_INPUTS = frozenset(
+        {
+            "rate",
+            "hours",
+            "min_hours",
+            "travel_hours",
+            "garage_hours",
+            "discount_pct",
+            "discount_flat",
+            "gratuity_pct",
+            "gratuity_flat",
+            "overtime_hours",
+            "extras_total",
+        }
+    )
 
     @property
     def billed_hours(self) -> Decimal:
@@ -468,11 +491,25 @@ class Reservation(TimeStampedModel):
         return base + self.overtime_gratuity
 
     def refresh_extras_total(self) -> Decimal:
-        """Recompute the stored `extras_total` from the rows and save it. Returns the total."""
+        """Recompute the stored `extras_total` from the rows (extras and greeters) and save
+        it. Returns the total."""
         total = sum((e.signed_amount for e in self.extras.all()), Decimal("0.00"))
-        self.extras_total = total.quantize(self._CENTS)
+        self.extras_total = (total + self.greeter_total).quantize(self._CENTS)
         self.save(update_fields=["extras_total", "updated_at"])
         return self.extras_total
+
+    @property
+    def greeter_total(self) -> Decimal:
+        """The trip-level greeters' part of `extras_total`."""
+        return sum((g.total for g in self.greeters.all()), Decimal("0.00")).quantize(self._CENTS)
+
+    @property
+    def greeter_pay(self) -> Decimal:
+        """What this trip's greeters are paid: part of the trip's cost in what we keep, never
+        part of `vendor_pay`."""
+        return sum(
+            (Decimal(g.pay_amount or 0) for g in self.greeters.all()), Decimal("0.00")
+        ).quantize(self._CENTS)
 
     @property
     def line_total(self) -> Decimal:
@@ -497,6 +534,9 @@ class Reservation(TimeStampedModel):
             or self.gratuity > 0
             or Decimal(self.overtime_hours or 0) > 0
             or Decimal(self.extras_total or 0) != 0
+            # A greeter a credit exactly cancels leaves `extras_total` at zero but is still
+            # a line the customer is charged and credited for.
+            or self.greeter_total > 0
         )
 
     @property
@@ -546,6 +586,10 @@ class Reservation(TimeStampedModel):
             label = "Gratuity" if flat > 0 or pct <= 0 else f"Gratuity ({_trim_pct(pct)}%)"
             lines.append(PriceLine(label, self.gratuity))
         lines.extend(PriceLine(e.label, e.signed_amount) for e in self.extras.all())
+        # Always the bare label (a price line never names the person), and always positive,
+        # so the clipping below lands on a credit and never on the greeter. A $0 greeter is
+        # staff-only.
+        lines.extend(PriceLine("Greeter", g.total, g) for g in self.greeters.all() if g.total > 0)
         # `line_total` floors at zero; a credit bigger than the trip is shown clipped so the
         # lines still sum to the total the customer is actually asked for.
         overshoot = sum((line.amount for line in lines), Decimal("0.00")) - self.line_total
@@ -567,10 +611,28 @@ class Reservation(TimeStampedModel):
         anywhere but the editor saved at zero and paid its vendor nothing on paper. Only a
         blank factor is filled — a trip keeps the standard it was created under when
         Settings later changes, the same way it keeps its rate-card snapshot.
+
+        Also the one place `price` is worked out, so no save path can leave it behind.
         """
         if not self.cost_ratio_pct:
             self.cost_ratio_pct = PricingConfig.load().default_cost_ratio_pct
+        update_fields = kwargs.get("update_fields")
+        if update_fields is None:
+            self.price = self.line_total
+        elif written := self.PRICE_INPUTS.intersection(update_fields):
+            self.price = self._price_once_saved(written)
+            kwargs["update_fields"] = {*update_fields, "price"}
         super().save(*args, **kwargs)
+
+    def _price_once_saved(self, written: frozenset[str]) -> Decimal:
+        """The `line_total` the row will have after a save that writes only `written`. The
+        other inputs come from the database: this copy of the trip may have been read before
+        someone else changed the rate."""
+        others = type(self).objects.filter(pk=self.pk).values(*self.PRICE_INPUTS - written)
+        after = copy.copy(self)
+        for name, value in (others.first() or {}).items():
+            setattr(after, name, value)
+        return after.line_total
 
     @property
     def vendor_pay_mode(self) -> str:
@@ -610,14 +672,16 @@ class Reservation(TimeStampedModel):
         """What we keep, on the price actually quoted.
 
         Reads `discounted_base`, not `target_price` — after dime rounding and any later
-        hand-edit of the rate, the real base is the truth. Excludes gratuity. An unpriced
-        trip reports nothing rather than a full-cost loss; a genuinely under-priced one
-        (base below a flat pay) still returns negative, which is the point.
+        hand-edit of the rate, the real base is the truth. Excludes gratuity and extras.
+        The trip's greeters are ours to sell: their price counts and their pay is a cost.
+        An unpriced trip reports nothing rather than a full-cost loss; a genuinely
+        under-priced one (base below a flat pay) still returns negative, which is the point.
         """
         base = self.discounted_base
         if base <= 0:
             return Decimal("0.00")
-        return (base - self.vendor_pay).quantize(self._CENTS)
+        greeters = self.greeter_total - self.greeter_pay
+        return (base - self.vendor_pay + greeters).quantize(self._CENTS)
 
     @property
     def quoted_margin_pct(self) -> Decimal:
@@ -626,7 +690,8 @@ class Reservation(TimeStampedModel):
         base = self.discounted_base
         if base <= 0:
             return Decimal("0.00")
-        return (self.quoted_profit / base * 100).quantize(self._CENTS)
+        sold = base + self.greeter_total
+        return (self.quoted_profit / sold * 100).quantize(self._CENTS)
 
     # --- routing ---
     @property
@@ -1112,6 +1177,191 @@ class TripExtra(TimeStampedModel):
     def delete(self, *args, **kwargs):
         result = super().delete(*args, **kwargs)
         self.reservation.refresh_extras_total()
+        return result
+
+
+class Greeter(TimeStampedModel):
+    """A priced, staffed greeter on a trip or on a whole order (spec 2026-12-11).
+
+    `reservation` set = trip-level: it rides that trip's `extras_total` and so its
+    `line_total`. Null = order-level: it is its own line on the order, with the booking,
+    revenue and cancellation fields a trip carries, which are blank on a trip greeter
+    (`greeter_order_fields_only_on_order`). A greeter never changes level."""
+
+    class Pricing(models.TextChoices):
+        FIXED = "fixed", "Fixed price"
+        HOURLY = "hourly", "Hourly"
+
+    lead = models.ForeignKey("leads.Lead", related_name="greeters", on_delete=models.CASCADE)
+    reservation = models.ForeignKey(
+        Reservation, related_name="greeters", null=True, blank=True, on_delete=models.CASCADE
+    )
+    pricing = models.CharField(max_length=10, choices=Pricing.choices, default=Pricing.FIXED)
+    amount = MoneyField()
+    rate = MoneyField()
+    hours = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    first_name = models.CharField(max_length=80, blank=True)
+    last_name = models.CharField(max_length=80, blank=True)
+    email = models.EmailField(blank=True)
+    mobile = models.CharField(max_length=32, blank=True)  # E.164
+    notes = models.CharField(max_length=255, blank=True)
+    # Who is paid for the greeter and how much (an expense, like vendor pay on a farm-out):
+    # with both set it gets a payable when its job is done (`payments.payables`).
+    vendor = models.ForeignKey(
+        "vendors.Vendor",
+        related_name="greeters",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+    )
+    pay_amount = MoneyField()
+    # Order-level only (blank on a trip greeter): when and where they meet, and the money
+    # state a trip carries on its own row.
+    service_date = models.DateField(null=True, blank=True)
+    start_time = models.TimeField(null=True, blank=True)
+    timezone = models.CharField(max_length=64, blank=True)
+    booked_total = MoneyField()
+    revenue_status = models.CharField(
+        max_length=20,
+        choices=Reservation.RevenueStatus.choices,
+        default=Reservation.RevenueStatus.DEFERRED,
+    )
+    recognized_at = models.DateTimeField(null=True, blank=True)
+    recognized_amount = MoneyField()
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="+",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    cancel_refund = MoneyField()
+    cancel_reason = models.CharField(max_length=255, blank=True)
+    # Its share of money paid in LimoAnywhere before the order came in (APC-146).
+    paid_outside_amount = MoneyField()
+    imported_run = models.ForeignKey(
+        "imports.ImportRun",
+        related_name="imported_greeters",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    la_confirmation = models.CharField(max_length=64, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="+",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+
+    class Meta:
+        ordering = ("pk",)
+        constraints = [
+            models.CheckConstraint(
+                name="greeter_order_fields_only_on_order",
+                condition=models.Q(reservation__isnull=True)
+                | models.Q(
+                    service_date__isnull=True,
+                    start_time__isnull=True,
+                    timezone="",
+                    booked_total=0,
+                    revenue_status="deferred",
+                    cancelled_at__isnull=True,
+                    cancel_refund=0,
+                    cancel_reason="",
+                    paid_outside_amount=0,
+                    recognized_at__isnull=True,
+                    recognized_amount=0,
+                ),
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"Greeter {self.person_name or '(unassigned)'} ({self.total})"
+
+    @property
+    def total(self) -> Decimal:
+        """The one place a greeter's price is computed: no gratuity, no discount."""
+        if self.pricing == self.Pricing.HOURLY:
+            raw = Decimal(self.rate or 0) * Decimal(self.hours or 0)
+        else:
+            raw = Decimal(self.amount or 0)
+        return raw.quantize(Reservation._CENTS, rounding=ROUND_HALF_UP)
+
+    @property
+    def margin(self) -> Decimal:
+        """What we keep on it: its price less its pay."""
+        return (self.total - Decimal(self.pay_amount or 0)).quantize(Reservation._CENTS)
+
+    @property
+    def is_order_level(self) -> bool:
+        return self.reservation_id is None
+
+    @property
+    def zone(self) -> ZoneInfo:
+        """The greeter's own zone. A zone that is not a real IANA name reads as TIME_ZONE."""
+        try:
+            return ZoneInfo(self.timezone or settings.TIME_ZONE)
+        except (ZoneInfoNotFoundError, ValueError):
+            return ZoneInfo(settings.TIME_ZONE)
+
+    @property
+    def service_passed_at(self) -> datetime | None:
+        """When an order-level greeter's service counts as passed, read as a trip's pickup
+        is (`Reservation.pickup_passed_at`): its start in its own zone, or with no start time
+        the midnight after its day. None without a date."""
+        if self.service_date is None:
+            return None
+        zone = self.zone
+        if self.start_time is not None:
+            return datetime.combine(self.service_date, self.start_time, tzinfo=zone)
+        return datetime.combine(self.service_date + timedelta(days=1), time(0, 0), tzinfo=zone)
+
+    @property
+    def zone_label(self) -> str:
+        """Its zone's abbreviation on its own day, for customer and planner text, where it
+        is always named (`Reservation.pickup_tz_label`)."""
+        day = self.service_date or dj_timezone.localdate()
+        return datetime.combine(day, self.start_time or time(12, 0), tzinfo=self.zone).tzname()
+
+    @property
+    def customer_clock(self) -> str:
+        """ "2:00 PM PDT", or blank with no start time."""
+        if self.start_time is None:
+            return ""
+        return f"{dateformat.format(self.start_time, 'g:i A')} {self.zone_label}"
+
+    @property
+    def person_name(self) -> str:
+        return f"{self.first_name} {self.last_name}".strip()
+
+    @property
+    def is_assigned(self) -> bool:
+        return any((self.first_name, self.last_name, self.email, self.mobile))
+
+    def clean(self) -> None:
+        if self.reservation_id is not None and self.reservation.lead_id != self.lead_id:
+            raise ValidationError({"reservation": "The trip must belong to the same order."})
+        if self.pk:
+            was_trip_level = (
+                Greeter.objects.filter(pk=self.pk, reservation__isnull=False).only("pk").exists()
+            )
+            if was_trip_level != (self.reservation_id is not None):
+                raise ValidationError("A greeter cannot move between a trip and the order.")
+
+    def save(self, *args, skip_refresh: bool = False, **kwargs) -> None:
+        """Keeps the trip's `extras_total` current. `skip_refresh` is for a writer that
+        saves several rows and refreshes once."""
+        super().save(*args, **kwargs)
+        if self.reservation_id is not None and not skip_refresh:
+            self.reservation.refresh_extras_total()
+
+    def delete(self, *args, **kwargs):
+        result = super().delete(*args, **kwargs)
+        if self.reservation_id is not None:
+            self.reservation.refresh_extras_total()
         return result
 
 

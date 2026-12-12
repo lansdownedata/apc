@@ -506,7 +506,7 @@ def line_total(payload: dict) -> Decimal:
     unplaced = [stop | {"lat": "", "lng": ""} for stop in payload["stops"]]
     data = parse_draft(payload | {"stops": unplaced})
     extras = data.pop("extras")
-    for key in ("stops", "passenger_list", "international"):
+    for key in ("stops", "passenger_list", "international", "greeters"):
         data.pop(key)
     trip = Reservation(**data)
     trip.extras_total = sum(
@@ -771,11 +771,11 @@ def resolve_batch(run_pk: int, *, budget: float = BUDGET_SECONDS) -> dict:
 
 
 def order_closed(lead: Lead) -> str:
-    """Why trips can't be added to this order, or "" when they can. Not to a lost (or
+    """Why trips can't be added to this order, or "" when they can. Not to a closed (or
     cancelled) order, a GNet request's, or one imported from LimoAnywhere as history."""
     if lead.imported_history:
         return HISTORY_CLOSED
-    if lead.status == Lead.Status.LOST or lead.farm_in is not None:
+    if lead.is_closed or lead.farm_in is not None:
         return ORDER_CLOSED
     return ""
 

@@ -1,0 +1,54 @@
+{% comment %}
+  A vendor bill (APC-61): its stage, the invoice form, approve and mark paid. Shared by the
+  trip pane's farm-out payable and every greeter bill (Task 12): the surrounding Alpine scope
+  is `payableActions` (app.js) and provides payable, invoiceNumber, invoiceAmount,
+  approvalNote, paidReference, saving and the actions. Reads can_pay, paid_methods,
+  invoice_form and `method_id` (the Paid-by select's id; give each panel on a page its own).
+{% endcomment %}
+<div class="flex items-center gap-2 mb-2">
+  <span class="text-[11px] font-semibold uppercase tracking-wide text-muted">Payable</span>
+  <span class="ml-auto text-[10.5px] font-semibold px-2 py-0.5 rounded-full"
+        :class="{ 'chip-warn': payable.stage === 'invoice_missing', 'chip-gold': payable.stage === 'awaiting_approval', 'chip-ring': payable.stage === 'approved', 'chip-ok': payable.stage === 'paid' }"
+        x-text="payable.stage_label"></span>
+  <span x-show="payable.qbo && payable.qbo.bill_state === 'synced' && (payable.stage !== 'paid' || payable.qbo.payment_state === 'synced')" x-cloak
+        class="chip-ok inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"><i class="ti ti-check text-[12px]"></i> In QuickBooks</span>
+</div>
+<template x-if="payable.qbo && (payable.qbo.bill_state === 'error' || payable.qbo.payment_state === 'error' || payable.qbo.attachment_state === 'error')">
+  <div class="flex items-start gap-2 mb-2 text-[12px] text-rose-600">
+    <i class="ti ti-alert-triangle text-[14px] mt-0.5"></i>
+    <span class="flex-1" x-text="payable.qbo.bill_state === 'error' ? payable.qbo.bill_error : payable.qbo.payment_state === 'error' ? payable.qbo.payment_error : payable.qbo.attachment_error"></span>
+    {% if can_pay %}<button type="button" class="font-semibold text-goldd hover:text-gold focus-gold rounded disabled:opacity-50" :disabled="saving" @click="retryPayableSync()">Retry sync</button>{% endif %}
+  </div>
+</template>
+<template x-if="payable.stage === 'invoice_missing' || payable.stage === 'awaiting_approval'">
+  {% include "components/payable_invoice_form.html" %}
+</template>
+<template x-if="payable.stage === 'approved' || payable.stage === 'paid'">
+  <div>
+    <div class="flex justify-between"><span class="text-muted">Invoice</span><span class="num" x-text="(payable.invoice_number ? '#' + payable.invoice_number + ' · ' : '') + '$' + payable.invoice_amount"></span></div>
+    <div class="flex justify-between" x-show="payable.approval_note"><span class="text-muted">Approval note</span><span x-text="payable.approval_note"></span></div>
+    <div class="flex justify-between" x-show="payable.stage === 'paid'"><span class="text-muted">Paid</span><span x-text="payable.paid_method + (payable.paid_reference ? ' · ' + payable.paid_reference : '')"></span></div>
+  </div>
+</template>
+<a x-show="payable.invoice_file" x-cloak :href="payable.invoice_file" target="_blank" rel="noopener" class="inline-flex items-center gap-1 mt-1 text-[12px] font-semibold text-goldd hover:underline"><i class="ti ti-file-invoice text-[14px]"></i> View invoice</a>
+<div x-show="payable.variance && payable.variance !== '0.00'" x-cloak class="flex items-start gap-2 mt-2 text-[12px] text-amber-800 bg-amber-50 ring-1 ring-inset ring-amber-600/20 rounded-lg px-3 py-2">
+  <i class="ti ti-alert-triangle text-[14px] mt-0.5"></i>
+  <span x-text="'Invoice is $' + Math.abs(payable.variance).toFixed(2) + (payable.variance > 0 ? ' more' : ' less') + ' than the $' + payable.expected + ' we expected.'"></span>
+</div>
+{% if can_pay %}
+<div x-show="payable.stage === 'awaiting_approval'" x-cloak class="mt-3 grid gap-2">
+  <label x-show="payable.variance && payable.variance !== '0.00'" class="block"><span class="block text-[12px] font-medium mb-1">Why approve with the difference (required)</span>
+    <input type="text" class="field" x-model="approvalNote" placeholder="e.g. extra stop the customer added"></label>
+  <div class="flex justify-end"><button type="button" class="btn-gold text-[12.5px] font-semibold px-3 py-1.5 rounded-lg disabled:opacity-50" :disabled="saving" @click="approvePayable()">Approve payable</button></div>
+</div>
+<div x-show="payable.stage === 'approved'" x-cloak class="mt-3 grid grid-cols-[130px_minmax(0,1fr)] gap-2 items-end">
+  <div><span class="block text-[12px] font-medium mb-1">Paid by</span>
+    {% include "components/searchable_select.html" with name="paid_method" field_id=method_id|default:"payable-method" options=paid_methods search="off" %}</div>
+  <label class="block"><span class="block text-[12px] font-medium mb-1">Reference</span>
+    <input type="text" class="field" x-model="paidReference" placeholder="Check # or transfer ID"></label>
+  <div class="col-span-2 flex justify-end"><button type="button" class="btn-gold text-[12.5px] font-semibold px-3 py-1.5 rounded-lg disabled:opacity-50" :disabled="saving" @click="markPaid()">Mark paid</button></div>
+</div>
+<p class="text-[11.5px] text-muted mt-2">We record it here; the money goes out the usual way.</p>
+{% else %}
+<p class="text-[11.5px] text-muted mt-2">Approving and marking paid need payments access.</p>
+{% endif %}

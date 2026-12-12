@@ -347,7 +347,7 @@ def test_a_vendor_with_nothing_waiting_or_filtered_out_says_so(client, accountan
     html = _get(client, accountant, vendor=quiet.pk).content.decode()
     assert "Nothing waiting from Quiet Cars." in html
     html = _get(client, accountant, vendor=vendor.pk, q="zzz").content.decode()
-    assert "None of Capital Coach's trips match these filters." in html
+    assert "None of Capital Coach's bills match these filters." in html
     assert _get(client, accountant, vendor="x").status_code == 200
     assert _get(client, accountant, vendor="999999").status_code == 200
 

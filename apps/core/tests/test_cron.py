@@ -69,6 +69,7 @@ def test_registry_contains_all_jobs():
         "purge-import-files",
         "purge-driver-pings",
         "discard-stale-drafts",
+        "expire-quotes",
     }
 
 

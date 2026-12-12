@@ -80,3 +80,24 @@ def test_insurance_dates_use_the_app_datepicker_not_the_native_one():
         assert 'type="text"' in html
         assert "data-flatpickr" in html
         assert "data-fp-past" in html  # policies usually started in the past
+
+
+def test_edit_vendor_sets_gnet_grid_id(client, django_user_model):
+    _login(client, django_user_model)
+    vendor = VendorFactory(name="Ground Coach")
+    resp = client.get(reverse("vendor_edit", args=[vendor.pk]))
+    assert b"GNet griddID" in resp.content
+    resp = client.post(
+        reverse("vendor_edit", args=[vendor.pk]),
+        {"name": "Ground Coach", "status": "active", "gnet_grid_id": " groundcoach "},
+    )
+    assert resp.status_code == 302
+    vendor.refresh_from_db()
+    assert vendor.gnet_grid_id == "groundcoach"
+
+
+def test_detail_shows_gnet_grid_id(client, django_user_model):
+    _login(client, django_user_model)
+    vendor = VendorFactory(gnet_grid_id="groundcoach")
+    resp = client.get(reverse("vendor_detail", args=[vendor.pk]))
+    assert b"GNet groundcoach" in resp.content

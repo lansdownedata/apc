@@ -258,4 +258,7 @@ def test_lead_detail_query_count_unchanged(staff_client, django_assert_max_num_q
         _page(staff_client, lead)
 
 
-BASELINE_QUERIES = 50  # measured before this task: three trips, no indicators
+# Measured before this task: three trips, no indicators (50), plus the greeter form's one
+# "Paid to" vendor list per page (greeter pay, 2026-12-12), not one per row, plus the
+# customer's Inbox messages in the Messages card (one, however many).
+BASELINE_QUERIES = 52

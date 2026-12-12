@@ -1,0 +1,67 @@
+{% load humanize %}
+{% comment %}
+  reservations/_order_greeters.html — an order's own greeters, listed after its trips, and the
+  Add / Edit / Remove modal behind them (orderGreeters in app.js). Include inside the trips
+  card, below the trip lines. The card's header button opens the form with
+  $dispatch('greeter-add'). Reads order_greeter_context: order_greeters, greeter_can_add,
+  greeter_defaults_json (its date, time, zone and each day's zone), greeter_items_json, order_greeter_rows, payable_methods.
+  A greeter's pay and what we keep on it sit under its name; its vendor bill, once it has
+  one, inside the same row below that.
+{% endcomment %}
+{% if order_greeters or greeter_can_add %}
+{% url 'order_greeter_add' lead.pk as greeter_add_url %}
+{% url 'order_greeter_update' 0 as greeter_update_url %}
+{% url 'order_greeter_remove' 0 as greeter_remove_url %}
+{% if user.has_payments_access and not lead.on_account %}{% url 'order_send_pay_link' 0 as greeter_pay_url %}{% endif %}
+<div data-order-greeters
+     x-data="orderGreeters({ addUrl: '{{ greeter_add_url }}', updateUrl: '{{ greeter_update_url }}', removeUrl: '{{ greeter_remove_url }}', payUrl: '{{ greeter_pay_url }}'.replace('/0/', '/{{ lead.pk }}/'), defaults: {{ greeter_defaults_json }} })"
+     @greeter-add.window="add()">
+  {{ greeter_items_json|json_script:"order-greeters-data" }}
+  {% if order_greeters %}
+  <div class="divide-y divide-line/70 border-t border-line/70">
+    {% for row in order_greeter_rows %}{% with g=row.g %}
+    <div data-order-greeter="{{ g.id }}">
+    <div class="flex items-center gap-3 px-5 py-3">
+      <span class="w-8 h-8 rounded-lg grid place-items-center shrink-0 {% if g.assigned %}chip-ring{% else %}chip-warn{% endif %}"><i class="ti ti-user-star text-[16px]"></i></span>
+      <div class="min-w-0 flex-1">
+        <div class="text-[13px] font-medium text-ink truncate">Greeter{% if g.assigned %} &middot; {{ g.name }}{% else %} unassigned{% endif %}{% if g.cancelled or g.reversed %} <span class="font-normal text-muted">&middot; Cancelled</span>{% endif %}</div>
+        <div class="text-[12px] text-muted num">{{ g.when }}{% if g.notes %} &middot; {{ g.notes }}{% endif %}</div>
+        {% if g.showMargin %}
+        <div class="text-[12px] text-muted num" data-greeter-margin>Pay ${{ g.payAmount|floatformat:2|intcomma }}{% if g.vendorName %} to {{ g.vendorName }}{% endif %} &middot; <span class="font-medium {% if g.marginNegative %}text-rose-600{% else %}text-emerald-700{% endif %}">{{ g.marginDisplay }} kept</span></div>
+        {% endif %}
+      </div>
+      <div class="text-right shrink-0">
+        <div class="text-[13px] font-medium num {% if g.reversed %}text-muted line-through{% elif g.cancelled %}text-muted{% else %}text-ink{% endif %}">${{ g.total|floatformat:2|intcomma }}</div>
+        {% if g.cancelNote %}<div class="text-[11px] text-muted num" data-greeter-cancel-note>{{ g.cancelNote }}</div>{% elif g.detail %}<div class="text-[11px] text-muted num">{{ g.detail }}</div>{% endif %}
+      </div>
+      {% if g.editable and not lead.imported_history %}
+      <div class="flex items-center shrink-0">
+        <button type="button" @click="edit({{ g.id }})" aria-label="Edit greeter" title="Edit greeter"
+                class="rounded-lg p-1.5 text-muted transition-colors hover:text-ink hover:bg-black/5 focus-gold"><i class="ti ti-pencil text-[15px]"></i></button>
+        {% if g.cancel %}
+        <button type="button" @click="cancel({{ g.id }})" aria-label="Cancel greeter" title="Cancel greeter" data-cancel-order-greeter
+                class="rounded-lg p-1.5 text-muted transition-colors hover:text-rose-600 hover:bg-black/5 focus-gold"><i class="ti ti-circle-x text-[15px]"></i></button>
+        {% else %}
+        <button type="button" @click="remove({{ g.id }})" aria-label="Remove greeter" title="Remove greeter"
+                class="rounded-lg p-1.5 text-muted transition-colors hover:text-rose-600 hover:bg-black/5 focus-gold"><i class="ti ti-trash text-[15px]"></i></button>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+    {% if row.bill %}
+    <div class="px-5 pb-4 pl-16 text-[13px]">
+      {% include "components/greeter_bill.html" with b=row.bill can_pay=user.has_payments_access paid_methods=payable_methods %}
+    </div>
+    {% endif %}
+    </div>
+    {% endwith %}{% endfor %}
+  </div>
+  {% endif %}
+  <template data-greeter-form-tpl>
+    <div class="mt-3 text-left" data-greeter-form x-data="greeterForm()">
+      <p x-show="error" x-text="error" role="alert" class="mb-2 rounded-lg bg-rose-50 px-3 py-2 text-[12.5px] text-rose-600"></p>
+      {% include "reservations/_greeter_form.html" with order_level=1 %}
+    </div>
+  </template>
+</div>
+{% endif %}

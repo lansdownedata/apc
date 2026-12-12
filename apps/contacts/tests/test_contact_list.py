@@ -22,15 +22,14 @@ def _row_for(contacts, contact):
 def test_ltv_sums_only_booked_plans_without_join_multiplication(logged_in_client):
     """The crux: two booked leads (with several reservations each) plus a lost lead.
 
-    LTV must equal the sum of the *booked* plans' snapshot totals — NOT multiplied by
-    the number of reservations, and excluding the lost lead's plan.
+    LTV must equal the sum of the *booked* orders' trip prices — NOT multiplied by the
+    messages or the other joins, and excluding the lost lead.
     """
     contact = ContactFactory()
 
     booked1 = LeadFactory(contact=contact, status=Lead.Status.BOOKED)
-    ReservationFactory(lead=booked1)
-    ReservationFactory(lead=booked1)
-    ReservationFactory(lead=booked1)
+    for rate in (500, 300, 200):
+        ReservationFactory(lead=booked1, rate=rate)
     PaymentPlanFactory(lead=booked1, quote_total=Decimal("1000.00"))  # after the trips
     # Messages on the same lead: the reservations x messages cartesian must not
     # inflate the LTV Sum or the trips Count.
@@ -39,8 +38,8 @@ def test_ltv_sums_only_booked_plans_without_join_multiplication(logged_in_client
     MessageFactory(conversation=convo1)
 
     booked2 = LeadFactory(contact=contact, status=Lead.Status.BOOKED)
-    ReservationFactory(lead=booked2)
-    ReservationFactory(lead=booked2)
+    for rate in (400, 100):
+        ReservationFactory(lead=booked2, rate=rate)
     PaymentPlanFactory(lead=booked2, quote_total=Decimal("500.00"))
 
     lost = LeadFactory(contact=contact, status=Lead.Status.LOST)

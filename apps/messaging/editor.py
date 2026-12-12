@@ -677,6 +677,7 @@ def sample_context(base_url: str, trigger_key: str = "") -> dict[str, str]:
             "amount_charged": "$780.50",
             "charged_on": date_text,
             "amount_refunded": "$50.00",
+            "greeter_info": "Maria Lopez · (202) 555-0142",
             "trip_payment_status": (
                 "We've refunded $300.00 to your card. Please allow 5–10 business days for "
                 "it to appear on your statement."

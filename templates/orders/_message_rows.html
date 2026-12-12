@@ -1,0 +1,46 @@
+{% comment %}
+  The order's messages (messaging.history.for_lead), drawn inside the Messages card and redrawn
+  after a send (messaging.views.lead_message_send). Requires: message_history.
+{% endcomment %}
+{% if message_history %}
+<div class="max-h-[32rem] overflow-y-auto">
+  <table class="w-full text-left text-[13px]">
+    <thead class="sticky top-0 bg-surface2 text-[11px] uppercase tracking-wide text-muted">
+      <tr>
+        <th class="px-5 py-2 font-semibold">Message</th>
+        <th class="px-3 py-2 font-semibold">When</th>
+        <th class="px-3 py-2 font-semibold">To</th>
+        <th class="px-5 py-2 font-semibold">Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in message_history %}
+      <tr class="align-top border-t border-line/60{% if row.inbound %} bg-goldl/30{% endif %}"{% if row.inbound %} data-inbound{% endif %}>
+        <td class="px-5 py-2.5 text-ink">
+          <div class="font-medium">{{ row.name }}</div>
+          {% if row.trip_label %}<div class="text-[11.5px] text-muted">{{ row.trip_label }}</div>{% endif %}
+          {% if row.wording %}
+          {% if row.wording|length > 160 %}
+          <div x-data="{ open: false }" class="max-w-xl">
+            <p class="mt-1 text-[12.5px] text-muted whitespace-pre-line break-words" :class="open || 'line-clamp-3'">{{ row.wording }}</p>
+            <button type="button" @click="open = !open" :aria-expanded="open.toString()" class="text-[11.5px] font-medium text-goldd rounded hover:underline focus-gold" x-text="open ? 'Show less' : 'Show all'">Show all</button>
+          </div>
+          {% else %}
+          <p class="mt-1 max-w-xl text-[12.5px] text-muted whitespace-pre-line break-words">{{ row.wording }}</p>
+          {% endif %}
+          {% endif %}
+        </td>
+        <td class="px-3 py-2.5 text-muted num whitespace-nowrap">{{ row.when_display }}</td>
+        <td class="px-3 py-2.5 text-muted">{{ row.to|default:"—" }}</td>
+        <td class="px-5 py-2.5">
+          <div class="font-medium {% if row.group == 0 or row.status == 'Failed' %}text-rose-600{% else %}text-ink{% endif %}">{{ row.status }}</div>
+          {% if row.reason %}<div class="text-[11.5px] text-muted">{{ row.reason }}</div>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="px-5 py-4 text-[13px] text-muted">No messages sent, received or scheduled for this order yet.</p>
+{% endif %}

@@ -32,8 +32,10 @@ YTD = resolve({"preset": "ytd"}, "ytd", TODAY)
 S = Reservation.TripStatus
 P = AffiliatePayable.Status
 # The whole Reports dashboard, eight cards, however many trips: the four operational
-# cards' own queries plus one read of the sales and one of the affiliate payables.
-DASHBOARD_CEILING = 26
+# cards' own queries plus one read of the sales and one of the affiliate payables, the
+# order-level greeters sold (once for the sales cards, once for the affiliates' pay), and
+# the Billing badge's greeter read.
+DASHBOARD_CEILING = 29
 
 
 @pytest.fixture
@@ -399,7 +401,9 @@ def test_full_dashboard_query_ceiling_over_five_years_of_history(client, admin):
     _history()
     full = _dashboard_queries(client)
     assert full <= DASHBOARD_CEILING
-    assert full - empty <= 6  # the kept-money lookups, once, however many trips
+    # The kept-money lookups (the allocation reads the orders' own greeters too), once,
+    # however many trips, and the open-pipeline figure's order greeters, once.
+    assert full - empty <= 8
 
 
 def test_one_read_gives_the_same_cards_as_reading_per_card(client, admin):

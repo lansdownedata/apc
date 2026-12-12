@@ -103,6 +103,13 @@ TABLE = {
         "customer",
         BOOKING,
     ),
+    "greeter_assigned": (
+        "greeter_assigned",
+        (0, "minutes", "after"),
+        "trip_day",
+        "customer",
+        DRIVER_PEOPLE,
+    ),
     "wed_final_details": (
         "pickup",
         (7, "days", "before"),
@@ -167,7 +174,10 @@ TABLE = {
 WEDDING_ONLY = {"wed_final_details", "thank_you_wedding"}
 # Seeded later, by 0038, in draft wording: switched off until the client signs them off.
 PAYMENT_MESSAGES = {"card_payment_receipt", "refund_notice", "trip_cancelled_customer"}
+# And by 0039 (greeter add-on), the same way.
+GREETER_MESSAGES = {"greeter_assigned"}
 OFF = {"status_dispatched", "status_on_the_way", "status_arrived"} | PAYMENT_MESSAGES
+OFF |= GREETER_MESSAGES
 
 
 def _template(key):
@@ -445,7 +455,9 @@ def _migration_0022():
 def test_0022_seeds_a_frozen_list_of_todays_keys():
     keys = _migration_0022().KEYS
     assert isinstance(keys, tuple)
-    assert set(keys) == (set(TouchPoint.Kind.values) | {"thank_you_wedding"}) - PAYMENT_MESSAGES
+    assert set(keys) == (set(TouchPoint.Kind.values) | {"thank_you_wedding"}) - (
+        PAYMENT_MESSAGES | GREETER_MESSAGES
+    )
     assert len(keys) == len(set(keys)) == 24
 
 

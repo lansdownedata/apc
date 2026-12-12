@@ -9,6 +9,7 @@ urlpatterns = [
     path("<int:pk>/", views.lead_detail, name="lead_detail"),
     path("<int:pk>/update/", views.lead_update, name="lead_update"),
     path("<int:pk>/mark-lost/", views.lead_mark_lost, name="lead_mark_lost"),
+    path("<int:pk>/mark-duplicate/", views.lead_mark_duplicate, name="lead_mark_duplicate"),
     path("<int:pk>/change-customer/", views.lead_change_customer, name="lead_change_customer"),
     path("<int:pk>/discard/", views.lead_discard, name="lead_discard"),
     path("<int:pk>/mark-booked/", views.lead_mark_booked, name="lead_mark_booked"),

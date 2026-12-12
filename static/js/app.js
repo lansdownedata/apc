@@ -36,6 +36,8 @@ document.addEventListener("alpine:init", () => {
     confirmText: "Confirm",
     cancelText: "Cancel",
     showCancel: true,
+    block: false, // html laid across the panel, clear of the icon (a form)
+    wide: false,
     busy: false,
     _confirm: null,
     _cancel: null,
@@ -57,6 +59,8 @@ document.addEventListener("alpine:init", () => {
       this.confirmText = opts.confirmText || "Confirm";
       this.cancelText = opts.cancelText || "Cancel";
       this.showCancel = opts.showCancel !== false;
+      this.block = !!opts.block;
+      this.wide = !!opts.wide;
       this._confirm = opts.onConfirm || null;
       this._cancel = opts.onCancel || null;
       this.busy = false;
@@ -1181,9 +1185,15 @@ window.tripImport = tripImport;
    its own trip, `preselect`): pick the trips to cancel; each shows what comes back to the
    card for it. A trip whose pickup has passed is greyed unless the row says this user may
    (an Admin). Every cancel says why (required) and whether it was COVID-19. Posts the
-   picks; the page reloads with the result. */
+   picks; the page reloads with the result. The order's own greeters (rows with kind
+   "greeter") go with the order's last live trip, refunded their own share: once every
+   trip is ticked they show after the trips, ticked and locked, under one line saying so.
+   `goes_wholly` (false while a no-show, late cancel or kept greeter stays on the order)
+   says whether ticking every trip also cancels the order. */
 function cancelRefund(opts) {
-  const trips = opts.trips || [];
+  const rows = opts.trips || [];
+  const trips = rows.filter((t) => t.kind !== "greeter");
+  const greeters = rows.filter((t) => t.kind === "greeter");
   const pre = String(opts.preselect || "");
   const ticked = (t) => t.allowed && String(t.pk) === pre;
   const row = (t) => `
@@ -1198,17 +1208,46 @@ function cancelRefund(opts) {
         ${t.past ? `<span class="block text-[11px] text-amber-700">${t.allowed ? "Pickup has passed." : "Pickup has passed — an Admin can cancel it."}</span>` : ""}
       </span>
     </label>`;
+  const greeterRow = (g) => `
+    <label class="flex items-start gap-2.5 rounded-lg px-2.5 py-2 ring-1 ring-inset ring-line" data-cancel-greeter="${g.pk}">
+      <input type="checkbox" checked disabled aria-describedby="cancel-greeters-note" class="mt-0.5 accent-amber-500">
+      <span class="min-w-0 flex-1">
+        <span class="flex items-baseline justify-between gap-3">
+          <span class="text-[12.5px] font-semibold text-ink">${escapeHtml(g.reference)}</span>
+          <span class="num text-[12.5px] text-ink">$${escapeHtml(g.amount)}</span>
+        </span>
+        <span class="block text-[11.5px] text-muted">${escapeHtml(g.when)}</span>
+        ${g.past ? `<span class="block text-[11px] text-amber-700">${g.allowed ? "Service time has passed." : "Service time has passed — an Admin can cancel it."}</span>` : ""}
+      </span>
+    </label>`;
   const picked = () =>
     Array.from(document.querySelectorAll('input[name="cancel-trip"]:checked')).map((el) => el.value);
-  const sum = (rows) => rows.reduce((total, t) => total + Number(t.amount), 0).toFixed(2);
-  const total = () => sum(trips.filter((t) => picked().includes(String(t.pk))));
-  window.cancelRefundTotal = total;
+  const sum = (list) => list.reduce((total, t) => total + Number(t.amount), 0).toFixed(2);
+  // Every trip ticked is the order's last live trip going: its greeters go with it.
+  const allTicked = (chosen) => trips.length > 0 && chosen.length === trips.length;
+  const withGreeters = (chosen) => (allTicked(chosen) ? [...chosen, ...greeters] : chosen);
+  const total = () => sum(withGreeters(trips.filter((t) => picked().includes(String(t.pk)))));
+  window.syncCancelRefund = (root) => {
+    root.querySelector("[data-total]").textContent = total();
+    root.querySelector("[data-cancel-greeters]")?.classList.toggle("hidden", !allTicked(picked()));
+  };
+  const greeterWord = `greeter${greeters.length === 1 ? "" : "s"}`;
+  const everyTrip = opts.goes_wholly === false
+    ? (greeters.length ? ` Cancelling every trip cancels its ${greeterWord} too; the order stays booked.` : "")
+    : ` Cancelling every trip cancels the order${greeters.length ? ` and its ${greeterWord}` : ""}.`;
+  const greeterBlock = trips.length && greeters.length
+    ? `<div data-cancel-greeters class="grid gap-2 ${allTicked(trips.filter(ticked)) ? "" : "hidden"}">
+         <p id="cancel-greeters-note" class="text-[11.5px] text-muted">Greeters on this order are cancelled with its last trip.</p>
+         ${greeters.map(greeterRow).join("")}
+       </div>`
+    : "";
   Alpine.store("modal").show({
     title: "Cancel trips and refund?",
-    message: `${opts.quote}: tick the trips to cancel. Each one's money goes back to the card; cancelling every trip cancels the order. This cannot be undone.`,
-    html: `<div class="mt-3 grid gap-2 text-left" onchange="this.querySelector('[data-total]').textContent = window.cancelRefundTotal()">
+    message: `${opts.quote}: tick the trips to cancel. Each one's money goes back to the card.${everyTrip} This cannot be undone.`,
+    html: `<div class="mt-3 grid gap-2 text-left" onchange="window.syncCancelRefund(this)">
         ${trips.length ? trips.map(row).join("") : '<p class="text-[12.5px] text-muted">No live trips on this order.</p>'}
-        <p class="text-[12.5px] text-ink">Refund $<span class="num font-semibold" data-total>${sum(trips.filter(ticked))}</span> to the card.</p>
+        ${greeterBlock}
+        <p class="text-[12.5px] text-ink">Refund $<span class="num font-semibold" data-total>${sum(withGreeters(trips.filter(ticked)))}</span> to the card.</p>
         <label for="cancel-reason" class="mt-1 block text-[12.5px] font-medium text-ink">Reason</label>
         <input id="cancel-reason" type="text" maxlength="255" class="field" placeholder="e.g. Event postponed">
         <label class="flex items-center gap-2 text-[12.5px] text-ink cursor-pointer">
@@ -1249,10 +1288,32 @@ window.cancelRefund = cancelRefund;
    dispatch drawer (templates/components/restore_trip.html). States what the cancellation
    refunded and, when the order's saved card can take it, asks whether to charge it back
    now or leave it owed. The charge comes first server-side: on a decline nothing is
-   restored and the dialog stays open with the reason. The page reloads with the result. */
+   restored and the dialog stays open with the reason. The page reloads with the result.
+   The order's own greeters cancelled with the trip (`opts.greeters`) are listed ticked:
+   a ticked one comes back with the trip and follows its choice, so the amount is worked
+   out again from the ticks, as payments.services.restore_quote does. One whose revenue
+   was already booked (`blocked`, the reason) is listed unticked and disabled. */
 function restoreTrip(opts) {
-  const amount = Number(opts.amount || 0);
-  const money = `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const greeters = opts.greeters || [];
+  const restorable = greeters.filter((g) => !g.blocked);
+  // The trip's own part, then the ticked greeters' refunds, capped at their prices and at
+  // what the order would owe with them back (in cents, as restore_quote rounds).
+  const restoreAmount = (ticked) => {
+    const cents = (v) => Math.round(Number(v || 0) * 100);
+    const tripPart = cents(opts.trip_amount);
+    const refunds = ticked.reduce((n, g) => n + cents(g.refund), 0);
+    const prices = ticked.reduce((n, g) => n + cents(g.total), 0);
+    const owes = Math.max(cents(opts.trip_owes) + prices, 0);
+    return (tripPart + Math.max(Math.min(refunds, owes - tripPart, prices), 0)) / 100;
+  };
+  const tickedGreeters = () => {
+    const on = Array.from(document.querySelectorAll('input[name="restore-greeter"]:checked')).map((el) => el.value);
+    return greeters.filter((g) => on.includes(String(g.pk)));
+  };
+  const amountFor = (ticked) => (greeters.length ? restoreAmount(ticked) : Number(opts.amount || 0));
+  const amount = amountFor(restorable);
+  const dollars = (n) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const money = dollars(amount);
   const choice = (value, checked, title, detail) =>
     `<label class="flex items-start gap-2.5 rounded-lg px-3 py-2.5 ring-1 ring-line hover:bg-surface2 cursor-pointer">
        <input type="radio" name="restore-charge" value="${value}" class="mt-1" ${checked ? "checked" : ""}>
@@ -1266,19 +1327,56 @@ function restoreTrip(opts) {
   } else if (amount > 0) {
     body = `<p class="text-[12.5px] text-ink">It is added to what the order owes. ${escapeHtml(opts.note || "")}</p>`;
   }
+  const withGreeters = restorable.length ? ` and its greeter${restorable.length === 1 ? "" : "s"}` : "";
   const facts = amount > 0
-    ? `${money} was refunded when this trip was cancelled.`
-    : "Nothing refunded for this trip is owed, so nothing is charged.";
+    ? `${money} was refunded when this trip${withGreeters} ${restorable.length ? "were" : "was"} cancelled.`
+    : `Nothing refunded for this trip${withGreeters} is owed, so nothing is charged.`;
+  const greeterRow = (g) => `
+    <label class="flex items-start gap-2.5 rounded-lg px-2.5 py-2 ring-1 ring-inset ring-line ${g.blocked ? "opacity-60" : "cursor-pointer hover:bg-slate-50"}" data-restore-greeter="${g.pk}">
+      <input type="checkbox" name="restore-greeter" value="${g.pk}" ${g.blocked ? "disabled" : "checked"} class="mt-0.5 accent-amber-500">
+      <span class="min-w-0 flex-1">
+        <span class="flex items-baseline justify-between gap-3">
+          <span class="text-[12.5px] font-semibold text-ink">${escapeHtml(g.reference)}</span>
+          <span class="num text-[12.5px] text-ink">${Number(g.refund) > 0 ? `$${escapeHtml(g.refund)} refunded` : "Nothing refunded"}</span>
+        </span>
+        <span class="block text-[11.5px] text-muted">${escapeHtml(g.when)}</span>
+        ${g.blocked ? `<span class="block text-[11px] text-amber-700">${escapeHtml(g.blocked)}</span>` : ""}
+      </span>
+    </label>`;
+  const greeterBlock = greeters.length
+    ? `<div class="grid gap-2"><p class="text-[11.5px] text-muted">Cancelled with this trip. Ticked greeters come back with it and follow the same choice.</p>${greeters.map(greeterRow).join("")}</div>`
+    : "";
+  // The amount line follows the greeters left ticked.
+  const amountLine = amount > 0
+    ? `<p class="text-[12.5px] text-ink">With the ticked greeters: <span class="num font-semibold" data-restore-amount>${money}</span></p>`
+    : "";
+  // Unticking greeters can leave nothing to charge back: the charge choice then goes,
+  // and "don't charge" is what is sent.
+  window.syncRestoreTrip = (root) => {
+    const now = amountFor(tickedGreeters());
+    const el = root.querySelector("[data-restore-amount]");
+    if (el) el.textContent = dollars(now);
+    root.querySelector("[data-restore-choices]")?.classList.toggle("hidden", now <= 0);
+    if (now <= 0) {
+      const keep = root.querySelector('input[name="restore-charge"][value="0"]');
+      if (keep) keep.checked = true;
+    }
+  };
   Alpine.store("modal").show({
     title: "Restore this trip?",
     message: `${opts.reference}: ${facts}${opts.rebooks ? " Restoring it books the order again." : ""}`,
-    html: `<div class="mt-3 grid gap-2 text-left">${body}<p id="restore-error" role="alert" class="hidden text-[12.5px] text-rose-600"></p></div>`,
+    html: `<div class="mt-3 grid gap-2 text-left" onchange="window.syncRestoreTrip(this)">${greeterBlock}${greeters.length ? amountLine : ""}<div data-restore-choices class="grid gap-2">${body}</div><p id="restore-error" role="alert" class="hidden text-[12.5px] text-rose-600"></p></div>`,
     variant: "gold",
     confirmText: "Restore trip",
     onConfirm: async () => {
       const picked = document.querySelector('input[name="restore-charge"]:checked');
+      let data = { charge: picked ? picked.value : "0" };
+      if (greeters.length) {
+        data = new URLSearchParams(data);
+        tickedGreeters().forEach((g) => data.append("greeters", g.pk));
+      }
       try {
-        await postForm(opts.url, { charge: picked ? picked.value : "0" });
+        await postForm(opts.url, data);
       } catch (e) {
         // Rejecting keeps the dialog open: the reason sits under the choices.
         const line = document.getElementById("restore-error");
@@ -1441,6 +1539,262 @@ function taskQueue(opts = {}) {
   };
 }
 window.taskQueue = taskQueue;
+
+/* One greeter's price, cent-rounded like `Greeter.total`: fixed is the amount, hourly is
+ * rate × hours, half UP on integer cents × hundredths of an hour (not atRate's half-even).
+ * Shared by the trip editor's rows and the order-level greeter form. */
+function greeterTotalOf(g) {
+  if (g.pricing !== "hourly") return Math.round((Number(g.amount) || 0) * 100) / 100;
+  const units = Math.round((Number(g.rate) || 0) * 100) * Math.round((Number(g.hours) || 0) * 100);
+  return Math.floor((units + 50) / 100) / 100;
+}
+
+/* The IANA zone an order-level greeter meets in: an edit's own stored zone; on add, the
+ * live trip's on the chosen day, else the order's first (as `greeters._zone_for` stores). */
+function greeterZoneOf(g) {
+  return g.timezone || (g.zones || {})[g.serviceDate] || g.fallbackZone || "";
+}
+
+/* That zone's abbreviation on the greeter's own day ("PDT"), the way its row names it; the
+ * zone's name when the browser can't abbreviate it, blank with no zone. */
+function greeterZoneLabel(g) {
+  const zone = greeterZoneOf(g);
+  if (!zone) return "";
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(g.serviceDate || "") ? new Date(g.serviceDate + "T12:00:00Z") : new Date();
+  try {
+    const part = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "short" })
+      .formatToParts(day)
+      .find((p) => p.type === "timeZoneName");
+    return part ? part.value : zone;
+  } catch (e) {
+    return zone;
+  }
+}
+
+/* The order-level greeter form (reservations/_greeter_form.html) inside $store.modal. The
+ * modal's html is the page's <template data-greeter-form-tpl>; `orderGreeters` leaves the
+ * starting row in `window.apcGreeterSeed` and reads it back through Alpine.$data. */
+function greeterForm() {
+  return {
+    g: window.apcGreeterSeed,
+    error: window.apcGreeterSeed.error || "",
+    money2(n) {
+      return "$" + (Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    },
+    greeterTotal(g) { return greeterTotalOf(g); },
+    greeterZoneLabel(g) { return greeterZoneLabel(g); },
+  };
+}
+window.greeterForm = greeterForm;
+
+/* The order's greeters (reservations/_order_greeters.html): add, edit and remove one on the
+ * whole order. A saved change that leaves money owing on an already-charged order is
+ * followed by the pay-link prompt; the page reloads afterwards, as the rest of the order
+ * page's actions do. */
+function orderGreeters(cfg) {
+  const items = JSON.parse(document.getElementById("order-greeters-data")?.textContent || "[]");
+  const modal = () => Alpine.store("modal");
+  const money = (n) => "$" + Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const post = async (url, body) => {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok && data.ok !== false, data };
+  };
+  // $store.modal closes itself once an onConfirm settles, so anything shown from inside
+  // one is opened on the next tick.
+  const later = (fn) => setTimeout(fn, 0);
+  return {
+    reload() { window.location.reload(); },
+    seedFor(item) {
+      if (!item) {
+        return {
+          pricing: "fixed", amount: 0, rate: 0, hours: 0,
+          firstName: "", lastName: "", email: "", mobile: "", notes: "",
+          vendor: "", vendorName: "", payAmount: 0, billed: false, payLocked: false,
+          serviceDate: cfg.defaults.serviceDate, startTime: cfg.defaults.startTime,
+          // Its zone follows the day picked until it is saved (`greeterZoneOf`).
+          timezone: "", zones: cfg.defaults.zones || {}, fallbackZone: cfg.defaults.timezone || "",
+        };
+      }
+      return {
+        id: item.id, pricing: item.pricing,
+        amount: Number(item.amount) || 0, rate: Number(item.rate) || 0, hours: Number(item.hours) || 0,
+        firstName: item.firstName, lastName: item.lastName, email: item.email, mobile: item.mobile,
+        notes: item.notes, serviceDate: item.serviceDate, startTime: item.startTime,
+        vendor: item.vendor, vendorName: item.vendorName, payAmount: Number(item.payAmount) || 0,
+        billed: item.billed, payLocked: item.payLocked,
+        timezone: item.timezone, zones: {}, fallbackZone: "",
+      };
+    },
+    form(item, error, kept) {
+      const seed = kept || this.seedFor(item);
+      seed.error = error || "";
+      window.apcGreeterSeed = seed;
+      const tpl = this.$root.querySelector("template[data-greeter-form-tpl]");
+      modal().show({
+        title: item ? "Edit greeter" : "Add a greeter",
+        html: tpl.innerHTML,
+        // Across the whole panel, clear of the icon: at 375 px the date was clipped.
+        block: true,
+        wide: true,
+        variant: "gold",
+        confirmText: item ? "Save greeter" : "Add greeter",
+        onConfirm: () => this.save(item, seed),
+      });
+      later(() => document.querySelector("[data-greeter-amount]")?.focus());
+    },
+    async save(item, seed) {
+      const root = document.querySelector(".modal-panel [data-greeter-form]");
+      const g = root ? Alpine.$data(root).g : seed;
+      const body = {
+        pricing: g.pricing, amount: g.amount, rate: g.rate, hours: g.hours,
+        firstName: g.firstName, lastName: g.lastName, email: g.email, mobile: g.mobile,
+        notes: g.notes, serviceDate: g.serviceDate, startTime: g.startTime,
+        vendor: g.vendor, payAmount: g.payAmount,
+      };
+      let result;
+      try {
+        result = await post(item ? cfg.updateUrl.replace("/0/", "/" + item.id + "/") : cfg.addUrl, body);
+      } catch (e) {
+        result = { ok: false, data: { error: "Could not reach the server. Try again." } };
+      }
+      if (!result.ok) {
+        // Keep what they typed: reopen the form with the sentence above it.
+        const kept = { ...g, error: result.data.error || "The greeter could not be saved." };
+        later(() => this.form(item, kept.error, kept));
+        return;
+      }
+      if (result.data.owing) later(() => this.askForPayment(result.data.owing));
+      else this.reload();
+    },
+    askForPayment(owing) {
+      modal().confirm({
+        title: "Send a payment link?",
+        message: "This order now owes " + money(owing) + ".",
+        variant: "gold",
+        confirmText: "Send payment link",
+        cancelText: "Not now",
+        onCancel: () => this.reload(),
+        onConfirm: async () => {
+          let result;
+          try {
+            result = await post(cfg.payUrl, {});
+          } catch (e) {
+            result = { ok: false, data: {} };
+          }
+          if (result.ok) this.reload();
+          else later(() => modal().alert({
+            title: "Payment link not sent",
+            message: result.data.error || "The link could not be sent. Open Payment on this order to send it another way.",
+            variant: "danger",
+            onConfirm: () => this.reload(),
+          }));
+        },
+      });
+    },
+    add() { this.form(null); },
+    edit(id) { this.form(items.find((x) => x.id === id)); },
+    /* Cancel greeter: once the order holds or has taken money a greeter is cancelled, not
+     * removed. Like a trip, its share is refunded, or kept as a late cancel (the default
+     * once its service time has passed, when only an Admin may refund it). A reason is
+     * required. Refused or declined, the dialog stays open with the reason. */
+    cancel(id) {
+      const item = items.find((x) => x.id === id);
+      const c = item.cancel;
+      const share = Number(c.share) || 0;
+      const label = "Greeter" + (item.name ? " \u00b7 " + item.name : "");
+      const choice = (value, checked, disabled, title, detail) =>
+        `<label class="flex items-start gap-2.5 rounded-lg px-3 py-2.5 ring-1 ring-line ${disabled ? "opacity-60" : "hover:bg-surface2 cursor-pointer"}">
+           <input type="radio" name="greeter-cancel" value="${value}" class="mt-1 accent-amber-500" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}>
+           <span><span class="block text-[13px] font-semibold text-ink">${title}</span>
+           <span class="block text-[11.5px] ${disabled ? "text-amber-700" : "text-muted"}">${detail}</span></span></label>`;
+      // Refunding sends back its share; Keep keeps what the order holds for it (`kept`).
+      // With no share there is nothing to refund: cancelling takes it off the order, and
+      // Keep leaves it owed (a late cancel, billed like a late-cancelled trip). After its
+      // service time only an Admin may refund it or take it off the order.
+      const kept = Number(c.kept) || 0;
+      const refundFirst = c.can_refund && !c.keep;
+      const offDetail = share > 0
+        ? "The greeter comes off what the order adds up to."
+        : kept > 0
+          ? "Its money was paid outside the card and can't be refunded here. It comes off what the order adds up to."
+          : "Nothing was paid for this greeter. It comes off what the order adds up to.";
+      const offTitle = share > 0 ? `Refund ${money(share)} to the card` : "Cancel — nothing to refund";
+      const offBlocked = share > 0
+        ? "Its service time has passed — an Admin can refund it."
+        : "Its service time has passed — an Admin can take it off the order.";
+      const keepTitle = kept > 0 ? `Keep ${money(kept)} (late cancel)` : `Keep on the order (${money(item.total)} still owed)`;
+      const keepDetail = kept > 0
+        ? `The ${money(kept)} paid for it stays with the order, which still counts the greeter in its total.`
+        : "A late cancel: the order still counts it, and the customer is billed for it.";
+      const choices =
+        choice("1", refundFirst, !c.can_refund, escapeHtml(offTitle), c.can_refund ? offDetail : offBlocked) +
+        choice("0", !refundFirst, false, escapeHtml(keepTitle), keepDetail);
+      modal().show({
+        title: "Cancel this greeter?",
+        message: `${label}${item.when ? ", " + item.when : ""}.${c.past ? " Its service time has passed." : ""} This cannot be undone.`,
+        html: `<div class="mt-3 grid gap-2 text-left">
+            ${choices}
+            <label for="greeter-cancel-reason" class="mt-1 block text-[12.5px] font-medium text-ink">Reason</label>
+            <input id="greeter-cancel-reason" type="text" maxlength="255" class="field" placeholder="e.g. Guests no longer need meeting">
+            <p id="greeter-cancel-error" role="alert" class="hidden text-[12.5px] text-rose-600"></p>
+          </div>`,
+        variant: "danger",
+        confirmText: "Cancel greeter",
+        onConfirm: async () => {
+          const picked = document.querySelector('input[name="greeter-cancel"]:checked');
+          const reason = (document.getElementById("greeter-cancel-reason")?.value || "").trim();
+          const fail = (message) => {
+            const line = document.getElementById("greeter-cancel-error");
+            if (line) {
+              line.textContent = message;
+              line.classList.remove("hidden");
+            }
+            throw new Error(message);
+          };
+          if (!reason) fail("Give a reason.");
+          let result;
+          try {
+            result = await post(c.url, { refund: picked ? picked.value === "1" : false, reason });
+          } catch (e) {
+            result = { ok: false, data: { error: "Could not reach the server. Try again." } };
+          }
+          if (!result.ok) fail(result.data.error || "The greeter could not be cancelled.");
+          this.reload();
+          return new Promise(() => {});
+        },
+      });
+    },
+    remove(id) {
+      const item = items.find((x) => x.id === id);
+      modal().confirm({
+        title: "Remove this greeter?",
+        message: (item.name ? item.name + " and " : "The ") + "greeter's charge come off this order.",
+        variant: "danger",
+        confirmText: "Remove greeter",
+        onConfirm: async () => {
+          let result;
+          try {
+            result = await post(cfg.removeUrl.replace("/0/", "/" + id + "/"), {});
+          } catch (e) {
+            result = { ok: false, data: {} };
+          }
+          if (result.ok) this.reload();
+          else later(() => modal().alert({
+            title: "This greeter can't be removed",
+            message: result.data.error || "The greeter could not be removed.",
+            variant: "danger",
+          }));
+        },
+      });
+    },
+  };
+}
+window.orderGreeters = orderGreeters;
 
 /* The order's People card (leads/_people_card.html, APC-64). Add picks a role and a
    person — an existing contact, or a name typed into the picker, which the server
@@ -1766,6 +2120,118 @@ function vendorBillRow(opts) {
 }
 window.vendorBillRow = vendorBillRow;
 
+/* A vendor bill's actions (APC-61): record the invoice, approve, mark paid, push to
+   QuickBooks. Shared by the trip pane's farm-out payable (tripReviewForm spreads it in) and
+   every greeter bill (payableRow), over components/payable_panel.html. `opts.payable` is
+   `payables.payable_json`; `opts.urls` its invoice / approve / paid endpoints; `methodId`
+   the panel's Paid-by select; `payee` who the confirm dialogs name. */
+function payableActions(opts) {
+  const payee = opts.payee || "the affiliate";
+  return {
+    payable: opts.payable,
+    invoiceNumber: opts.payable ? opts.payable.invoice_number : "",
+    invoiceAmount: opts.payable ? opts.payable.invoice_amount || "" : "",
+    approvalNote: "",
+    paidReference: "",
+    saving: false,
+    error: "",
+    async _payableAction(url, body, done) {
+      this.saving = true;
+      this.error = "";
+      try {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: { "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
+          body,
+        });
+        const json = await resp.json().catch(() => ({}));
+        if (!resp.ok || json.ok === false) throw new Error(json.error || "That didn't save.");
+        this.payable = json.payable;
+        if (opts.changedEvent) this.$dispatch(opts.changedEvent);
+        if (done) Alpine.store("toast").push({ type: "success", title: done });
+        return json;
+      } catch (e) {
+        this.error = e.message || "That didn't save.";
+        Alpine.store("toast").push({ type: "danger", title: this.error });
+        throw e;
+      } finally {
+        this.saving = false;
+      }
+    },
+    /* APC-74: push this payable's vendor, bill and payment to QuickBooks now. */
+    retryPayableSync() {
+      const url = this.payable && this.payable.qbo && this.payable.qbo.sync_url;
+      if (!url) return;
+      /* "Sent" only when the server says everything is there; otherwise its reason (the
+         vendor's refusal, a missing setting, a push already in flight). */
+      return this._payableAction(url, new FormData(), null)
+        .then((json) => {
+          if (json && json.reason) Alpine.store("toast").push({ type: "error", title: "Still not in QuickBooks", message: json.reason });
+          else Alpine.store("toast").push({ type: "success", title: "Sent to QuickBooks" });
+        })
+        .catch(() => {});
+    },
+    saveInvoice(form) {
+      const body = new FormData(form);
+      body.set("invoice_number", this.invoiceNumber || "");
+      body.set("invoice_amount", this.invoiceAmount || "");
+      return this._payableAction(opts.urls.invoice, body, "Invoice saved").catch(() => {});
+    },
+    approvePayable() {
+      const p = this.payable;
+      const off = p.variance && p.variance !== "0.00";
+      if (off && !this.approvalNote.trim()) {
+        this.error = "Add a note saying why before approving with a difference.";
+        return;
+      }
+      Alpine.store("modal").confirm({
+        title: "Approve this payable?",
+        message: `Approve $${p.invoice_amount} to ${payee} (invoice${p.invoice_number ? " #" + p.invoice_number : ""}). `
+          + (off ? `That's $${Math.abs(p.variance).toFixed(2)} ${p.variance > 0 ? "more" : "less"} than the $${p.expected} expected. ` : "")
+          + "It's recorded as owed; no money moves from here.",
+        variant: off ? "danger" : "gold",
+        confirmText: "Approve payable",
+        onConfirm: () => {
+          const body = new FormData();
+          body.set("note", this.approvalNote);
+          return this._payableAction(opts.urls.approve, body, "Payable approved").catch(() => {});
+        },
+      });
+    },
+    markPaid() {
+      const field = "#" + (opts.methodId || "payable-method");
+      const method = this.$root.querySelector(field)?.value || "";
+      if (!method) {
+        this.error = `Pick how ${payee} was paid.`;
+        return;
+      }
+      const label = this.$root.querySelector(field + " option:checked")?.textContent || method;
+      Alpine.store("modal").confirm({
+        title: "Mark this payable paid?",
+        message: `Record $${this.payable.invoice_amount} as paid by ${label}${this.paidReference ? " (" + this.paidReference + ")" : ""}. `
+          + "This records it; it doesn't send any money.",
+        variant: "gold",
+        confirmText: "Mark paid",
+        onConfirm: () => {
+          const body = new FormData();
+          body.set("method", method);
+          body.set("reference", this.paidReference);
+          return this._payableAction(opts.urls.paid, body, "Marked paid").catch(() => {});
+        },
+      });
+    },
+  };
+}
+
+window.payableActions = payableActions;
+
+/* One greeter's vendor bill on the trip pane or the order page (Task 12): the same panel and
+   actions as a farm-out payable, in a scope of its own. */
+function payableRow(opts) {
+  return payableActions({ ...opts, payee: opts.payee || "the vendor" });
+}
+window.payableRow = payableRow;
+
 function tripReviewForm(opts) {
   const s = opts.state;
   return {
@@ -1777,15 +2243,11 @@ function tripReviewForm(opts) {
     adjusting: false,
     override: s.affiliate_overtime_overridden ? s.affiliate_overtime_amount : "",
     overrideNote: s.override_note || "",
-    payable: opts.payable,
+    ...payableActions({ ...opts, urls: opts.payableUrls, changedEvent: "trip-review-changed" }),
     /* Processed (APC-102): times and the overtime decision are read-only. */
     locked: !!opts.locked,
     /* The trip's money (APC-101): what it costs, what was paid for it, the difference. */
     money: opts.money || { line_total: "0.00", allocated: "0.00", difference: "0.00" },
-    invoiceNumber: opts.payable ? opts.payable.invoice_number : "",
-    invoiceAmount: opts.payable ? opts.payable.invoice_amount || "" : "",
-    approvalNote: "",
-    paidReference: "",
     logging: false,
     issueNote: "",
     busy: false,
@@ -1857,90 +2319,6 @@ function tripReviewForm(opts) {
       const expected = this.state.expected_affiliate_amount;
       const variance = p.invoice_amount === null ? null : (Number(p.invoice_amount) - Number(expected)).toFixed(2);
       this.payable = { ...p, expected, variance };
-    },
-    async _payableAction(url, body, done) {
-      this.saving = true;
-      this.error = "";
-      try {
-        const resp = await fetch(url, {
-          method: "POST",
-          headers: { "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
-          body,
-        });
-        const json = await resp.json().catch(() => ({}));
-        if (!resp.ok || json.ok === false) throw new Error(json.error || "That didn't save.");
-        this.payable = json.payable;
-        this.$dispatch("trip-review-changed");
-        if (done) Alpine.store("toast").push({ type: "success", title: done });
-        return json;
-      } catch (e) {
-        this.error = e.message || "That didn't save.";
-        Alpine.store("toast").push({ type: "danger", title: this.error });
-        throw e;
-      } finally {
-        this.saving = false;
-      }
-    },
-    /* APC-74: push this payable's vendor, bill and payment to QuickBooks now. */
-    retryPayableSync() {
-      const url = this.payable && this.payable.qbo && this.payable.qbo.sync_url;
-      if (!url) return;
-      /* "Sent" only when the server says everything is there; otherwise its reason (the
-         vendor's refusal, a missing setting, a push already in flight). */
-      return this._payableAction(url, new FormData(), null)
-        .then((json) => {
-          if (json && json.reason) Alpine.store("toast").push({ type: "error", title: "Still not in QuickBooks", message: json.reason });
-          else Alpine.store("toast").push({ type: "success", title: "Sent to QuickBooks" });
-        })
-        .catch(() => {});
-    },
-    saveInvoice(form) {
-      const body = new FormData(form);
-      body.set("invoice_number", this.invoiceNumber || "");
-      body.set("invoice_amount", this.invoiceAmount || "");
-      return this._payableAction(opts.payableUrls.invoice, body, "Invoice saved").catch(() => {});
-    },
-    approvePayable() {
-      const p = this.payable;
-      const off = p.variance && p.variance !== "0.00";
-      if (off && !this.approvalNote.trim()) {
-        this.error = "Add a note saying why before approving with a difference.";
-        return;
-      }
-      Alpine.store("modal").confirm({
-        title: "Approve this payable?",
-        message: `Approve $${p.invoice_amount} to the affiliate (invoice${p.invoice_number ? " #" + p.invoice_number : ""}). `
-          + (off ? `That's $${Math.abs(p.variance).toFixed(2)} ${p.variance > 0 ? "more" : "less"} than the $${p.expected} expected. ` : "")
-          + "It's recorded as owed; no money moves from here.",
-        variant: off ? "danger" : "gold",
-        confirmText: "Approve payable",
-        onConfirm: () => {
-          const body = new FormData();
-          body.set("note", this.approvalNote);
-          return this._payableAction(opts.payableUrls.approve, body, "Payable approved").catch(() => {});
-        },
-      });
-    },
-    markPaid() {
-      const method = this.$root.querySelector("#payable-method")?.value || "";
-      if (!method) {
-        this.error = "Pick how the affiliate was paid.";
-        return;
-      }
-      const label = this.$root.querySelector("#payable-method option:checked")?.textContent || method;
-      Alpine.store("modal").confirm({
-        title: "Mark this payable paid?",
-        message: `Record $${this.payable.invoice_amount} as paid by ${label}${this.paidReference ? " (" + this.paidReference + ")" : ""}. `
-          + "This records it; it doesn't send any money.",
-        variant: "gold",
-        confirmText: "Mark paid",
-        onConfirm: () => {
-          const body = new FormData();
-          body.set("method", method);
-          body.set("reference", this.paidReference);
-          return this._payableAction(opts.payableUrls.paid, body, "Marked paid").catch(() => {});
-        },
-      });
     },
     rate(n) {
       this._save({ rating: n });
@@ -3351,6 +3729,7 @@ function reservationEditor(opts = {}) {
     /* What the trip was when it was opened, for the server's transfer grandfathering:
      * a saved transfer keeps extra stops it already had until one is added. */
     openedType: "",
+    cardAtOpen: null,
     stopsAtOpen: 0,
     groupSizeAtOpen: 1,
     applyToGroup: false,
@@ -3378,7 +3757,7 @@ function reservationEditor(opts = {}) {
         travelHours: v ? v.travelHours : 0, garageHours: v ? v.garageHours : 0,
         gratuityPct: 0, gratuityFlat: 0,
         discountPct: 0, discountFlat: 0, discountMode: "flat",
-        overtimeHours: 0, extras: [],
+        overtimeHours: 0, extras: [], greeters: [],
         affiliateCost: 0, costRatioPct: this.defaultCostRatio, vendorPayMode: "factor",
         international: false,
         stops: [newStop("pickup"), newStop("dropoff")],
@@ -3423,6 +3802,7 @@ function reservationEditor(opts = {}) {
       this.dropoffTimePinned = false;
       this.draftIsNew = true;
       this.openedType = "";
+      this.cardAtOpen = null;
       this.stopsAtOpen = 0;
       this.resetRoute();
       this.resetSteps(1);
@@ -3471,6 +3851,8 @@ function reservationEditor(opts = {}) {
       });
       this.draftIsNew = false;
       if (!Array.isArray(this.draft.extras)) this.draft.extras = [];
+      if (!Array.isArray(this.draft.greeters)) this.draft.greeters = [];
+      this.draft.greeters.forEach((g) => { g.uid = ++this.greeterUid; });
       if (!(Number(this.draft.overtimeHours) > 0)) this.draft.overtimeHours = 0;
       // The $/% toggle has no column of its own — infer it from which field carries a
       // value, the same precedence the model applies (flat wins).
@@ -3486,6 +3868,10 @@ function reservationEditor(opts = {}) {
       this.dropoffTimePinned =
         !!this.draft.dropoffTime && this.draft.dropoffTime !== this.derivedDropoffTime();
       this.openedType = this.draft.tripType;
+      this.cardAtOpen = {
+        tripType: this.draft.tripType, vehicle: String(this.draft.vehicle || ""),
+        minHours: this.draft.minHours,
+      };
       this.stopsAtOpen = this.draft.stops.length;
       this.resetRoute();
       this.resetSteps(Number(step) >= 1 && Number(step) <= this.steps.length ? Number(step) : 2);
@@ -3631,6 +4017,8 @@ function reservationEditor(opts = {}) {
         ["drop-off must be after pickup", 2], ["invalid date", 2], ["invalid time", 2],
         ["invalid passenger count", 2], ["invalid trip type", 1], ["name the custom extra", 4],
         ["travel and garage time", 4],
+        ["an hourly greeter", 4], ["unknown greeter", 4], ["greeter hours", 4], ["greeter prices", 4],
+        ["Greeter ", 4], ["invalid greeter", 4],
       ];
       const hit = owners.find(([text]) => message.startsWith(text));
       return hit ? hit[1] : null;
@@ -3775,6 +4163,7 @@ function reservationEditor(opts = {}) {
       this.draft.travelHours = v ? v.travelHours : 0;
       this.draft.garageHours = v ? v.garageHours : 0;
       if (v) this.draft.rate = v.rate;
+      this.cardAtOpen = null;  // the trip is on today's card now, see applyTypeMinimum
       this.onHoursChanged();   // the minimum is what's billed until overridden → end time moves
       this.clearFilledError();
     },
@@ -3854,7 +4243,25 @@ function reservationEditor(opts = {}) {
         return;
       }
       this.draft.tripType = t;
-      this.applyVehicleRateCard();
+      this.applyTypeMinimum();
+    },
+    /* Flipping the type swaps the minimum hours and nothing else: the trip keeps the rate,
+     * travel and garage time it was quoted at, whatever the vehicle costs today. Back on the
+     * type it opened with, it gets its own minimum back. A retired vehicle is not in the
+     * list, so its trip keeps the minimum it has: 0 would price the trip at nothing. */
+    applyTypeMinimum() {
+      const was = this.cardAtOpen;
+      const vehicle = String(this.draft.vehicle || "");
+      const v = this.vehicles.find((x) => String(x.id) === vehicle);
+      if (was && was.tripType === this.draft.tripType && was.vehicle === vehicle) {
+        this.draft.minHours = was.minHours;
+      } else if (v) {
+        this.draft.minHours = this.draft.tripType === "hourly" ? v.hourlyMin : v.transferMin;
+      } else if (!vehicle) {
+        this.draft.minHours = 0;
+      }
+      this.onHoursChanged();
+      this.clearFilledError();
     },
     /* Add a stop at any gap: `at` is the index the new row takes, between the Pickup and
      * the Drop-off. A transfer allows one extra stop; past that, offer Hourly first. */
@@ -4336,8 +4743,14 @@ function reservationEditor(opts = {}) {
         return sum + (x.kind === "credit" ? -amount : amount);
       }, 0);
     },
+    /* One greeter's price, cent-rounded like `Greeter.total`: fixed is the amount, hourly is
+     * rate × hours. A greeter is a flat line on the trip: no gratuity, no discount. */
+    greeterTotal(g) { return greeterTotalOf(g); },
+    resGreeters(r) {
+      return (r.greeters || []).reduce((sum, g) => sum + this.greeterTotal(g), 0);
+    },
     resTotal(r) {
-      return Math.max(this.resDiscountedBase(r) + this.resOvertime(r) + this.resGratuity(r) + this.resExtras(r), 0);
+      return Math.max(this.resDiscountedBase(r) + this.resOvertime(r) + this.resGratuity(r) + this.resExtras(r) + this.resGreeters(r), 0);
     },
     /* "+ Cleaning fee" pre-fills the fee of the vehicle type on the trip (APC-95); no
      * vehicle, or one with no fee, starts the line at 0. A preset carries its fixed name;
@@ -4355,6 +4768,32 @@ function reservationEditor(opts = {}) {
       }
     },
     removeExtra(i) { this.draft.extras.splice(i, 1); },
+    greeterUid: 0,
+    addGreeter() {
+      this.draft.greeters.push({
+        uid: ++this.greeterUid,
+        pricing: "fixed", amount: 0, rate: 0, hours: 0,
+        firstName: "", lastName: "", email: "", mobile: "", notes: "",
+        vendor: "", vendorName: "", payAmount: 0, billed: false, payLocked: false,
+      });
+      if (this.$nextTick) {
+        this.$nextTick(() => {
+          const boxes = this.$root && this.$root.querySelectorAll("[data-greeter-amount]");
+          if (boxes && boxes.length) boxes[boxes.length - 1].focus();
+        });
+      }
+    },
+    removeGreeter(i) {
+      const g = this.draft.greeters[i];
+      const name = [g.firstName, g.lastName].join(" ").trim();
+      Alpine.store("modal").confirm({
+        title: "Remove this greeter?",
+        message: (name ? name + " and " : "The ") + "greeter's charge come off this trip when you save.",
+        variant: "danger",
+        confirmText: "Remove greeter",
+        onConfirm: () => { this.draft.greeters.splice(i, 1); },
+      });
+    },
 
     /* --- price from vendor cost (APC-26 step 3) ---------------------------------
      * `costRatioPct` is the vendor's share of the SELL price, not a margin:
@@ -4386,11 +4825,18 @@ function reservationEditor(opts = {}) {
       if (r.vendorPayMode === "flat" && flat > 0) return flat;
       return this.resSubtotal(r) * (Number(r.costRatioPct) || 0) / 100;
     },
-    keepAmount(r) { return this.resDiscountedBase(r) - this.vendorPay(r); },
+    /* The trip's greeters are ours to sell: their price counts and their pay is a cost. */
+    resGreeterPay(r) {
+      return (r.greeters || []).reduce((sum, g) => sum + (Number(g.payAmount) || 0), 0);
+    },
+    keepAmount(r) {
+      if (this.resDiscountedBase(r) <= 0) return 0;
+      return this.resDiscountedBase(r) - this.vendorPay(r) + this.resGreeters(r) - this.resGreeterPay(r);
+    },
     keepMarginPct(r) {
       const base = this.resDiscountedBase(r);
       if (base <= 0) return "0";
-      return (this.keepAmount(r) / base * 100).toFixed(1).replace(/\.0$/, "");
+      return (this.keepAmount(r) / (base + this.resGreeters(r)) * 100).toFixed(1).replace(/\.0$/, "");
     },
     ratioIsCustom(r) { return Number(r.costRatioPct) !== Number(this.defaultCostRatio); },
     resetCostRatio() { this.draft.costRatioPct = this.defaultCostRatio; },
@@ -4453,6 +4899,7 @@ function reservationEditor(opts = {}) {
       });
       // A "+ Tolls" row left blank is not an extra; the server refuses a zero amount.
       d.extras = (d.extras || []).filter((x) => Number(x.amount) > 0);
+      (d.greeters || []).forEach((g) => { delete g.uid; });  // client-only row key
       d.lead_id = this.draftLeadId ?? this.leadId;
       d.quantity = Math.max(1, Math.floor(Number(this.draft.quantity)) || 1);
       d.applyToGroup = this.groupSizeAtOpen > 1 && this.applyToGroup;
@@ -4778,6 +5225,42 @@ function inbox(opts = {}) {
 }
 window.inbox = inbox;
 
+/* -------------------------------------------------- an order's Messages card
+ * Text or email the customer from their order. The answer is the card's rows, redrawn, so
+ * the page (and anything being edited on it) stays as it is. */
+function orderMessages(url, channel) {
+  return {
+    channel,
+    body: "",
+    sending: false,
+
+    async send() {
+      const body = this.body.trim();
+      if (!body || this.sending) return;
+      this.sending = true;
+      try {
+        const r = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRFToken": getCookie("csrftoken") },
+          body: JSON.stringify({ body, channel: this.channel }),
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!data.ok) throw new Error(data.error || "Please try again.");
+        this.$refs.rows.innerHTML = data.html;
+        this.body = "";
+        Alpine.store("toast").push({ type: "success", title: "Message sent" });
+      } catch (e) {
+        Alpine.store("toast").push({
+          type: "danger", title: "Couldn't send message", message: e.message,
+        });
+      } finally {
+        this.sending = false;
+      }
+    },
+  };
+}
+window.orderMessages = orderMessages;
+
 /* -------------------------------------------------- order confirmations (APC-26)
  * Confirm captures a real authorization; Cancel releases it. Both are one-way and both
  * touch the customer's money, so each states plainly what is about to happen and what the
@@ -4857,24 +5340,23 @@ function pipelineBoard() {
       const id = this.dragId;
       const from = this.dragFrom;
       this.dragId = this.dragFrom = null;
-      if (!id || from === to) return;
+      if (!id || from === to || (from === "engaged" && to === "booked")) return;
       if (to === "lost" && (from === "new" || from === "quoted")) return this.markLost(id);
       if (to === "new" && from === "lost") return this.post(`/portal/leads/${id}/reopen/`);
       if (to === "booked" && (from === "quoted" || from === "new")) return this.markBooked(id);
       const why = {
         new: "Leads return to New only by reopening a lost lead.",
         quoted: "Quoted happens when a quote is sent from the workspace.",
-        engaged: "Engaged happens when the customer authorizes their deposit at checkout.",
         booked: "Booked happens when the deposit is captured or an admin books the lead.",
-        lost: "Mark a quote lost from the workspace, or cancel an engaged order from Orders.",
+        lost: "Mark a quote lost from the workspace, or cancel an order awaiting confirmation from Orders.",
       }[to];
-      // An engaged order holds real money: confirming captures it and cancelling releases
+      // An order awaiting confirmation (engaged) holds real money: confirming captures it and cancelling releases
       // it, so both are deliberate actions with their own confirmation, never a drag.
       const message =
         from === "booked"
           ? "Booked orders are cancelled from the Orders console."
           : from === "engaged"
-            ? "Confirm or cancel an engaged order from the Orders console."
+            ? "Open the order to confirm or cancel it."
             : why;
       Alpine.store("toast").push({ type: "info", title: "Can't move quote", message });
     },

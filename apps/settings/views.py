@@ -1102,21 +1102,25 @@ def quickbooks_settings(request: HttpRequest) -> HttpResponse:
 
 
 def _qbo_accounts_context() -> dict:
-    """APC-74: the two account choices for affiliate bills, offered from the cached chart of
-    accounts. A choice that's no longer an active account of this company reads as unset."""
+    """APC-74: the account choices for affiliate and greeter bills, offered from the cached
+    chart of accounts. A choice that's no longer an active account of this company reads as
+    unset."""
     from apps.billing.models import QboAccountMapping
     from apps.payments import qbo_bills
 
     config = QboAccountMapping.load()
     expense = config.expense_account_id if qbo_bills.expense_account_ref() else ""
     payment = config.payment_account_id if qbo_bills.payment_account_ref() else ""
+    greeter = config.greeter_expense_account_id if qbo_bills.greeter_expense_account_ref() else ""
     return {
         "expense_choices": qbo_bills.expense_choices(),
         "payment_choices": qbo_bills.payment_choices(),
         "expense_selected": expense,
         "payment_selected": payment,
+        "greeter_expense_selected": greeter,
         "bills_from": config.bills_from,
         "accounts_unset": not (expense and payment and config.bills_from),
+        "greeter_account_unset": not greeter,
     }
 
 
@@ -1130,10 +1134,12 @@ def _qbo_customer_docs_context() -> dict:
 
     config = QboAccountMapping.load()
     item = config.trip_item_id if qbo_invoices.trip_item_ref() else ""
+    greeter_item = config.greeter_item_id if qbo_invoices.greeter_item_ref() else ""
     deposit = config.sales_deposit_account_id if qbo_bills.deposit_account_ref() else ""
     return {
         "item_choices": qbo_invoices.item_choices(),
         "trip_item_selected": item,
+        "greeter_item_selected": greeter_item,
         "deposit_choices": qbo_bills.deposit_choices(),
         "deposit_selected": deposit,
         "customer_docs_from": config.customer_docs_from,
@@ -1143,6 +1149,8 @@ def _qbo_customer_docs_context() -> dict:
         # those and the deposit account, so their own chip names only the account.
         "invoices_unset": not (item and config.customer_docs_from),
         "receipts_unset": not deposit,
+        # Invoices carrying a greeter wait on its own item (spec 2026-12-11).
+        "greeter_item_unset": not greeter_item,
     }
 
 
@@ -1150,9 +1158,9 @@ def _qbo_customer_docs_context() -> dict:
 @owner_admin_required
 @require_POST
 def quickbooks_accounts(request: HttpRequest) -> HttpResponse:
-    """Save which accounts affiliate bills post to and pay from, and the approval date they
-    start from. Only an active account of the right kind in the connected company is accepted;
-    anything else (or a date that doesn't parse) is left unset."""
+    """Save which accounts affiliate and greeter bills post to and pay from, and the approval
+    date they start from. Only an active account of the right kind in the connected company
+    is accepted; anything else (or a date that doesn't parse) is left unset."""
     from django.utils.dateparse import parse_date
 
     from apps.billing.models import QboAccount, QboAccountMapping
@@ -1166,7 +1174,9 @@ def quickbooks_accounts(request: HttpRequest) -> HttpResponse:
         return QboAccount.objects.get(pk=raw) if raw in allowed else None
 
     config = QboAccountMapping.load()
-    config.expense_account = pick("expense_account", qbo_bills.expense_choices())
+    expense_choices = qbo_bills.expense_choices()
+    config.expense_account = pick("expense_account", expense_choices)
+    config.greeter_expense_account = pick("greeter_expense_account", expense_choices)
     config.payment_account = pick("payment_account", qbo_bills.payment_choices())
     config.bills_from = parse_date(request.POST.get("bills_from", "").strip() or "") or None
     config.save()
@@ -1203,10 +1213,10 @@ def quickbooks_refresh_accounts(request: HttpRequest) -> HttpResponse:
 @owner_admin_required
 @require_POST
 def quickbooks_customer_docs(request: HttpRequest) -> HttpResponse:
-    """Save the Product/Service trip lines post to, the account card payments are deposited
-    into and the date customer documents start from. Only an active item or deposit account of
-    the connected company is accepted; anything else (or a date that doesn't parse) is left
-    unset."""
+    """Save the Products/Services trip and greeter lines post to, the account card payments
+    are deposited into and the date customer documents start from. Only an active item or
+    deposit account of the connected company is accepted; anything else (or a date that
+    doesn't parse) is left unset."""
     from django.utils.dateparse import parse_date
 
     from apps.billing import qbo_invoices
@@ -1218,6 +1228,8 @@ def quickbooks_customer_docs(request: HttpRequest) -> HttpResponse:
     allowed = {str(pk) for pk, _ in qbo_invoices.item_choices()}
     config = QboAccountMapping.load()
     config.trip_item = QboItem.objects.get(pk=raw) if raw in allowed else None
+    raw_greeter = request.POST.get("greeter_item", "")
+    config.greeter_item = QboItem.objects.get(pk=raw_greeter) if raw_greeter in allowed else None
     raw_deposit = request.POST.get("sales_deposit_account", "")
     deposits = {str(pk) for pk, _ in qbo_bills.deposit_choices()}
     config.sales_deposit_account = (

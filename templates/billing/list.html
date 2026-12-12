@@ -12,7 +12,7 @@
   <div class="flex flex-wrap items-end gap-3 mb-4 shrink-0">
     <div>
       <h1 class="font-display text-[22px] font-semibold text-ink">Customer Billing</h1>
-      <p class="text-[12.5px] text-muted">Processed trips billed to an account, gathered into invoices one line per trip.</p>
+      <p class="text-[12.5px] text-muted">Processed trips billed to an account, gathered into invoices one line per trip and per greeter.</p>
     </div>
     <form method="get" class="w-full lg:w-auto lg:ml-auto grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2" aria-label="Filter ready trips">
       <label class="col-span-2 flex items-center gap-2 ring-1 ring-line rounded-lg px-3 py-2 bg-surface focus-within:ring-gold transition sm:w-56">
@@ -30,7 +30,7 @@
   <div class="card flex-1 min-h-0 overflow-hidden flex">
     <!-- accounts pane -->
     <div class="w-full sm:w-[300px] shrink-0 border-r border-line flex flex-col" :class="shown ? 'hidden sm:flex' : 'flex'">
-      <div class="px-4 py-3 border-b border-line text-[12px] text-muted num">{{ ready_count }} trip{{ ready_count|pluralize }} ready to invoice</div>
+      <div class="px-4 py-3 border-b border-line text-[12px] text-muted num">{{ ready_count }} ready to invoice</div>
       <div class="flex-1 overflow-y-auto">
         {% for a in accounts %}
         <div class="border-b border-line/70" x-init="open[{{ a.account.pk }}] = {% if group and group.account_id == a.account.pk %}true{% else %}false{% endif %}">
@@ -46,7 +46,7 @@
                @click="shown = {{ g.group.pk }}"
                class="block pl-10 pr-4 py-2 transition-colors focus-gold {% if group.pk == g.group.pk %}bg-goldl/60{% else %}hover:bg-surface2{% endif %}"{% if group.pk == g.group.pk %} aria-current="true"{% endif %}>
               <span class="block text-[12.5px] font-medium text-ink truncate">{{ g.group.name }}</span>
-              <span class="block text-[11.5px] text-muted truncate">{{ g.trips|length }} trip{{ g.trips|length|pluralize }} · {{ g.terms_label }} · {{ g.group.invoice_email|default:"No invoice email yet" }}</span>
+              <span class="block text-[11.5px] text-muted truncate">{% if g.trips %}{{ g.trips|length }} trip{{ g.trips|length|pluralize }}{% endif %}{% if g.trips and g.greeters %}, {% endif %}{% if g.greeters %}{{ g.greeters|length }} greeter{{ g.greeters|length|pluralize }}{% endif %} · {{ g.terms_label }} · {{ g.group.invoice_email|default:"No invoice email yet" }}</span>
             </a>
             {% endfor %}
           </div>
@@ -75,19 +75,32 @@
 {% if group %}
 {{ draft|json_script:"billing-draft" }}
 <script>
-/* invoiceDraft: the Customer Billing pane (APC-106). The ticked trips drive the count, the
- * total and the QuickBooks preview, and, until the agent types in it, the PO field (the
- * first ticked trip's PO). Create, Edit, Void and Void and replace confirm through
+/* invoiceDraft: the Customer Billing pane (APC-106). The ticked trips and order greeters (keys
+ * "t<id>" and "g<id>") drive the count, the total and the QuickBooks preview, and, until the
+ * agent types in it, the PO field (the first ticked one's PO). Create, Edit, Void and Void and replace confirm through
  * $store.modal and post form-encoded; success reloads, because the list and the invoices are
  * server-rendered. Edit and Void and replace read the row's data-* attributes (APC-109). */
 function invoiceDraft(dataId, createUrl) {
   const data = JSON.parse(document.getElementById(dataId)?.textContent || "{}");
-  const trips = data.trips || [];
-  const amounts = Object.fromEntries(trips.map((t) => [t.id, Number(t.amount)]));
-  const pos = Object.fromEntries(trips.map((t) => [t.id, t.po || ""]));
+  const items = [
+    ...(data.trips || []).map((t) => ({ ...t, key: `t${t.id}`, field: "trip_ids" })),
+    ...(data.greeters || []).map((g) => ({ ...g, key: `g${g.id}`, field: "greeter_ids" })),
+  ];
+  const byKey = Object.fromEntries(items.map((i) => [i.key, i]));
+  const amounts = Object.fromEntries(items.map((i) => [i.key, Number(i.amount)]));
+  const pos = Object.fromEntries(items.map((i) => [i.key, i.po || ""]));
   const filters = data.filters || {};
   const money = (n) => "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const plural = (n) => (n === 1 ? "1 trip" : `${n} trips`);
+  const count = (n, word) => (n === 1 ? `1 ${word}` : `${n} ${word}s`);
+  /* "2 trips", "1 greeter", "2 trips and 1 greeter" */
+  const plural = (keys) => {
+    if (!keys.length) return "0 trips";
+    const trips = keys.filter((k) => k.startsWith("t")).length;
+    const greeters = keys.length - trips;
+    return [trips ? count(trips, "trip") : "", greeters ? count(greeters, "greeter") : ""]
+      .filter(Boolean)
+      .join(" and ");
+  };
   const filterBody = () => ["q", "from", "to"].map((key) => [key, filters[key] || ""]);
   const field = (id) => (document.getElementById(id)?.value || "").trim();
   const input = (id, label, attrs) =>
@@ -113,9 +126,9 @@ function invoiceDraft(dataId, createUrl) {
   };
   const poLabel = (row) => (row.poRequired === "true" ? "PO number (required)" : "PO number");
   return {
-    picked: trips.map((t) => t.id),
-    count: trips.length,
-    po: trips.length ? pos[trips[0].id] : "",
+    picked: items.map((i) => i.key),
+    count: items.length,
+    po: items.length ? pos[items[0].key] : "",
     poEdited: false,
     memo: "",
     invoiceDate: "",
@@ -126,15 +139,15 @@ function invoiceDraft(dataId, createUrl) {
         if (!this.poEdited) this.po = this.pickedPos[0] || "";
       });
     },
-    /* The ticked trips' POs in pickup order (the draft's order, not the order they were ticked). */
+    /* The ticked POs in the draft's order (trips by pickup, then greeters), not the order ticked. */
     get pickedPos() {
-      return trips.filter((t) => this.picked.includes(t.id)).map((t) => pos[t.id]);
+      return items.filter((i) => this.picked.includes(i.key)).map((i) => pos[i.key]);
     },
     get mixedPo() {
       return new Set(this.pickedPos.filter(Boolean)).size > 1;
     },
-    isPicked(id) {
-      return this.picked.includes(id);
+    isPicked(key) {
+      return this.picked.includes(key);
     },
     get total() {
       return this.picked.reduce((sum, id) => sum + (amounts[id] || 0), 0);
@@ -146,7 +159,7 @@ function invoiceDraft(dataId, createUrl) {
       return `${this.picked.length} of ${this.count} selected · ${this.totalLabel}`;
     },
     get createLabel() {
-      return `Create invoice from ${plural(this.picked.length)}`;
+      return `Create invoice from ${plural(this.picked)}`;
     },
     /* Mirrors apps/billing/terms.py TermRule.due (APC-96). STANDARD: the invoice date plus
        `days`. DATE_DRIVEN: `day` of the invoice month (clamped to its length); next month's
@@ -176,16 +189,17 @@ function invoiceDraft(dataId, createUrl) {
     },
     create() {
       if (!this.picked.length) return;
-      const n = this.picked.length;
       Alpine.store("modal").confirm({
         title: "Create this invoice?",
-        message: `${plural(n)}, ${this.totalLabel}, made out to ${data.group}${this.due ? `, due ${this.due}` : ""}. Once made it isn't edited: a wrong invoice is voided and made again.`,
+        message: `${plural(this.picked)}, ${this.totalLabel}, made out to ${data.group}${this.due ? `, due ${this.due}` : ""}. Once made it isn't edited: a wrong invoice is voided and made again.`,
         variant: "gold",
         confirmText: "Create invoice",
         onConfirm: async () => {
           this.busy = true;
           try {
-            const body = this.picked.map((id) => ["trip_ids", String(id)]);
+            const body = this.picked
+              .filter((key) => byKey[key])
+              .map((key) => [byKey[key].field, String(byKey[key].id)]);
             body.push(["invoice_date", this.invoiceDate], ["po_number", this.po], ["memo", this.memo]);
             body.push(...filterBody());
             const json = await postForm(createUrl, body);
@@ -202,7 +216,7 @@ function invoiceDraft(dataId, createUrl) {
       const quickbooks = inQuickBooks ? ` ${label} is voided in QuickBooks too, on the next sync.` : "";
       Alpine.store("modal").show({
         title: `Void ${label}?`,
-        message: `Its trips go back to ready to invoice.${quickbooks}`,
+        message: `Its trips and greeters go back to ready to invoice.${quickbooks}`,
         html:
           '<label for="void-reason" class="block text-[12.5px] font-medium text-ink">Why it is voided</label>' +
           '<input id="void-reason" type="text" class="field mt-1.5" maxlength="255" required>',
@@ -247,11 +261,11 @@ function invoiceDraft(dataId, createUrl) {
           ]),
       });
     },
-    /* Void the invoice and issue a new one from the same trips; the reload highlights it. */
+    /* Void the invoice and issue a new one from the same lines; the reload highlights it. */
     replaceInvoice(row) {
       Alpine.store("modal").show({
         title: `Void and replace ${row.label}?`,
-        message: `${row.label} is voided and a new invoice is made from the same trips.`,
+        message: `${row.label} is voided and a new invoice is made from the same trips and greeters.`,
         html: form([
           input("inv-replace-reason", "Why it is voided", 'maxlength="255" required'),
           input("inv-replace-date", "New invoice date", `data-flatpickr data-fp-past value="${escapeHtml(data.today || "")}"`),

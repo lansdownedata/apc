@@ -118,6 +118,7 @@ _DESCRIPTIONS: dict[str, list[str]] = {
     "tp2_lead_followup": [
         "Stops once the order is booked, waiting on confirmation or lost",
         "Stops once a quote has been sent",
+        "Not sent for a website request",
     ],
     "payment_reminder": [
         "Skips orders billed to an account",
@@ -176,6 +177,11 @@ _DESCRIPTIONS: dict[str, list[str]] = {
     TRIP_CANCELLED_CUSTOMER: [
         "Plain cancellations only, never a no-show or late cancel",
         "Skips a trip of a wholly cancelled order: Order cancelled tells them",
+    ],
+    "greeter_assigned": [
+        "Booked orders only",
+        "When a greeter first gets a person, or their name or mobile changes",
+        "Never for a greeter whose date has passed, or a cancelled one",
     ],
 }
 
@@ -652,8 +658,8 @@ def check(tp: TouchPoint, row: MessageTemplate, *, master: bool | None = None) -
     # trip's when the whole order was cancelled (spec section 3, "unless the trigger is the
     # cancellation itself").
     cancellation = row.trigger in _CANCELLATIONS
-    if lead.status == lead.Status.LOST and not cancellation:
-        return "skip", "lead LOST"
+    if lead.is_closed and not cancellation:
+        return "skip", f"lead {lead.status.upper()}"
 
     if built_in and row.key == "review_request":
         held = _review_hold_reason(lead)
@@ -852,7 +858,7 @@ def payment_status(lead, *, preview: bool = False) -> dict[str, str]:
     def both(text: str) -> dict[str, str]:
         return {"sms": text, "email": text}
 
-    live = preview and lead.status != lead.Status.LOST
+    live = preview and not lead.is_closed
     back = money_back(getattr(lead, "payment", None), if_cancelled_now=live)
     if back.collected <= 0:
         if back.hold_released:
@@ -962,3 +968,35 @@ def refund_values(rows) -> dict[str, str]:
         "amount_refunded": _money(sum(row.amount for row in rows)),
         "card_label": card_text(first.card_brand, first.card_last4),
     }
+
+
+# --- the greeter ---------------------------------------------------------------------------
+
+GREETER_INFO = "greeter_info"
+
+
+def greeter_info(lead, trip=None) -> str:
+    """`{greeter_info}` for a message about this trip: the trip's own greeter, name and
+    mobile; with none, the order's greeters whose date is the trip's pickup date, joined with
+    "; ". Blank while nobody is assigned, and for a cancelled greeter."""
+    from apps.reservations import greeters
+
+    if trip is None:
+        return ""
+    found = [greeters.info_of(g) for g in trip.greeters.all() if g.cancelled_at is None]
+    if not found:
+        found = [
+            greeters.info_of(g)
+            for g in lead.greeters.all()
+            if g.reservation_id is None and g.service_date == trip.pickup_date
+        ]
+    return "; ".join(text for text in found if text)
+
+
+def fill_greeter_info(tp: TouchPoint, row: MessageTemplate, ctx: dict) -> None:
+    """Put `{greeter_info}` into `ctx` for a trip-level row whose wording uses it. The
+    greeter row's own value comes from its event (`TouchPoint.values`)."""
+    if tp.reservation is None or GREETER_INFO in (tp.values or {}):
+        return
+    if uses_field(row, GREETER_INFO):
+        ctx[GREETER_INFO] = greeter_info(tp.lead, tp.reservation)

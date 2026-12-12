@@ -1,11 +1,16 @@
 """Missing PO report (spec 2026-12-02 §8.3): booked orders on a PO-required billing group
-with no PO, so they can't be invoiced. A trip that has finished is the money stuck."""
+with no PO, so they can't be invoiced. A trip that has finished is the money stuck.
+
+An order-level greeter (spec 2026-12-11) is its own row beside its order's, dated on its own
+day, and never inside the order row's amount: it is invoiced on its own line.
+Its day passed (or cancelled with its money kept) is money stuck, as a finished trip is."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, time
 from decimal import Decimal
 
+from django.db.models import Prefetch
 from django.urls import reverse
 from django.utils import timezone
 
@@ -17,11 +22,13 @@ from apps.payments.reports import (
     default_order,
     earliest_live_trip,
     pickup_cell,
+    when_cell,
 )
 from apps.reports.format import money
 from apps.reports.ranges import DateRange
 from apps.reports.registry import Card, Column, Row
-from apps.reservations.models import Reservation
+from apps.reservations.greeters import person_of
+from apps.reservations.models import Greeter, Reservation
 
 from . import terms
 
@@ -44,6 +51,15 @@ _DONE_STATUSES = frozenset(
         Reservation.TripStatus.NO_SHOW,
     }
 )
+# The order's own greeters a row is made for: not refunded (`order_greeters` on the lead).
+_GREETERS = Prefetch(
+    "greeters",
+    queryset=Greeter.objects.filter(reservation__isnull=True, service_date__isnull=False)
+    .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
+    .select_related("invoice_line"),
+    to_attr="order_greeters",
+)
+ZERO = Decimal("0.00")
 DONE_LABEL = "Done, can't invoice"
 UPCOMING_LABEL = "Upcoming"
 
@@ -62,21 +78,40 @@ def _trips_text(done: int, upcoming: int) -> str:
     return f"{count_orders(total, 'trip')}: {done} done, {upcoming} upcoming"
 
 
+def _live_trips(lead: Lead) -> list[Reservation]:
+    return [r for r in lead.reservations.all() if r.trip_status != r.TripStatus.CANCELLED]
+
+
+def _order_total(lead: Lead) -> Decimal:
+    """Like `lead.quote_total` (gratuity included, reversed trips and greeters dropped) but
+    also without cancelled trips: the figure in the Order total column of every row."""
+    trips = sum(
+        (r.line_total for r in _live_trips(lead) if r.revenue_status != r.RevenueStatus.REVERSED),
+        ZERO,
+    )
+    return trips + sum((g.total for g in lead.order_greeters), ZERO)
+
+
+def _group_cell(lead: Lead, term_labels: dict[str, str]) -> str:
+    group = lead.billing_group
+    return " · ".join(
+        part
+        for part in (group.account.name, group.name, term_labels[group.effective_terms])
+        if part
+    )
+
+
 def _row(lead: Lead, trip: Reservation, today, term_labels: dict[str, str]) -> Row:
-    live = [r for r in lead.reservations.all() if r.trip_status != r.TripStatus.CANCELLED]
+    live = _live_trips(lead)
     done = [r for r in live if _is_done(r)]
     problem = bool(done)
-    # Like `lead.quote_total` (gratuity included, reversed trips dropped) but also without
-    # cancelled trips. Done rows count only the finished trips not on an invoice yet, at the
-    # `line_total` an invoice line and the Billing page use, so the split compares like with
-    # like.
+    # The trips only: each order greeter has its own row. Done rows count only the finished
+    # trips not on an invoice yet, at the `line_total` an invoice line and the Billing page
+    # use, so the split compares like with like.
     billable = [r for r in live if r.revenue_status != r.RevenueStatus.REVERSED]
-    total = sum((r.line_total for r in billable), Decimal("0.00"))
+    total = sum((r.line_total for r in billable), ZERO)
     amount = (
-        sum(
-            (r.line_total for r in billable if _is_done(r) and not _on_invoice(r)),
-            Decimal("0.00"),
-        )
+        sum((r.line_total for r in billable if _is_done(r) and not _on_invoice(r)), ZERO)
         if problem
         else total
     )
@@ -88,18 +123,14 @@ def _row(lead: Lead, trip: Reservation, today, term_labels: dict[str, str]) -> R
         id=str(lead.pk),
         cells={
             "order": f"{lead.quote_no} · {customer} · {money(amount, cents=True)}",
-            "group": " · ".join(
-                part
-                for part in (group.account.name, group.name, term_labels[group.effective_terms])
-                if part
-            ),
+            "group": _group_cell(lead, term_labels),
             "pickup": pickup_cell(trip),
             "status": status,
             "contact": lead.contact.name,
             "email": lead.contact.email or "",
             "invoice_email": group.invoice_email,
             "trips": _trips_text(len(done), len(live) - len(done)),
-            "order_total": money(total, cents=True),
+            "order_total": money(_order_total(lead), cents=True),
             # Dashboard card only (card_columns): not columns, so never on the page or export.
             "label": f"{lead.quote_no} · {customer}",
             "amount": money(amount),
@@ -123,9 +154,56 @@ def _row(lead: Lead, trip: Reservation, today, term_labels: dict[str, str]) -> R
     )
 
 
+def _greeter_row(lead: Lead, greeter: Greeter, today, term_labels) -> Row:
+    """An order-level greeter's own row: its day passed on the business calendar the order
+    rows use (or cancelled with its money kept) is done, at its total unless it is on an
+    invoice already."""
+    day = greeter.service_date
+    problem = greeter.cancelled_at is not None or day < today
+    on_invoice = getattr(greeter, "invoice_line", None) is not None
+    amount = ZERO if problem and on_invoice else greeter.total
+    customer = customer_name(lead)
+    status = DONE_LABEL if problem else UPCOMING_LABEL
+    person = person_of(greeter)
+    return Row(
+        id=f"greeter-{greeter.pk}",
+        cells={
+            "order": f"{lead.quote_no} · {customer} · {money(amount, cents=True)}",
+            "group": _group_cell(lead, term_labels),
+            "pickup": when_cell(day, greeter.start_time, greeter.zone_label),
+            "status": status,
+            "contact": lead.contact.name,
+            "email": lead.contact.email or "",
+            "invoice_email": lead.billing_group.invoice_email,
+            "trips": f"Greeter · {person['name']}" if person and person["name"] else "Greeter",
+            "order_total": money(_order_total(lead), cents=True),
+            # Dashboard card only (card_columns), as on the order's row.
+            "label": f"{lead.quote_no} · {customer}",
+            "amount": money(amount),
+            "pickup_day": day_label(day),
+        },
+        sort={
+            "order": lead.pk,
+            "label": f"{lead.quote_no} · {customer}",
+            "pickup": datetime.combine(day, greeter.start_time or time.min, tzinfo=greeter.zone),
+            "amount": amount,
+            "status": 0 if problem else 1,
+            "done_first": day if problem else None,
+        },
+        tags=frozenset({"problem" if problem else "ok"}),
+        problem=problem,
+        tone="danger" if problem else "quiet",
+        status=status,
+        pickup_date=day,
+        overdue=day < today,
+        url=reverse("order_detail", args=[lead.pk]),
+    )
+
+
 def missing_po_rows(rng: DateRange, now: datetime) -> list[Row]:
     """One row per booked order on a PO-required group with no PO whose earliest live trip
-    is in `rng`, in the default order. `today` is `now` on the business calendar."""
+    is in `rng`, and one per order-level greeter on such an order dated in `rng`, in the
+    default order. `today` is `now` on the business calendar."""
     today = timezone.localdate(now)
     leads = list(
         Lead.objects.filter(
@@ -133,15 +211,17 @@ def missing_po_rows(rng: DateRange, now: datetime) -> list[Row]:
         )
         .exclude(imported_history=True)
         .select_related("contact__company", "billing_group__account")
-        .prefetch_related("reservations__review", "reservations__invoice_line")
+        .prefetch_related("reservations__review", "reservations__invoice_line", _GREETERS)
     )
     term_labels = terms.labels(lead.billing_group.effective_terms for lead in leads)
     rows = []
     for lead in leads:
         trip = earliest_live_trip(lead)
-        if trip is None or not rng.contains(trip.pickup_date, today):
-            continue
-        rows.append(_row(lead, trip, today, term_labels))
+        if trip is not None and rng.contains(trip.pickup_date, today):
+            rows.append(_row(lead, trip, today, term_labels))
+        for greeter in lead.order_greeters:
+            if greeter.total > 0 and rng.contains(greeter.service_date, today):
+                rows.append(_greeter_row(lead, greeter, today, term_labels))
     rows.sort(key=default_order)
     return rows
 
@@ -155,7 +235,11 @@ def missing_po_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
     upcoming = [r for r in ordered if not r.problem]
 
     def total(group: list[Row]) -> Decimal:
-        return sum((r.sort["amount"] for r in group), Decimal("0.00"))
+        return sum((r.sort["amount"] for r in group), ZERO)
+
+    def orders(group: list[Row]) -> int:
+        """An order and its greeters' rows are one order."""
+        return len({r.sort["order"] for r in group})
 
     dates = [r.sort["done_first"] for r in done if r.sort["done_first"]]
     if dates:
@@ -164,10 +248,10 @@ def missing_po_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
         stat_text = "since the oldest finished trip, still no PO"
     elif done:
         # Finished trips with no pickup date: there is no age to show, so count the orders.
-        stat_value = str(len(done))
+        stat_value = str(orders(done))
         stat_text = (
             "finished order still without a PO"
-            if len(done) == 1
+            if orders(done) == 1
             else "finished orders still without a PO"
         )
     else:
@@ -186,8 +270,8 @@ def missing_po_card(rows: list[Row], rng: DateRange, now: datetime) -> Card:
         ),
         visual={
             "kind": "split",
-            "a": {"label": "Trips done", "amount": total(done), "orders": len(done)},
-            "b": {"label": "Upcoming", "amount": total(upcoming), "orders": len(upcoming)},
+            "a": {"label": "Trips done", "amount": total(done), "orders": orders(done)},
+            "b": {"label": "Upcoming", "amount": total(upcoming), "orders": orders(upcoming)},
         },
         rows=ordered[:3],
     )

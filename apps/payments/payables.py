@@ -1,10 +1,12 @@
-"""Affiliate payables (APC-61) — what we owe an affiliate for a farmed-out trip.
+"""Affiliate payables (APC-61) — what we owe an affiliate for a farmed-out trip, and a
+greeter's vendor for a greeter (spec 2026-12-11, "Greeter pay").
 
 Record only: nothing here moves money. The lifecycle is
 
 - **draft**: created when the order enters review (`ensure_payables`, from the task
   engine). `expected_amount` = the agreed payout + the affiliate's overtime, and follows
-  the trip review (`refresh_for_trip`) until approval.
+  the trip review (`refresh_for_trip`) until approval. A greeter's is created when its job
+  is done (`ensure_greeter_payables`), and its `expected_amount` follows its pay.
 - **approved**: needs an invoice amount on file, and a note when it differs from what we
   expected. Accrues the *invoice* amount — D Vendor Cost / C Vendor Payable — and freezes
   `expected_amount`.
@@ -19,9 +21,11 @@ engine closes `affiliate_payable_approved` / `affiliate_paid` off the status (se
 
 from __future__ import annotations
 
+from datetime import date, time
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.core.choices import Account
@@ -93,6 +97,51 @@ def ensure_payables(lead) -> list[AffiliatePayable]:
     return created
 
 
+def _greeters_due_pay(lead):
+    """The order's greeters whose job is done and who have a vendor, pay and no payable yet:
+    a trip-level one once its trip is processed, whoever covered it (not a plain
+    cancellation: nobody went out); an order-level one the day after its date in its own
+    zone. A refunded greeter (Reversed) never; a kept late cancel only while its pay is left
+    in place. Only a booked order's, and never a LimoAnywhere history order's (APC-146)."""
+    from apps.leads.models import Lead
+    from apps.reservations.models import Greeter, Reservation
+
+    if lead.status != Lead.Status.BOOKED or lead.imported_history:
+        return []
+    rows = (
+        Greeter.objects.filter(
+            Q(reservation__isnull=False, reservation__review__processed_at__isnull=False)
+            | Q(reservation__isnull=True, service_date__isnull=False),
+            lead=lead,
+            vendor__isnull=False,
+            pay_amount__gt=0,
+            payable__isnull=True,
+        )
+        .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
+        .exclude(reservation__trip_status=Reservation.TripStatus.CANCELLED)
+        .order_by("pk")
+    )
+    return [
+        g
+        for g in rows
+        if g.reservation_id is not None or g.service_date < timezone.localdate(timezone=g.zone)
+    ]
+
+
+def ensure_greeter_payables(lead) -> list[AffiliatePayable]:
+    """One payable per greeter whose job is done (`_greeters_due_pay`), its pay expected.
+    Idempotent (one per greeter); returns the rows it created. Its own trigger: the farm-out
+    ones (`ensure_payables`, `ensure_payable`) act only on a confirmed assignment."""
+    created = []
+    for greeter in _greeters_due_pay(lead):
+        payable, made = AffiliatePayable.objects.get_or_create(
+            greeter=greeter, defaults={"expected_amount": Decimal(greeter.pay_amount)}
+        )
+        if made:
+            created.append(payable)
+    return created
+
+
 def ensure_payable(trip) -> AffiliatePayable | None:
     """The trip's payable, made if missing (Trip Processing, APC-102): the active confirmed
     vendor assignment of a trip that ran or carries a charge — Done, No Show, Late Cancel
@@ -133,11 +182,38 @@ def refresh_for_trip(trip) -> AffiliatePayable | None:
     )
     if payable is None:
         return None
-    expected = expected_for(payable.assignment)
+    _refresh_expected(payable)
+    return payable
+
+
+def refresh_for_greeter(greeter) -> AffiliatePayable | None:
+    """Re-read a greeter's draft payable's expected amount after its pay changed."""
+    payable = (
+        AffiliatePayable.objects.filter(greeter=greeter, status=AffiliatePayable.Status.DRAFT)
+        .select_related("greeter")
+        .first()
+    )
+    if payable is None:
+        return None
+    _refresh_expected(payable)
+    return payable
+
+
+def _expected(payable: AffiliatePayable, *, config=None) -> Decimal:
+    """What we expect to pay: a greeter's pay, or the farm-out's payout and overtime."""
+    if payable.greeter_id:
+        return Decimal(payable.greeter.pay_amount or 0)
+    return expected_for(payable.assignment, config=config)
+
+
+def _refresh_expected(payable: AffiliatePayable) -> None:
+    """A draft's expected amount, read again (it stays as it was once approved)."""
+    if payable.status != AffiliatePayable.Status.DRAFT:
+        return
+    expected = _expected(payable)
     if expected != payable.expected_amount:
         payable.expected_amount = expected
         payable.save(update_fields=["expected_amount", "updated_at"])
-    return payable
 
 
 def _gate(user) -> None:
@@ -167,7 +243,10 @@ def record_invoice(
         if payable.invoice_received_at is None and (amount is not None or file is not None):
             payable.invoice_received_at = timezone.now()
         payable.save()
-    refresh_for_trip(payable.assignment.reservation)
+    if payable.greeter_id:
+        _refresh_expected(payable)
+    else:
+        refresh_for_trip(payable.trip)
     payable.refresh_from_db()
     return payable
 
@@ -182,9 +261,8 @@ def approve(payable: AffiliatePayable, *, user, note: str = "") -> AffiliatePaya
         if payable.status != AffiliatePayable.Status.DRAFT:
             raise PayableError("This payable is already approved.")
         if payable.invoice_amount is None:
-            raise PayableError("Enter the affiliate's invoice amount before approving.")
-        assignment = payable.assignment
-        payable.expected_amount = expected_for(assignment)
+            raise PayableError("Enter the vendor's invoice amount before approving.")
+        payable.expected_amount = _expected(payable)
         note = (note or "").strip()
         if payable.variance and not note:
             raise PayableError(
@@ -196,11 +274,12 @@ def approve(payable: AffiliatePayable, *, user, note: str = "") -> AffiliatePaya
         payable.approved_at = timezone.now()
         payable.save()
         amount = Decimal(payable.invoice_amount)
-        trip = assignment.reservation
+        lead = payable.lead
         if amount > ZERO:
             ledger.post_entry(
-                lead=trip.lead,
-                reservation=trip,
+                lead=lead,
+                reservation=payable.trip,
+                greeter=payable.greeter,
                 kind=JournalEntry.Kind.PAYABLE_ACCRUED,
                 lines=[
                     (Account.VENDOR_COST, amount, ZERO),
@@ -209,9 +288,9 @@ def approve(payable: AffiliatePayable, *, user, note: str = "") -> AffiliatePaya
                 idempotency_key=f"payable{payable.pk}-accrue",
                 source=JournalEntry.Source.MANUAL,
                 created_by=user,
-                memo=f"{assignment.vendor.name} invoice {payable.invoice_number}".strip(),
+                memo=f"{payable.vendor.name} invoice {payable.invoice_number}".strip(),
             )
-    tasks.sync(trip.lead)
+    tasks.sync(lead)
     return payable
 
 
@@ -236,11 +315,12 @@ def mark_paid(
         payable.paid_reference = (reference or "").strip()[:120]
         payable.save()
         amount = Decimal(payable.invoice_amount or 0)
-        trip = payable.assignment.reservation
+        lead = payable.lead
         if amount > ZERO:
             ledger.post_entry(
-                lead=trip.lead,
-                reservation=trip,
+                lead=lead,
+                reservation=payable.trip,
+                greeter=payable.greeter,
                 kind=JournalEntry.Kind.PAYABLE_PAID,
                 lines=[
                     (Account.VENDOR_PAYABLE, amount, ZERO),
@@ -253,24 +333,41 @@ def mark_paid(
                     f"Paid by {payable.get_paid_method_display()} {payable.paid_reference}"
                 ).strip(),
             )
-    tasks.sync(trip.lead)
+    tasks.sync(lead)
     return payable
 
 
 # --- reads -----------------------------------------------------------------------
 
 
+def service_day(payable: AffiliatePayable) -> tuple[date, time]:
+    """When the job was: the trip's pickup, or an order-level greeter's own date and start.
+    Unknown sorts last."""
+    trip = payable.trip
+    if trip is not None:
+        day, at = trip.pickup_date, trip.pickup_time
+    else:
+        day, at = payable.greeter.service_date, payable.greeter.start_time
+    return (day or date.max, at or time.min)
+
+
 def vendor_payables(vendor, stage: str = "") -> list[AffiliatePayable]:
     """A vendor's open payables — invoice missing, awaiting approval, or approved and
-    unpaid — optionally one stage only. Oldest trip first. APC-69 reuses this."""
+    unpaid — farm-outs and greeters alike, optionally one stage only. Oldest job first.
+    APC-69 reuses this."""
     rows = (
-        AffiliatePayable.objects.filter(assignment__vendor=vendor)
+        AffiliatePayable.objects.filter(Q(assignment__vendor=vendor) | Q(greeter__vendor=vendor))
         .exclude(status=AffiliatePayable.Status.PAID)
-        .select_related("assignment__reservation__lead__contact", "assignment__vendor")
-        .order_by("assignment__reservation__pickup_date", "assignment__reservation__pickup_time")
+        .select_related(
+            "assignment__reservation__lead__contact",
+            "assignment__vendor",
+            "greeter__reservation",
+            "greeter__lead__contact",
+            "greeter__vendor",
+        )
     )
     wanted = (stage,) if stage in OPEN_STAGES else OPEN_STAGES
-    return [p for p in rows if p.stage in wanted]
+    return sorted((p for p in rows if p.stage in wanted), key=lambda p: (service_day(p), p.pk))
 
 
 def payable_json(payable: AffiliatePayable, *, qbo_connected: bool | None = None) -> dict:

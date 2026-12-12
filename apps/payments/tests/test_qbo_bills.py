@@ -1467,7 +1467,7 @@ def test_with_no_start_date_no_bill_or_payment_goes_and_the_run_alerts_once():
     waiting = AffiliatePayable.objects.filter(qbo_sync_state=SyncState.ERROR)
     assert waiting.count() == 2
     assert waiting.first().qbo_sync_error == (
-        "Waiting: choose the start date for affiliate bills in Settings → QuickBooks."
+        "Waiting: choose the start date for vendor bills in Settings → QuickBooks."
     )
     assert AffiliatePayable.objects.get(invoice_number="INV-9").qbo_payment_sync_error.startswith(
         "Waiting: choose the start date"

@@ -13,6 +13,7 @@ from datetime import date, time, timedelta
 from decimal import Decimal
 
 from django.db.models import Prefetch, Q
+from django.urls import reverse
 from django.utils import timezone
 
 from apps.dispatch.selectors import coverage_prefetch
@@ -30,6 +31,13 @@ NEVER = (S.CANCELLED,)
 # scheduled end has passed means the status never arrived: the trip "needs a status".
 TERMINAL = (*SETTLE_STATUSES, *NEVER)
 DEFAULT_DAYS = 30  # the Processed view's window
+# Needs vendor bill narrowed to greeters' bills (Task 12): the Exceptions page's two greeter
+# lines land here, and each counts the same queryset the view lists. "greeter": no invoice
+# yet; "greeter_pending": approved and not yet paid.
+GREETER_KINDS = {
+    "greeter": "Greeter invoices missing",
+    "greeter_pending": "Greeter payments pending",
+}
 
 
 @dataclass
@@ -40,6 +48,12 @@ class Filters:
     date_to: date | None = None
 
     issues: bool = False  # only trips with an open issue (the exceptions drill-down)
+    kind: str = ""  # Needs vendor bill: "" for every bill, or one of GREETER_KINDS
+
+    @property
+    def greeter_stage(self) -> str:
+        """Which greeter bills the bills view lists: approved ones for the pending line."""
+        return "approved" if self.kind == "greeter_pending" else "missing"
 
     @classmethod
     def from_query(cls, query) -> Filters:
@@ -57,6 +71,7 @@ class Filters:
             date_from=date_from,
             date_to=date_to,
             issues=query.get("issues") == "1",
+            kind=query.get("kind") if query.get("kind") in GREETER_KINDS else "",
         )
 
 
@@ -681,8 +696,9 @@ def _take_cleaning_from_hold(trip, money, record) -> bool:
 
 
 def _after_lock(trip, user, *, keep_overtime_open: bool) -> None:
-    """Outside the lock: the books follow the trip, the payable exists, the review tasks
-    close. Each step is idempotent; a failure here never undoes the lock."""
+    """Outside the lock: the books follow the trip, the payables (the farm-out's and its
+    greeters') exist, the review tasks close. Each step is idempotent; a failure here never
+    undoes the lock."""
     import logging
 
     from apps.payments import holds, ledger, payables
@@ -699,6 +715,11 @@ def _after_lock(trip, user, *, keep_overtime_open: bool) -> None:
         payables.ensure_payable(trip)
     except Exception:  # noqa: BLE001
         log.exception("payable for processed trip %s failed", trip.pk)
+    try:
+        # Its greeters are paid whoever covered the trip (spec 2026-12-11, "Greeter pay").
+        payables.ensure_greeter_payables(trip.lead)
+    except Exception:  # noqa: BLE001 - the nightly revenue pass makes any this misses
+        log.exception("greeter payables for processed trip %s failed", trip.pk)
     try:
         # The last held trip processed lets the cleaning hold go (APC-95); the sweep
         # releases any this misses.
@@ -896,6 +917,92 @@ class VendorGroup:
         return self.trips[0].pickup_date if self.trips else None
 
 
+@dataclass
+class GreeterBill:
+    """A greeter's vendor bill waiting for its invoice, listed with its vendor's trips on
+    Needs vendor bill (Task 12). Reads like a trip row where the view sorts and sums."""
+
+    payable: object
+    is_greeter = True
+
+    @property
+    def greeter(self):
+        return self.payable.greeter
+
+    @property
+    def trip(self):
+        return self.greeter.reservation
+
+    @property
+    def lead(self):
+        return self.greeter.lead
+
+    @property
+    def pickup_date(self) -> date | None:
+        return self.trip.pickup_date if self.trip else self.greeter.service_date
+
+    @property
+    def pickup_time(self) -> time | None:
+        return self.trip.pickup_time if self.trip else self.greeter.start_time
+
+    @property
+    def label(self) -> str:
+        return f"Greeter: {self.greeter.person_name or 'unassigned'}"
+
+    @property
+    def approve_url(self) -> str:
+        """Where Approve and Mark paid live: the trip's pane, or the order page."""
+        if self.trip:
+            return f"{reverse('processing')}?view=processed&trip={self.trip.pk}"
+        return reverse("lead_detail", args=[self.lead.pk])
+
+
+def greeter_bill_queryset(
+    *, stage: str = "missing", vendor=None, q: str = "", date_from=None, date_to=None
+):
+    """Greeter vendor bills (`AffiliatePayable.greeter`) on an order that isn't imported
+    history, at one `stage`: "missing", no invoice on file yet and the order booked (what the
+    Exceptions page counts as greeter invoices missing), or "approved", approved and not yet
+    paid whatever the order's status since the money is owed (greeter payments pending).
+    Needs vendor bill lists the same rows. A greeter payable is only made once its job is
+    done (`payables.ensure_greeter_payables`), so none waits on processing. A refunded
+    (Reversed) greeter is owed no pay, so its bill never waits for an invoice; an approved
+    one stays pending, since approving it said the vendor is owed."""
+    from apps.payments.models import AffiliatePayable
+
+    qs = AffiliatePayable.objects.filter(greeter__isnull=False).exclude(
+        greeter__lead__imported_history=True
+    )
+    if stage == "approved":
+        qs = qs.filter(status=AffiliatePayable.Status.APPROVED)
+    else:
+        qs = qs.filter(
+            status=AffiliatePayable.Status.DRAFT,
+            invoice_amount__isnull=True,
+            greeter__lead__status="booked",
+        ).exclude(greeter__revenue_status=Reservation.RevenueStatus.REVERSED)
+    if vendor is not None:
+        qs = qs.filter(greeter__vendor=vendor)
+    if q:
+        found = Q(greeter__lead__contact__name__icontains=q) | Q(greeter__vendor__name__icontains=q)
+        pk = Reservation.pk_from_reference(q)
+        if pk is not None:
+            found |= Q(greeter__reservation_id=pk)
+        qs = qs.filter(found)
+    on_trip, on_order = "greeter__reservation__pickup_date", "greeter__service_date"
+    if date_from is not None:
+        qs = qs.filter(
+            Q(**{f"{on_trip}__gte": date_from})
+            | Q(greeter__reservation__isnull=True, **{f"{on_order}__gte": date_from})
+        )
+    if date_to is not None:
+        qs = qs.filter(
+            Q(**{f"{on_trip}__lte": date_to})
+            | Q(greeter__reservation__isnull=True, **{f"{on_order}__lte": date_to})
+        )
+    return qs
+
+
 def _bill_queryset(*, vendor=None, q: str = ""):
     """Processed trips on a booked order whose confirmed vendor has no invoice on file: the
     payable is missing (processing's `ensure_payable` failed, or predates it) or a draft
@@ -947,6 +1054,8 @@ def vendor_bills(filters: Filters, sort: str = "oldest") -> list[VendorGroup]:
     from apps.payments.models import AffiliatePayable
 
     qs = _bill_queryset(q=filters.q)
+    if filters.kind:
+        qs = qs.none()  # greeter bills only
     if filters.date_from is not None:
         qs = qs.filter(pickup_date__gte=filters.date_from)
     if filters.date_to is not None:
@@ -976,6 +1085,18 @@ def vendor_bills(filters: Filters, sort: str = "oldest") -> list[VendorGroup]:
                 continue
         trip.vendor = assignment.vendor
         groups.setdefault(trip.vendor.pk, VendorGroup(trip.vendor)).trips.append(trip)
+    # A greeter's bill sits with its vendor's trips, in date order (Task 12).
+    bills = greeter_bill_queryset(
+        stage=filters.greeter_stage,
+        q=filters.q,
+        date_from=filters.date_from,
+        date_to=filters.date_to,
+    ).select_related("greeter__vendor", "greeter__reservation", "greeter__lead__contact")
+    for payable in bills:
+        vendor = payable.greeter.vendor
+        groups.setdefault(vendor.pk, VendorGroup(vendor)).trips.append(GreeterBill(payable))
+    for group in groups.values():
+        group.trips.sort(key=lambda t: (t.pickup_date or date.max, t.pickup_time or time.max))
     out = list(groups.values())
     if sort == "vendor":
         return sorted(out, key=lambda g: g.vendor.name.casefold())
@@ -985,8 +1106,27 @@ def vendor_bills(filters: Filters, sort: str = "oldest") -> list[VendorGroup]:
 
 
 def vendor_bill_count() -> int:
-    """The tab's count: every trip waiting for a vendor bill (one query, no filters)."""
-    return _bill_queryset().count()
+    """The tab's count: every trip and greeter waiting for a vendor bill (two queries, no
+    filters)."""
+    return _bill_queryset().count() + greeter_bill_queryset().count()
+
+
+def greeter_kind_counts() -> dict[str, int]:
+    """Each greeter view's count, from the querysets the view lists (two queries)."""
+    return {
+        "greeter": greeter_bill_queryset().count(),
+        "greeter_pending": greeter_bill_queryset(stage="approved").count(),
+    }
+
+
+def vendor_has_bills(vendor, filters: Filters) -> bool:
+    """Whether `vendor` has a bill this view would list before its filters narrow it: the
+    search, the dates, and the greeter kind. When they hide all of it, the pane says the
+    filters did, not that nothing is waiting."""
+    if _bill_queryset(vendor=vendor).exists():
+        return True
+    stages = dict.fromkeys(("missing", filters.greeter_stage))
+    return any(greeter_bill_queryset(stage=s, vendor=vendor).exists() for s in stages)
 
 
 def vendor_bill_trip_ids(vendor) -> set[int]:

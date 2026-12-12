@@ -7,34 +7,25 @@ The Podium API call itself lives in `apps.integrations.podium`; these views stay
 from __future__ import annotations
 
 import json
-import logging
 from decimal import ROUND_HALF_UP
 
 from django.contrib.auth.decorators import login_required
 from django.db.models import Avg, Count, DecimalField, Q, QuerySet
 from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
-from apps.core import outbound
+from apps.contacts.models import Contact
 from apps.core.choices import Channel
-from apps.integrations import podium
-from apps.integrations.podium import PodiumAPIError, PodiumNotConnected
 from apps.leads.models import Lead
+from apps.reservations.greeters import ORDER_GREETERS
 
-from . import events, services
+from . import events, history, services
 from .models import Conversation, Message, Review
-from .sender import PODIUM_CHANNEL
 
-logger = logging.getLogger(__name__)
-
-# Podium calls the SMS channel "phone" — shared with apps.messaging.sender so the
-# mapping isn't duplicated (a divergent copy here is what caused SMS touch-points to be
-# silently rejected).
-CHANNEL_TYPE = PODIUM_CHANNEL
-CHANNEL_MODEL = {"sms": Message.Channel.SMS, "email": Message.Channel.EMAIL}
 # Live leads shown under a thread; older or extra ones sit behind "+N more".
 LEAD_RAIL_LIMIT = 5
 
@@ -141,7 +132,7 @@ def inbox(request):
         ).distinct()
         leads = list(
             live.select_related("payment")
-            .prefetch_related("reservations")
+            .prefetch_related("reservations", ORDER_GREETERS)
             .order_by("-id")[:LEAD_RAIL_LIMIT]
         )
         more_leads = rail.count() - len(leads)
@@ -165,54 +156,32 @@ def inbox(request):
     )
 
 
-@login_required
-@require_POST
-def inbox_send(request, pk: int) -> JsonResponse:
-    """Send an outbound SMS/email through Podium and record the Message row."""
-    conversation = get_object_or_404(Conversation.objects.select_related("contact"), pk=pk)
-    if not outbound.enabled():
-        return JsonResponse({"ok": False, "error": outbound.OFF_MESSAGE}, status=409)
+def composed(request: HttpRequest, contact: Contact) -> Message:
+    """Send what a composer posted (JSON `channel` and `body`) to ``contact``. Raises
+    `services.ComposeError`."""
     try:
         payload = json.loads(request.body or b"{}")
-    except (ValueError, TypeError):
-        return JsonResponse({"ok": False, "error": "Invalid JSON."}, status=400)
+    except (ValueError, TypeError) as exc:
+        raise services.ComposeError("Invalid JSON.") from exc
     if not isinstance(payload, dict):
-        return JsonResponse({"ok": False, "error": "Invalid payload."}, status=400)
-
-    channel = (payload.get("channel") or "").strip()
-    if not channel or channel not in CHANNEL_TYPE:
-        return JsonResponse({"ok": False, "error": "Channel must be 'sms' or 'email'."}, status=400)
-
-    body = (payload.get("body") or "").strip()
-    if not body:
-        return JsonResponse({"ok": False, "error": "Message body cannot be blank."}, status=400)
-
-    identifier = conversation.contact.phone if channel == "sms" else conversation.contact.email
-    if not identifier:
-        label = "phone number" if channel == "sms" else "email address"
-        return JsonResponse(
-            {"ok": False, "error": f"This contact has no {label} on file."}, status=400
-        )
-
-    try:
-        response = podium.send_message(
-            identifier=identifier, body=body, channel_type=CHANNEL_TYPE[channel]
-        )
-    except (PodiumAPIError, PodiumNotConnected) as exc:
-        logger.warning("inbox send to conversation %s refused: %s", conversation.pk, exc)
-        return JsonResponse({"ok": False, "error": podium.describe_error(str(exc))}, status=502)
-
-    uid = ""
-    if isinstance(response, dict):
-        uid = response.get("uid") or (response.get("data") or {}).get("uid") or ""
-
-    message = services.record_outbound(
-        conversation,
-        channel=CHANNEL_MODEL[channel],
-        body=body,
-        podium_message_uid=uid,
+        raise services.ComposeError("Invalid payload.")
+    return services.send_from_staff(
+        contact,
+        channel=(payload.get("channel") or "").strip(),
+        body=(payload.get("body") or "").strip(),
         sender_name=request.user.get_full_name() or request.user.username,
     )
+
+
+@login_required
+@require_POST
+def inbox_send(request: HttpRequest, pk: int) -> JsonResponse:
+    """Send an outbound SMS/email through Podium and record the Message row."""
+    conversation = get_object_or_404(Conversation.objects.select_related("contact"), pk=pk)
+    try:
+        message = composed(request, conversation.contact)
+    except services.ComposeError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
     return JsonResponse(
         {
             "ok": True,
@@ -225,6 +194,22 @@ def inbox_send(request, pk: int) -> JsonResponse:
             },
         }
     )
+
+
+@login_required
+@require_POST
+def lead_message_send(request: HttpRequest, lead_pk: int) -> JsonResponse:
+    """Text or email an order's customer from its own page. Answers with the order's
+    messages, redrawn."""
+    lead = get_object_or_404(Lead.objects.select_related("contact"), pk=lead_pk)
+    try:
+        composed(request, lead.contact)
+    except services.ComposeError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    html = render_to_string(
+        "orders/_message_rows.html", {"message_history": history.for_lead(lead)}, request
+    )
+    return JsonResponse({"ok": True, "html": html})
 
 
 @login_required

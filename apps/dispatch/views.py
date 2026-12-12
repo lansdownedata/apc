@@ -220,6 +220,7 @@ def _cancel_flow(user, trip: Reservation) -> dict:
             "url": reverse("order_cancel_refund", args=[lead.pk]),
             "quote": lead.quote_no,
             "trips": payment_services.cancel_options(lead, user),
+            "goes_wholly": payment_services._goes_wholly(lead),
             "preselect": trip.pk,
         }
     return {"kind": ""}
@@ -400,7 +401,8 @@ def assign_panel(request: HttpRequest, pk: int) -> HttpResponse:
                 queryset=Stop.objects.select_related(
                     "airline", "airport", "flight", "flight__airport", "flight__airline"
                 ).order_by("sequence"),
-            )
+            ),
+            "greeters",
         ),
         pk=pk,
     )
@@ -410,10 +412,19 @@ def assign_panel(request: HttpRequest, pk: int) -> HttpResponse:
     checklist = task_selectors.checklist_for_trip(trip)
     coverage = coverage_context(trip, search=request.GET.get("q", ""))
     status = _status_control(request.user, trip, coverage["assignment"])
+    # The money box: the trip's greeters' pay and the margin, read once from the greeters
+    # prefetched above (the assignment's own trip would read them again).
+    assignment = coverage["assignment"]
+    margin = None
+    if assignment is not None and assignment.reservation_id == trip.pk:
+        assignment.reservation = trip
+        margin = assignment.margin
     return render(
         request,
         "dispatch/_assign_panel.html",
         {
+            "greeter_pay": trip.greeter_pay,
+            "margin": margin,
             "checklist": checklist,
             # The coverage half is the shared fragment's own context — one source, so the
             # drawer and the editor cannot drift apart again (APC-48).

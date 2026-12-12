@@ -12,6 +12,7 @@ from apps.core.choices import Channel
 from apps.core.clock import staff_clock
 from apps.core.phone import to_e164
 from apps.leads.models import Lead, ServiceType
+from apps.messaging import events
 from apps.notifications.models import Notification
 from apps.reservations.flights import link_flights
 from apps.reservations.models import Reservation, Stop, position_type
@@ -110,6 +111,9 @@ def create_lead_from_booking(data: dict) -> Lead:
         title=f"New website booking: {contact.name}",
         detail=service_type.name if (service_type := data.get("service_type")) else "",
     )
+    # The Welcome only: a website lead is not chased until it is quoted (client, 2026-12-12).
+    # A wedding hears back at once from its details email instead.
+    events.emit("lead_created", lead, without={"tp2_lead_followup"})
     return lead
 
 

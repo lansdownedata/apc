@@ -1,17 +1,22 @@
-"""Customer invoices (APC-106): pure helpers for due dates and the QuickBooks line text."""
+"""Customer invoices (APC-106): pure helpers for due dates and the QuickBooks line text. A
+greeter is a line of its own (spec 2026-12-11): a trip's after its trip, an order's after the
+trips."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Prefetch, Q
+from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.utils import timezone
 
-from apps.reservations.models import Reservation, Stop
-from apps.reservations.processing import _day, _short, _with_route
+from apps.reservations import greeters as greeters_module
+from apps.reservations.models import Greeter, Reservation, Stop
+from apps.reservations.processing import TERMINAL, _day, _short, _with_route
 
 from . import qbo_sync
 from . import terms as terms_module
@@ -35,8 +40,38 @@ def due_date(invoice_date: date, terms: str) -> date:
 
 
 def trip_figure(trip) -> Decimal:
-    """The trip's price before gratuity: discounted base + overtime + extras."""
-    return trip.discounted_base + trip.overtime_amount + trip.extras_total
+    """The trip's price before gratuity: discounted base + overtime + extras, less its
+    greeters, which are their own lines (`trip_greeters`). `trip.greeters` should be
+    prefetched."""
+    return trip.discounted_base + trip.overtime_amount + trip.extras_total - trip.greeter_total
+
+
+def trip_greeters(trip) -> list[Greeter]:
+    """The trip's greeters that are their own invoice lines, after the trip's: priced above
+    $0 (a free one is left off). A trip's greeter is never cancelled or reversed on its own,
+    it goes with its trip. Reads a prefetched `trip.greeters` without a query."""
+    return [g for g in trip.greeters.all() if g.total > 0]
+
+
+def greeter_day(greeter: Greeter) -> date | None:
+    """The day the greeter meets, as its own zone reads it: its trip's pickup date, or an
+    order greeter's own date."""
+    if greeter.reservation_id is not None:
+        return greeter.reservation.pickup_date
+    return greeter.service_date
+
+
+def greeter_line_description(greeter: Greeter) -> str:
+    """ "Greeter · Tue Dec 1 · Ana Diaz": the person only while there is one to name
+    (`greeters.person_of`: assigned, not cancelled)."""
+    day = greeter_day(greeter)
+    person = greeters_module.person_of(greeter)
+    parts = [
+        "Greeter",
+        day.strftime("%a %b %-d") if day else "",
+        person["name"] if person else "",
+    ]
+    return " \u00b7 ".join(part for part in parts if part)
 
 
 def _money(amount: Decimal) -> str:
@@ -67,16 +102,23 @@ def _kind(trip) -> str:
     return kind
 
 
-def line_description(trip) -> str:
-    """The two-line invoice description for one trip. `trip.stops` should be prefetched
-    (`order_by("sequence")`) so this adds no queries."""
-    stops = list(trip.stops.all())
+def line_head(trip) -> str:
+    """The description's first line: "Trip #APC-600412 · Hourly, 4 hrs · Tue Dec 1 · Sedan".
+    No money, so it reads neither the greeters nor the stops."""
     head = [
         f"Trip #{trip.reference}",
         _kind(trip),
         trip.pickup_date.strftime("%a %b %-d") if trip.pickup_date else "",
         trip.vehicle.name if trip.vehicle else "",
     ]
+    return " · ".join(part for part in head if part)
+
+
+def line_description(trip) -> str:
+    """The two-line invoice description for one trip, its greeters left to their own lines.
+    `trip.stops` (`order_by("sequence")`) and `trip.greeters` should be prefetched so this adds
+    no queries."""
+    stops = list(trip.stops.all())
     figure = f"Trip {_money(trip_figure(trip))}"
     discount = trip.subtotal - trip.discounted_base
     if discount > 0:
@@ -89,8 +131,9 @@ def line_description(trip) -> str:
         if stops
         else ""
     )
-    tail = [route, figure, gratuity, f"Total {_money(trip.line_total)}"]
-    return "\n".join(" · ".join(part for part in line if part) for line in (head, tail))
+    total, _ = _split(trip.line_total, trip_greeters(trip))
+    tail = [route, figure, gratuity, f"Total {_money(total)}"]
+    return "\n".join((line_head(trip), " · ".join(part for part in tail if part)))
 
 
 # --- selectors -----------------------------------------------------------------------------
@@ -115,6 +158,8 @@ class BillingFilters:
 class GroupRow:
     group: AccountGroup
     trips: list[Reservation] = field(default_factory=list)
+    # The order-level greeters ready to bill (a trip's own ride on its trip).
+    greeters: list[Greeter] = field(default_factory=list)
     total: Decimal = Decimal("0")
     # "Net 30": the group's own terms, else its account's. `ready_accounts` passes it in,
     # resolved once per distinct term; built alone, the row resolves its own.
@@ -133,14 +178,46 @@ class AccountRow:
 
 
 def billable_amount(trip: Reservation) -> Decimal:
-    """What the invoice bills for the trip: its total, less its share of what the order paid
-    in LimoAnywhere before it came in (APC-146). Only such an order reads the share."""
+    """What the invoice bills for the trip, its greeters' lines included: its total, less its
+    share of what the order paid in LimoAnywhere before it came in (APC-146). Only such an
+    order reads the share."""
     if not trip.lead.paid_outside_amount:
         return trip.line_total
     from apps.payments import trip_money
 
     share = trip_money.allocation(trip.lead).get(trip.pk, Decimal("0"))
     return max(trip.line_total - share, Decimal("0"))
+
+
+def _split(amount: Decimal, greeters: list[Greeter]) -> tuple[Decimal, list[tuple]]:
+    """`amount` (a trip's figure, never below 0) shared out: each greeter in turn takes its
+    total, or what is left of it; the trip keeps the remainder. A reduction (a credit bigger
+    than the trip, money paid outside) comes off the trip's part first, so no part is ever
+    negative and the parts add up to `amount` exactly. A greeter may take $0.00."""
+    left = amount
+    parts = []
+    for greeter in greeters:
+        take = min(greeter.total, left)
+        left -= take
+        parts.append((greeter, take))
+    return left, parts
+
+
+def split_trip(trip: Reservation) -> tuple[Decimal, list[tuple[Greeter, Decimal]]]:
+    """The trip's invoice lines: its own amount and `(greeter, amount)` for each of its
+    greeters (`trip_greeters`), adding up to `billable_amount` to the cent."""
+    return _split(billable_amount(trip), trip_greeters(trip))
+
+
+def greeter_amount(greeter: Greeter) -> Decimal:
+    """An order-level greeter's line: its total, less its share of what the order paid in
+    LimoAnywhere (APC-146), as a trip's is. A trip's greeter bills its whole total."""
+    if greeter.reservation_id is not None or not greeter.lead.paid_outside_amount:
+        return greeter.total
+    from apps.payments import trip_money
+
+    share = trip_money.greeter_allocation(greeter.lead).get(greeter.pk, Decimal("0"))
+    return max(greeter.total - share, Decimal("0"))
 
 
 def ready_queryset(filters: BillingFilters):
@@ -156,7 +233,10 @@ def ready_queryset(filters: BillingFilters):
         )
         .exclude(lead__imported_history=True)
         .select_related("lead__contact", "lead__billing_group__account", "vehicle", "review")
-        .prefetch_related(Prefetch("stops", queryset=Stop.objects.order_by("sequence")))
+        .prefetch_related(
+            Prefetch("stops", queryset=Stop.objects.order_by("sequence")),
+            Prefetch("greeters", queryset=Greeter.objects.order_by("pk")),
+        )
         .order_by("pickup_date", "pickup_time", "pk")
     )
     if filters.date_from is not None:
@@ -172,24 +252,121 @@ def ready_queryset(filters: BillingFilters):
     return qs
 
 
+def _ready_greeter_rows(filters: BillingFilters):
+    """Order-level greeters that may be ready, by what SQL can say: on a booked order billed
+    to an account (not a LimoAnywhere history one, as for trips), not refunded, not on an
+    invoice, not priced at $0, dated no later than today anywhere, with no trip on the order
+    still to come anywhere (not over and undated, or dated after today anywhere), so the
+    Billing badge never loads a row that can't be ready. `_is_ready` decides the rest. Each
+    carries its order's trips, prefetched."""
+    cut = (timezone.now() + timedelta(days=1)).date()
+    to_come = (
+        Reservation.objects.filter(lead=OuterRef("lead"))
+        .exclude(trip_status__in=TERMINAL)
+        .filter(Q(pickup_date__isnull=True) | Q(pickup_date__gt=cut))
+    )
+    unpriced = Q(pricing=Greeter.Pricing.FIXED, amount__lte=0) | Q(
+        Q(rate__lte=0) | Q(hours__lte=0), pricing=Greeter.Pricing.HOURLY
+    )
+    qs = (
+        Greeter.objects.filter(
+            reservation__isnull=True,
+            lead__status="booked",
+            lead__billing_group__isnull=False,
+            invoice_line__isnull=True,
+            service_date__isnull=False,
+            service_date__lt=cut,
+        )
+        .exclude(lead__imported_history=True)
+        .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
+        .exclude(unpriced)
+        .exclude(Exists(to_come))
+        .select_related("lead__contact", "lead__billing_group__account")
+        .prefetch_related("lead__reservations")
+        .order_by("service_date", "start_time", "pk")
+    )
+    if filters.date_from is not None:
+        qs = qs.filter(service_date__gte=filters.date_from)
+    if filters.date_to is not None:
+        qs = qs.filter(service_date__lte=filters.date_to)
+    if filters.q:
+        found = Q(lead__contact__name__icontains=filters.q)
+        pk = Reservation.pk_from_reference(filters.q)
+        if pk is not None:
+            found |= Q(lead_id__in=Reservation.objects.filter(pk=pk).values("lead_id"))
+        qs = qs.filter(found)
+    return qs
+
+
+def _local_today(zone, now: datetime) -> date:
+    return now.astimezone(zone).date()
+
+
+def _trip_over(trip: Reservation, now: datetime) -> bool:
+    """In a terminal status (`processing.TERMINAL`: it ran, or was cancelled), or past its
+    pickup date in its own zone."""
+    if trip.trip_status in TERMINAL:
+        return True
+    if trip.pickup_date is None:
+        return False
+    zone = ZoneInfo(trip.pickup_timezone or settings.TIME_ZONE)
+    return trip.pickup_date < _local_today(zone, now)
+
+
+def _is_ready(greeter: Greeter, now: datetime) -> bool:
+    """An order greeter is ready to bill once it is priced above $0, its date has passed in
+    its own zone, and every trip on its order is over (`_trip_over`). Reads the order's
+    prefetched trips."""
+    if greeter.total <= 0 or greeter.service_date is None:
+        return False
+    if greeter.service_date >= _local_today(greeter.zone, now):
+        return False
+    return all(_trip_over(trip, now) for trip in greeter.lead.reservations.all())
+
+
+def ready_greeters(filters: BillingFilters, group: AccountGroup | None = None) -> list[Greeter]:
+    """Order-level greeters ready to invoice (`_is_ready`), in date order: two queries
+    however many there are."""
+    qs = _ready_greeter_rows(filters)
+    if group is not None:
+        qs = qs.filter(lead__billing_group=group)
+    now = timezone.now()
+    return [g for g in qs if _is_ready(g, now)]
+
+
+def group_ready_greeters(group: AccountGroup, filters: BillingFilters) -> list[Greeter]:
+    return ready_greeters(filters, group)
+
+
 def ready_accounts(filters: BillingFilters) -> list[AccountRow]:
-    """Ready trips grouped account > group in Python after one trip query (accounts and
-    groups by name; trips in pickup order)."""
+    """Ready trips and order greeters grouped account > group in Python after one query each
+    (accounts and groups by name; trips in pickup order, then greeters by date)."""
     accounts: dict[int, AccountRow] = {}
     groups: dict[int, GroupRow] = {}
     trips = _with_route(list(ready_queryset(filters)))
+    greeters = ready_greeters(filters)
     # Every group's label in one batch, not a lookup per group (APC-96).
-    labels = terms_module.labels(t.lead.billing_group.effective_terms for t in trips)
-    for trip in trips:
-        group = trip.lead.billing_group
+    labels = terms_module.labels(
+        item.lead.billing_group.effective_terms for item in [*trips, *greeters]
+    )
+
+    def row_for(group: AccountGroup) -> GroupRow:
         row = groups.get(group.pk)
         if row is None:
             label = labels[group.effective_terms]
             row = groups[group.pk] = GroupRow(group=group, terms_label=label)
             account = group.account
             accounts.setdefault(account.pk, AccountRow(account=account)).groups.append(row)
+        return row
+
+    for trip in trips:
+        row = row_for(trip.lead.billing_group)
         row.trips.append(trip)
         row.total += billable_amount(trip)
+    for greeter in greeters:
+        row = row_for(greeter.lead.billing_group)
+        row.greeters.append(greeter)
+        row.total += greeter_amount(greeter)
     result = sorted(accounts.values(), key=lambda a: a.account.name.lower())
     for account in result:
         account.groups.sort(key=lambda g: g.group.name.lower())
@@ -198,7 +375,8 @@ def ready_accounts(filters: BillingFilters) -> list[AccountRow]:
 
 
 def ready_count() -> int:
-    return ready_queryset(BillingFilters()).count()
+    """Trips and order greeters ready to invoice: the Billing badge."""
+    return ready_queryset(BillingFilters()).count() + len(ready_greeters(BillingFilters()))
 
 
 def group_ready_trips(group: AccountGroup, filters: BillingFilters) -> list[Reservation]:
@@ -245,6 +423,18 @@ def _lock_ready(group: AccountGroup, trip_ids: set[int]) -> list[Reservation]:
     )
 
 
+def _lock_ready_greeters(group: AccountGroup, greeter_ids: set[int]) -> list[Greeter]:
+    """Lock the requested order greeters that are still ready (`_is_ready`) and billed to
+    `group`, as `_lock_ready` does for trips."""
+    now = timezone.now()
+    rows = (
+        _ready_greeter_rows(BillingFilters())
+        .select_for_update(of=("self",))
+        .filter(pk__in=greeter_ids, lead__billing_group=group)
+    )
+    return [g for g in rows if _is_ready(g, now)]
+
+
 def _fill_order_pos(leads, po: str) -> int:
     """Write the invoice's PO onto each order that has none (never over one already set).
     Returns how many orders were updated. A blank PO writes nothing (spec 8.3)."""
@@ -261,63 +451,103 @@ def _fill_order_pos(leads, po: str) -> int:
     return done
 
 
+def _lines(trips: list[Reservation], greeters: list[Greeter]) -> list[dict]:
+    """The invoice's lines in order: each trip, its own greeters after it, then the order
+    greeters by date. A trip's lines add up to its `billable_amount` to the cent and none is
+    negative (`split_trip`)."""
+    lines = []
+    for trip in trips:
+        own, parts = split_trip(trip)
+        lines.append({"reservation": trip, "description": line_description(trip), "amount": own})
+        for greeter, amount in parts:
+            greeter.reservation = trip  # its day is the trip's, already loaded
+            lines.append(
+                {
+                    "greeter": greeter,
+                    "description": greeter_line_description(greeter),
+                    "amount": amount,
+                }
+            )
+    for greeter in greeters:
+        lines.append(
+            {
+                "greeter": greeter,
+                "description": greeter_line_description(greeter),
+                "amount": greeter_amount(greeter),
+            }
+        )
+    return lines
+
+
+def _already_on(line: dict) -> InvoiceError:
+    """The refusal when a trip or greeter was invoiced while this one was being made."""
+    if "reservation" in line:
+        trip = line["reservation"]
+        existing = InvoiceLine.objects.select_related("invoice").get(reservation=trip)
+        return InvoiceError(f"Trip #{trip.reference} is already on {existing.invoice.label}")
+    existing = InvoiceLine.objects.select_related("invoice").get(greeter=line["greeter"])
+    return InvoiceError(f"{line['description']} is already on {existing.invoice.label}")
+
+
 def create_invoice(
     group: AccountGroup,
     trip_ids: list[int],
     *,
+    greeter_ids: list[int] = (),
     invoice_date: date,
     po_number: str,
     memo: str,
     user,
 ) -> Invoice:
-    """Freeze the chosen trips onto one open invoice: each line keeps the trip's text and
-    `line_total` as of now, so later price edits never move it. Posts nothing to the ledger."""
+    """Freeze the chosen trips and order greeters onto one open invoice: each line keeps its
+    text and amount as of now, so later price edits never move it. A trip brings its own
+    greeters as lines of their own. Posts nothing to the ledger."""
     wanted = set(trip_ids)
-    if not wanted:
-        raise InvoiceError("Pick at least one trip.")
+    wanted_greeters = set(greeter_ids)
+    if not wanted and not wanted_greeters:
+        raise InvoiceError("Pick at least one trip or greeter.")
     with transaction.atomic():
-        trips = _lock_ready(group, wanted)
+        trips = _lock_ready(group, wanted) if wanted else []
         if len(trips) != len(wanted):
             raise InvoiceError(
                 "Pick trips that are processed, billed to this group and not yet invoiced."
             )
+        greeters = _lock_ready_greeters(group, wanted_greeters) if wanted_greeters else []
+        if len(greeters) != len(wanted_greeters):
+            raise InvoiceError(
+                "Pick greeters that are ready to bill, billed to this group and not yet invoiced."
+            )
         trips = _with_route(trips)
-        po = (po_number or "").strip()[:64] or (trips[0].lead.po_number or "").strip()[:64]
+        leads = [item.lead for item in [*trips, *greeters]]
+        po = (po_number or "").strip()[:64] or (leads[0].po_number or "").strip()[:64]
         if group.po_required and not po:
             raise InvoiceError("This group needs a PO number.")
+        lines = _lines(trips, greeters)
         invoice = Invoice.objects.create(
             group=group,
             invoice_date=invoice_date,
             due_date=due_date(invoice_date, group.effective_terms),
             po_number=po,
             memo=(memo or "").strip()[:255],
-            total=sum((billable_amount(t) for t in trips), Decimal("0")),
+            total=sum((line["amount"] for line in lines), Decimal("0")),
             created_by=user,
         )
-        for trip in trips:
+        for line in lines:
             try:
                 with transaction.atomic():
-                    InvoiceLine.objects.create(
-                        invoice=invoice,
-                        reservation=trip,
-                        description=line_description(trip),
-                        amount=billable_amount(trip),
-                    )
+                    InvoiceLine.objects.create(invoice=invoice, **line)
             except IntegrityError:
-                existing = InvoiceLine.objects.select_related("invoice").get(reservation=trip)
-                raise InvoiceError(
-                    f"Trip #{trip.reference} is already on {existing.invoice.label}"
-                ) from None
-        _fill_order_pos((t.lead for t in trips), po)
+                raise _already_on(line) from None
+        _fill_order_pos(leads, po)
     return invoice
 
 
 def void_invoice(invoice: Invoice, *, reason: str, user) -> Invoice:
-    """Void an invoice: its lines go, so the trips are ready to invoice again. One that is in
-    QuickBooks (or whose create is in flight right now, and may land) is queued for the
-    QuickBooks void, which the hourly sync or a Retry sends (APC-107). One in this company's
-    books inside a closed period is refused; one never sent there may still be voided here
-    (APC-109)."""
+    """Void an invoice: its lines go, so the trips and greeters are ready to invoice again.
+    One that is in QuickBooks (or whose create is in flight right now, and may land) is queued
+    for the QuickBooks void, which the hourly sync or a Retry sends (APC-107). One in this
+    company's books inside a closed period is refused; one never sent there may still be
+    voided here (APC-109)."""
     reason = (reason or "").strip()
     if not reason:
         raise InvoiceError("Say why the invoice is voided.")
@@ -459,17 +689,38 @@ def edit_invoice(
             invoice.qbo_sync_error = ""
         invoice.save()
         _fill_order_pos(
-            (line.reservation.lead for line in invoice.lines.select_related("reservation__lead")),
+            (
+                line.lead
+                for line in invoice.lines.select_related("reservation__lead", "greeter__lead")
+            ),
             po,
         )
     return invoice
 
 
+def _refuse_greeters_with_trips_to_come(greeter_ids: list[int]) -> None:
+    """An order greeter is billed only once its order's trips are over (`_is_ready`): one
+    whose order gained a trip since it was invoiced can't go on the replacement yet."""
+    now = timezone.now()
+    rows = (
+        Greeter.objects.filter(pk__in=greeter_ids)
+        .select_related("lead")
+        .prefetch_related("lead__reservations")
+    )
+    for greeter in rows:
+        if not all(_trip_over(trip, now) for trip in greeter.lead.reservations.all()):
+            raise InvoiceError(
+                f"Order {greeter.lead.quote_no} now has a trip still to come, so its greeter "
+                "can't go on a new invoice until that trip is over. Void this invoice instead."
+            )
+
+
 def void_and_replace(
     invoice: Invoice, *, reason: str, invoice_date: date, po_number: str, memo: str, user
 ) -> Invoice:
-    """Void an open invoice and issue a new one from the same trips, all or nothing: if the
-    new invoice is refused the old one stays open. The old invoice points at its replacement;
+    """Void an open invoice and issue a new one from the same trips and order greeters (each
+    trip brings its own greeters again), all or nothing: if the new invoice is refused the old
+    one stays open. The old invoice points at its replacement;
     the void queues the QuickBooks void when the old one is there (APC-109). The PO is the one
     entered: a blank clears it (`create_invoice` then takes the order's, or refuses when the
     group needs one)."""
@@ -486,11 +737,20 @@ def void_and_replace(
             raise InvoiceError(CLOSED_PERIOD_MESSAGE)
         if _in_quickbooks(old):
             _refuse_before_start(invoice_date)
-        trip_ids = list(old.lines.values_list("reservation_id", flat=True))
+        trip_ids = list(
+            old.lines.filter(reservation__isnull=False).values_list("reservation_id", flat=True)
+        )
+        greeter_ids = list(
+            old.lines.filter(greeter__reservation__isnull=True)
+            .exclude(greeter=None)
+            .values_list("greeter_id", flat=True)
+        )
+        _refuse_greeters_with_trips_to_come(greeter_ids)
         old = void_invoice(old, reason=reason, user=user)
         new = create_invoice(
             old.group,
             trip_ids,
+            greeter_ids=greeter_ids,
             invoice_date=invoice_date,
             po_number=po,
             memo=memo or f"Replaces {old.label}",

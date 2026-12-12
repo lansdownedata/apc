@@ -1,0 +1,20 @@
+{% load json_filters humanize %}
+{% comment %}
+  One greeter's vendor bill (Task 12): who it is for and who is paid, over the same payable
+  panel and actions a farm-out payable has (components/payable_panel.html, payableRow in
+  app.js). `b` is one row of greeter_views.greeter_bills; reads can_pay and paid_methods.
+{% endcomment %}
+<div data-greeter-payable="{{ b.payable.pk }}"
+     x-data="payableRow({
+       payable: {{ b.state|json_attr }},
+       methodId: '{{ b.method_id }}',
+       urls: { invoice: '{% url 'payable_invoice' b.payable.pk %}', approve: '{% url 'payable_approve' b.payable.pk %}', paid: '{% url 'payable_paid' b.payable.pk %}' }
+     })">
+  <div class="flex items-baseline gap-2 mb-2 text-[13px]">
+    <span class="font-semibold text-ink truncate">{{ b.label }}</span>
+    <span class="text-[12px] text-muted truncate">{{ b.greeter.vendor.name }}</span>
+    <span class="ml-auto shrink-0 text-[12px] text-muted num">Expected <span class="font-semibold text-ink" x-text="'$' + payable.expected">${{ b.payable.expected_amount|floatformat:2|intcomma }}</span></span>
+  </div>
+  {% include "components/payable_panel.html" with invoice_form=b.invoice_form method_id=b.method_id %}
+  <p x-show="error" x-cloak x-text="error" role="alert" class="mt-2 text-[12px] text-rose-600"></p>
+</div>
