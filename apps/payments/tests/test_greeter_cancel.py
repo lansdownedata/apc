@@ -1058,21 +1058,65 @@ def test_restoring_without_charging_leaves_the_greeters_refund_owed(_no_la):
     assert services.remaining_balance(_fresh(plan.lead)) == Decimal("400.00")
 
 
-def test_a_recognised_greeter_comes_back_recognised(_no_la):
+BOOKED_ALREADY = "This greeter's revenue was already booked. Add the greeter again instead."
+
+
+def _recognised_then_cancelled():
+    """$300 trip and $100 greeter, $400 paid; the greeter's revenue booked, then both
+    cancelled with the order."""
     plan = _card(_plan("400.00"))
     a = _trip(plan.lead, "300.00", days=3)
     g = _greeter(plan.lead, "100.00", days=4)
-    when = timezone.now()
-    Greeter.objects.filter(pk=g.pk).update(recognized_at=when)
+    Greeter.objects.filter(pk=g.pk).update(recognized_at=timezone.now())
     with _refunds():
         services.cancel_trips(plan.lead, [a], user=_admin(), reason="x")
+    a.refresh_from_db(), g.refresh_from_db()
+    return plan, a, g
 
-    with _charges():
-        services.restore_trip(_fresh(plan.lead), a, user=_admin(), charge=True, greeter_ids=[g.pk])
 
+@pytest.mark.parametrize("charge", [True, False], ids=["charge", "leave-owed"])
+def test_a_recognised_greeter_cannot_be_restored(_no_la, charge):
+    plan, a, g = _recognised_then_cancelled()
+
+    with (
+        patch.object(stripe.PaymentIntent, "create") as create,
+        pytest.raises(services.PaymentError, match=BOOKED_ALREADY),
+    ):
+        services.restore_trip(
+            _fresh(plan.lead), a, user=_admin(), charge=charge, greeter_ids=[g.pk]
+        )
+
+    # Refused before any money moves: nothing is charged and nothing comes back.
+    create.assert_not_called()
+    a.refresh_from_db(), g.refresh_from_db()
+    assert a.trip_status == Reservation.TripStatus.CANCELLED
+    assert g.cancelled_at is not None
+    assert g.revenue_status == Reservation.RevenueStatus.REVERSED
+    assert _fresh(plan.lead).status == Lead.Status.LOST
+
+
+def test_the_restore_dialog_offers_a_recognised_greeter_disabled_and_charges_without_it(_no_la):
+    plan, a, g = _recognised_then_cancelled()
+
+    row = services.restore_options(_fresh(plan.lead), _admin())[a.pk]
+
+    (item,) = row["greeters"]
+    assert item["pk"] == g.pk and item["blocked"] == BOOKED_ALREADY
+    # The charge-back figure is the trip's alone.
+    assert row["amount"] == "300.00"
+
+    with _charges() as create:
+        result = services.restore_trip(_fresh(plan.lead), a, user=_admin(), charge=True)
+    assert result.charged == Decimal("300.00") and result.greeters == []
+    assert create.call_args.kwargs["amount"] == 30000
     g.refresh_from_db()
-    assert g.revenue_status == Reservation.RevenueStatus.RECOGNIZED
-    assert g.recognized_at == when
+    assert g.cancelled_at is not None
+
+
+def test_a_greeter_cancelled_before_its_revenue_was_booked_is_not_blocked(_no_la):
+    plan, a, g = _wholly_cancelled()
+    (item,) = services.restore_options(_fresh(plan.lead), _admin())[a.pk]["greeters"]
+    assert item["blocked"] == ""
 
 
 @pytest.mark.parametrize("which", ["live", "on-its-own", "other-order", "trip-level", "unknown"])
@@ -1307,6 +1351,22 @@ def test_unticking_the_greeter_takes_its_refund_off_the_amount(_no_la):
     # The dialog's figure for no greeter is the server's.
     assert out["synced"] == f"${services.restore_quote(lead, a).amount:,.2f}" == "$300.00"
     assert out["posts"] == [[["charge", "0"]]]
+
+
+def test_the_restore_dialog_lists_a_recognised_greeter_unticked_and_disabled(_no_la):
+    plan, a, g = _recognised_then_cancelled()
+    opts = {"url": "/r/", **services.restore_options(_fresh(plan.lead), _admin())[a.pk]}
+
+    # A disabled box is never ticked, so the page finds none ticked.
+    out = _run_dialog("restoreTrip", opts, checked={"restore-greeter": []})
+
+    assert f'name="restore-greeter" value="{g.pk}" disabled' in out["html"]
+    assert f'name="restore-greeter" value="{g.pk}" checked' not in out["html"]
+    assert BOOKED_ALREADY in out["html"]
+    # Its refund is not offered back: the figure and the sentence are the trip's alone.
+    assert "$300.00 was refunded when this trip was cancelled." in out["message"]
+    assert out["synced"] == "$300.00"
+    assert out["posts"] == [[["charge", "1"]]]
 
 
 def test_the_cancel_dialog_locks_the_greeters_in_once_the_last_trip_is_ticked():

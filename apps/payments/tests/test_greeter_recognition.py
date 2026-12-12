@@ -383,33 +383,29 @@ def _no_la(settings):
         yield
 
 
-def test_a_restored_recognised_greeter_is_not_recognised_a_second_time(_no_la):
+def test_restoring_a_recognised_greeter_is_refused_and_leaves_the_books_as_they_were(_no_la):
     plan = _plan("400.00")
     plan.stripe_customer_id, plan.stripe_payment_method_id = "cus_1", "pm_1"
     plan.save()
     a = _trip(plan.lead, "300.00", days=3)
     g = _greeter(plan.lead)
     recognize_due_revenue()
-    g.refresh_from_db()
-    recognized_at = g.recognized_at
     with _refunds():
         services.cancel_trips(plan.lead, [a], user=_admin(), reason="Event off")
-    g.refresh_from_db()
-    assert g.revenue_status == Reservation.RevenueStatus.REVERSED
+    before = (ledger.order_balances(plan.lead), JournalEntry.objects.filter(lead=plan.lead).count())
 
-    def _succeeds(**kw):
-        return MagicMock(id="pi_restore", status="succeeded", amount=kw["amount"])
-
-    with patch.object(stripe.PaymentIntent, "create", side_effect=_succeeds):
+    with (
+        patch.object(stripe.PaymentIntent, "create") as create,
+        pytest.raises(services.PaymentError, match="revenue was already booked"),
+    ):
         services.restore_trip(
             Lead.objects.get(pk=plan.lead.pk), a, user=_admin(), charge=True, greeter_ids=[g.pk]
         )
-    g.refresh_from_db()
-    assert g.revenue_status == Reservation.RevenueStatus.RECOGNIZED
 
-    assert recognize_due_revenue() == 0
-    assert ledger.recognize_greeter(g).idempotency_key == f"recognize-greeter-{g.pk}"
+    create.assert_not_called()
+    after = (ledger.order_balances(plan.lead), JournalEntry.objects.filter(lead=plan.lead).count())
+    assert after == before
     g.refresh_from_db()
+    assert g.revenue_status == Reservation.RevenueStatus.REVERSED
+    assert recognize_due_revenue() == 0
     assert _recognitions(g).count() == 1
-    assert (g.recognized_at, g.recognized_amount) == (recognized_at, Decimal("100.00"))
-    assert ledger.order_balances(plan.lead)["recognized"] == Decimal("100.00")

@@ -218,18 +218,14 @@ def cancel_greeter(
 
 def restore_greeter(greeter: Greeter) -> Greeter:
     """Bring back an order-level greeter cancelled with a trip that is being restored: the
-    reverse of `cancel_greeter`. Its revenue goes back to where it stood before the cancel
-    (Recognized once it was recognised, else Deferred), the cancel fields are cleared and it
-    counts in the order total again. Moves no money: the caller has charged back first, or
-    leaves its refund owed (`payments.services.restore_trip`). The caller holds the lock on
-    `greeter` and has checked it was cancelled with that trip."""
+    reverse of `cancel_greeter`. Its revenue is Deferred again, the cancel fields are cleared
+    and it counts in the order total again. Moves no money: the caller has charged back
+    first, or leaves its refund owed (`payments.services.restore_trip`). The caller holds
+    the lock on `greeter` and has checked it was cancelled with that trip, and refuses one
+    whose revenue was booked before its cancel (`payments.services._restoring_greeters`)."""
     from .models import Reservation
 
-    greeter.revenue_status = (
-        Reservation.RevenueStatus.RECOGNIZED
-        if greeter.recognized_at is not None
-        else Reservation.RevenueStatus.DEFERRED
-    )
+    greeter.revenue_status = Reservation.RevenueStatus.DEFERRED
     greeter.cancelled_at = None
     greeter.cancelled_by = None
     greeter.cancel_reason = ""

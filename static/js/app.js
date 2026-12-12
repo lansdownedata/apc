@@ -1287,9 +1287,11 @@ window.cancelRefund = cancelRefund;
    restored and the dialog stays open with the reason. The page reloads with the result.
    The order's own greeters cancelled with the trip (`opts.greeters`) are listed ticked:
    a ticked one comes back with the trip and follows its choice, so the amount is worked
-   out again from the ticks, as payments.services.restore_quote does. */
+   out again from the ticks, as payments.services.restore_quote does. One whose revenue
+   was already booked (`blocked`, the reason) is listed unticked and disabled. */
 function restoreTrip(opts) {
   const greeters = opts.greeters || [];
+  const restorable = greeters.filter((g) => !g.blocked);
   // The trip's own part, then the ticked greeters' refunds, capped at their prices and at
   // what the order would owe with them back (in cents, as restore_quote rounds).
   const restoreAmount = (ticked) => {
@@ -1305,7 +1307,7 @@ function restoreTrip(opts) {
     return greeters.filter((g) => on.includes(String(g.pk)));
   };
   const amountFor = (ticked) => (greeters.length ? restoreAmount(ticked) : Number(opts.amount || 0));
-  const amount = amountFor(greeters);
+  const amount = amountFor(restorable);
   const dollars = (n) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const money = dollars(amount);
   const choice = (value, checked, title, detail) =>
@@ -1321,19 +1323,20 @@ function restoreTrip(opts) {
   } else if (amount > 0) {
     body = `<p class="text-[12.5px] text-ink">It is added to what the order owes. ${escapeHtml(opts.note || "")}</p>`;
   }
-  const withGreeters = greeters.length ? ` and its greeter${greeters.length === 1 ? "" : "s"}` : "";
+  const withGreeters = restorable.length ? ` and its greeter${restorable.length === 1 ? "" : "s"}` : "";
   const facts = amount > 0
-    ? `${money} was refunded when this trip${withGreeters} ${greeters.length ? "were" : "was"} cancelled.`
+    ? `${money} was refunded when this trip${withGreeters} ${restorable.length ? "were" : "was"} cancelled.`
     : `Nothing refunded for this trip${withGreeters} is owed, so nothing is charged.`;
   const greeterRow = (g) => `
-    <label class="flex items-start gap-2.5 rounded-lg px-2.5 py-2 ring-1 ring-inset ring-line cursor-pointer hover:bg-slate-50" data-restore-greeter="${g.pk}">
-      <input type="checkbox" name="restore-greeter" value="${g.pk}" checked class="mt-0.5 accent-amber-500">
+    <label class="flex items-start gap-2.5 rounded-lg px-2.5 py-2 ring-1 ring-inset ring-line ${g.blocked ? "opacity-60" : "cursor-pointer hover:bg-slate-50"}" data-restore-greeter="${g.pk}">
+      <input type="checkbox" name="restore-greeter" value="${g.pk}" ${g.blocked ? "disabled" : "checked"} class="mt-0.5 accent-amber-500">
       <span class="min-w-0 flex-1">
         <span class="flex items-baseline justify-between gap-3">
           <span class="text-[12.5px] font-semibold text-ink">${escapeHtml(g.reference)}</span>
           <span class="num text-[12.5px] text-ink">${Number(g.refund) > 0 ? `$${escapeHtml(g.refund)} refunded` : "Nothing refunded"}</span>
         </span>
         <span class="block text-[11.5px] text-muted">${escapeHtml(g.when)}</span>
+        ${g.blocked ? `<span class="block text-[11px] text-amber-700">${escapeHtml(g.blocked)}</span>` : ""}
       </span>
     </label>`;
   const greeterBlock = greeters.length

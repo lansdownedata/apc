@@ -2020,17 +2020,23 @@ def _greeters_cancelled_with(lead, trip) -> list:
 
 
 ERR_NOT_WITH_TRIP = "That greeter wasn't cancelled with this trip, so it can't come back with it."
+# A greeter whose revenue was booked before its cancellation stays cancelled, as such a trip
+# does (`_restorable`): its refund went to Refunds, and nothing would book it back.
+ERR_REVENUE_BOOKED = "This greeter's revenue was already booked. Add the greeter again instead."
 
 
 def _restoring_greeters(lead, trip, greeter_ids) -> list:
     """The greeters named in ``greeter_ids`` (pks), each one cancelled with `trip`; any
-    other is refused, saying so."""
+    other is refused, saying so, as is one whose revenue was booked before it was
+    cancelled."""
     wanted = set(greeter_ids)
     if not wanted:
         return []
     found = [g for g in _greeters_cancelled_with(lead, trip) if g.pk in wanted]
     if len(found) != len(wanted):
         raise PaymentError(ERR_NOT_WITH_TRIP)
+    if any(g.recognized_at is not None for g in found):
+        raise PaymentError(ERR_REVENUE_BOOKED)
     return found
 
 
@@ -2119,9 +2125,11 @@ def restore_options(lead, user, trips=None) -> dict[int, dict]:
     narrows it to those (the page's own, already loaded).
 
     ``greeters`` lists the order's own greeters cancelled with the trip, which the dialog
-    offers ticked: ``amount`` and ``can_charge`` are for every one of them coming back,
-    and ``trip_amount``, ``trip_owes`` and each greeter's ``refund`` and ``total`` let the
-    dialog work out the amount for the ones left ticked, as `restore_quote` does. Fewer
+    offers ticked, except one whose revenue was booked (``blocked`` says why), which it
+    offers unticked and disabled: ``amount`` and ``can_charge`` are for every other one of
+    them coming back, and ``trip_amount``, ``trip_owes`` and each greeter's ``refund`` and
+    ``total`` let the dialog work out the amount for the ones left ticked, as
+    `restore_quote` does. Fewer
     ticked never charge more, so a card that can't take every one can't take fewer."""
     if not user.has_payments_access or lead.imported_history:
         return {}
@@ -2134,7 +2142,8 @@ def restore_options(lead, user, trips=None) -> dict[int, dict]:
         except PaymentError:
             continue
         greeters = _greeters_cancelled_with(lead, trip)
-        quote = restore_quote(lead, trip, greeters)
+        # One whose revenue was booked is listed, but never comes back or is charged for.
+        quote = restore_quote(lead, trip, [g for g in greeters if g.recognized_at is None])
         rows[trip.pk] = {
             "reference": trip.reference,
             "amount": f"{quote.amount:.2f}",
@@ -2151,6 +2160,7 @@ def restore_options(lead, user, trips=None) -> dict[int, dict]:
                     "when": _greeter_when(g),
                     "refund": f"{Decimal(g.cancel_refund or 0):.2f}",
                     "total": f"{g.total:.2f}",
+                    "blocked": ERR_REVENUE_BOOKED if g.recognized_at is not None else "",
                 }
                 for g in greeters
             ],
