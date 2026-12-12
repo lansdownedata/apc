@@ -211,7 +211,8 @@ def _balance_failed(intent) -> None:
     reason = (error.get("message") or default)[:255]
     # Staff read Stripe's decline message only for a card error; any other text is
     # developer wording (see `services.staff_reason`).
-    staff = reason if error.get("type") == "card_error" else services.STAFF_CHARGE_FAILURE
+    is_card_message = error.get("type") == "card_error" and error.get("message")
+    staff = reason if is_card_message else services.STAFF_CHARGE_FAILURE
 
     plan.fail_reason = staff
     fields = ["fail_reason", "updated_at"]

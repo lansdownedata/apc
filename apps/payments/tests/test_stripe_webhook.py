@@ -245,6 +245,23 @@ def test_a_non_card_payment_failed_event_reads_in_plain_words():
     )
 
 
+@pytest.mark.parametrize("error", [{"type": "card_error"}, None])
+def test_a_payment_failed_event_with_no_message_reads_in_plain_words(error):
+    plan = PaymentPlanFactory(
+        quote_total=Decimal("2670.00"), balance_status=PaymentPlan.BalanceStatus.SCHEDULED
+    )
+    obj = {"id": "pi_bal3", "metadata": {"lead_id": str(plan.lead_id), "kind": "balance"}}
+    if error is not None:
+        obj["last_payment_error"] = error
+    webhooks.process_stripe_event(
+        {"type": "payment_intent.payment_failed", "data": {"object": obj}}
+    )
+    plan.refresh_from_db()
+    assert plan.fail_reason == (
+        "The saved card could not be charged. Replace the card or send a payment link."
+    )
+
+
 # --- the view ----------------------------------------------------------------
 def test_view_returns_200_on_valid_signature(client):
     plan = PaymentPlanFactory(quote_total=Decimal("2670.00"))

@@ -2107,7 +2107,7 @@ STAFF_CHARGE_FAILURE = (
 )
 
 
-def staff_reason(exc: Exception) -> str:
+def staff_reason(exc: Exception, generic: str = STAFF_CHARGE_FAILURE) -> str:
     """What staff read for a failed off-session charge: a card error keeps Stripe's decline
     message ("Your card was declined."); anything else (a missing payment method, a bad
     request) is Stripe's developer text, so staff get one plain sentence. The raw text stays
@@ -2116,7 +2116,7 @@ def staff_reason(exc: Exception) -> str:
         message = getattr(exc, "user_message", None)
         if message:
             return message[:255]
-    return STAFF_CHARGE_FAILURE
+    return generic
 
 
 def _record_failure(plan: PaymentPlan, charge: Charge, exc: Exception) -> Charge:

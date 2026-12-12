@@ -41,6 +41,7 @@ UNBOOKED_TASK_KIND = "cleaning_hold_unbooked"
 # A FAILED row's note says which failure it was: the card said no, or the hold could never
 # be made (an intent Stripe would not leave awaiting capture, a key conflict, no answer).
 DECLINED_NOTE = "Cleaning hold declined"
+HOLD_STAFF_FAILURE = "The saved card could not be used for the hold. Replace the card."
 UNPLACEABLE_NOTE = "Cleaning hold could not be placed"
 
 
@@ -182,7 +183,10 @@ def place_hold(lead, *, now=None) -> Charge | None:
             return _unplaceable(lead, charge, "idempotency conflict")
         # The card said no, or the saved card is gone: a decline, recorded and not retried.
         reason = (getattr(exc, "user_message", None) or str(exc))[:255]
-        return _fail(lead, charge, reason, f"{DECLINED_NOTE}: {reason}", note=DECLINED_NOTE)
+        staff = services.staff_reason(exc, HOLD_STAFF_FAILURE)
+        return _fail(
+            lead, charge, reason, f"{DECLINED_NOTE}: {staff}", note=DECLINED_NOTE, staff=staff
+        )
     except stripe.error.StripeError:
         logger.exception("cleaning hold: Stripe unreachable for charge %s", charge.pk)
         return charge
@@ -242,16 +246,17 @@ def _in_flight(exc: stripe.error.StripeError) -> bool:
     return getattr(exc, "http_status", None) == 409 or code == "idempotency_key_in_use"
 
 
-def _fail(lead, charge: Charge, reason: str, title: str, *, note: str) -> Charge:
+def _fail(lead, charge: Charge, reason: str, title: str, *, note: str, staff: str = "") -> Charge:
     """Record the hold FAILED (the cron stops trying it) and tell staff, once. `note` is
     `DECLINED_NOTE` or `UNPLACEABLE_NOTE`, so the money card can tell the two apart. Only a
-    row still PENDING: one an overlapping run already authorized is left as it is."""
+    row still PENDING: one an overlapping run already authorized is left as it is. `reason` is
+    the raw text kept on the row; `staff` (default `reason`) is what staff are shown."""
     if not _while_pending(
         charge, status=Charge.Status.FAILED, failure_reason=reason[:255], note=note
     ):
         return _reread(charge)
     charge.refresh_from_db()
-    _hold_failed(lead, title, reason[:255])
+    _hold_failed(lead, title, (staff or reason)[:255])
     return charge
 
 

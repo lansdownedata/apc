@@ -248,6 +248,23 @@ def test_declined_hold_records_failed_opens_task_and_is_not_retried():
     assert plan.balance_status != "failed" and plan.fail_reason == ""
 
 
+def test_a_non_card_hold_failure_reads_in_plain_words_for_staff():
+    lead, _plan, _trips = _order("500.00")
+    raw = "No such PaymentMethod: 'pm_x'; Learn more at https://stripe.com/docs/connect/authentic"
+    err = stripe.error.InvalidRequestError(raw, "payment_method")
+
+    with patch.object(stripe.PaymentIntent, "create", side_effect=err):
+        failed = holds.place_hold(lead, now=NOW)
+
+    failed.refresh_from_db()
+    assert failed.failure_reason == raw[:255]
+    plain = "The saved card could not be used for the hold. Replace the card."
+    task = Task.objects.get(lead=lead, kind="cleaning_hold_failed")
+    assert task.note == f"Cleaning hold declined: {plain}"
+    note = Notification.objects.get(lead=lead, kind=Notification.Kind.HOLD_FAILED)
+    assert note.detail == plain
+
+
 def test_place_hold_ineligible_does_nothing():
     lead, plan, _trips = _order("500.00", status=Lead.Status.QUOTED)
 
