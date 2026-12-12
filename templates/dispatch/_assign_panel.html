@@ -182,15 +182,15 @@
         <span class="text-muted">Payout</span>
         <span class="text-ink num">${{ assignment.payout|floatformat:2|intcomma }}</span>
       </div>
-      {% with greeter_pay=trip.greeter_pay %}{% if greeter_pay %}
+      {% if greeter_pay %}
       <div class="flex items-center justify-between mt-1" data-greeter-pay>
         <span class="text-muted">Greeter pay</span>
         <span class="text-ink num">${{ greeter_pay|floatformat:2|intcomma }}</span>
       </div>
-      {% endif %}{% endwith %}
+      {% endif %}
       <div class="flex items-center justify-between mt-1">
         <span class="text-muted">Margin</span>
-        <span class="font-medium num {% if assignment.margin < 0 %}text-rose-600{% else %}text-emerald-700{% endif %}">${{ assignment.margin|floatformat:2|intcomma }}</span>
+        <span class="font-medium num {% if margin < 0 %}text-rose-600{% else %}text-emerald-700{% endif %}">${{ margin|floatformat:2|intcomma }}</span>
       </div>
     {% endif %}
   </section>

@@ -4,9 +4,9 @@
   Add / Edit / Remove modal behind them (orderGreeters in app.js). Include inside the trips
   card, below the trip lines. The card's header button opens the form with
   $dispatch('greeter-add'). Reads order_greeter_context: order_greeters, greeter_can_add,
-  greeter_zone, greeter_defaults, greeter_items_json, order_greeter_bills, payable_methods.
-  A greeter's pay and what we keep on it sit under its row; its vendor bill, once it has
-  one, under that.
+  greeter_zone, greeter_defaults, greeter_items_json, order_greeter_rows, payable_methods.
+  A greeter's pay and what we keep on it sit under its name; its vendor bill, once it has
+  one, inside the same row below that.
 {% endcomment %}
 {% if order_greeters or greeter_can_add %}
 {% url 'order_greeter_add' lead.pk as greeter_add_url %}
@@ -19,14 +19,15 @@
   {{ greeter_items_json|json_script:"order-greeters-data" }}
   {% if order_greeters %}
   <div class="divide-y divide-line/70 border-t border-line/70">
-    {% for g in order_greeters %}
-    <div class="flex items-center gap-3 px-5 py-3" data-order-greeter="{{ g.id }}">
+    {% for row in order_greeter_rows %}{% with g=row.g %}
+    <div data-order-greeter="{{ g.id }}">
+    <div class="flex items-center gap-3 px-5 py-3">
       <span class="w-8 h-8 rounded-lg grid place-items-center shrink-0 {% if g.assigned %}chip-ring{% else %}chip-warn{% endif %}"><i class="ti ti-user-star text-[16px]"></i></span>
       <div class="min-w-0 flex-1">
         <div class="text-[13px] font-medium text-ink truncate">Greeter{% if g.assigned %} &middot; {{ g.name }}{% else %} unassigned{% endif %}{% if g.cancelled or g.reversed %} <span class="font-normal text-muted">&middot; Cancelled</span>{% endif %}</div>
         <div class="text-[12px] text-muted num">{{ g.when }}{% if g.notes %} &middot; {{ g.notes }}{% endif %}</div>
-        {% if g.vendorName or g.payAmount != "0.00" %}
-        <div class="text-[12px] text-muted num" data-greeter-margin>Pay ${{ g.payAmount|floatformat:2|intcomma }}{% if g.vendorName %} to {{ g.vendorName }}{% endif %} &middot; <span class="font-medium {% if g.margin|slice:':1' == '-' %}text-rose-600{% else %}text-emerald-700{% endif %}">${{ g.margin|floatformat:2|intcomma }} kept</span></div>
+        {% if g.showMargin %}
+        <div class="text-[12px] text-muted num" data-greeter-margin>Pay ${{ g.payAmount|floatformat:2|intcomma }}{% if g.vendorName %} to {{ g.vendorName }}{% endif %} &middot; <span class="font-medium {% if g.marginNegative %}text-rose-600{% else %}text-emerald-700{% endif %}">{{ g.marginDisplay }} kept</span></div>
         {% endif %}
       </div>
       <div class="text-right shrink-0">
@@ -47,12 +48,13 @@
       </div>
       {% endif %}
     </div>
-    {% for b in order_greeter_bills %}{% if b.greeter.pk == g.id %}
+    {% if row.bill %}
     <div class="px-5 pb-4 pl-16 text-[13px]">
-      {% include "components/greeter_bill.html" with can_pay=user.has_payments_access paid_methods=payable_methods %}
+      {% include "components/greeter_bill.html" with b=row.bill can_pay=user.has_payments_access paid_methods=payable_methods %}
     </div>
-    {% endif %}{% endfor %}
-    {% endfor %}
+    {% endif %}
+    </div>
+    {% endwith %}{% endfor %}
   </div>
   {% endif %}
   <template data-greeter-form-tpl>

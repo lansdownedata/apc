@@ -844,4 +844,184 @@ def test_the_affiliate_exception_lines_count_only_farm_outs_and_greeter_bills_ha
     assert counts["pending_payments"] == 0
     assert counts["greeter_bills"] == processing.vendor_bill_count() == 1
     view = next(v for v in exceptions.VIEWS if v.key == "greeter_bills")
-    assert view.url == reverse("processing") + "?view=bills"
+    assert view.url == reverse("processing") + "?view=bills&kind=greeter"
+
+
+# --- polish round (Task 12 review) --------------------------------------------------------
+
+
+def _admin_client(client):
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+    return client
+
+
+def _farmed_bill(vendor):
+    """A processed farmed-out trip whose bill has no invoice yet."""
+    trip = _processed(_trip(vendor=None, greeter_pay="0"))
+    AssignmentFactory(
+        reservation=trip, status=Assignment.Status.CONFIRMED, vendor=vendor, payout=Decimal("90")
+    )
+    return payables.ensure_payable(trip)
+
+
+def test_the_order_page_reads_quickbooks_once_however_many_greeters_are_billed(client, settings):
+    settings.QBO_CLIENT_ID, settings.QBO_CLIENT_SECRET = "id", "secret"
+    lead = LeadFactory(status=Lead.Status.BOOKED)
+    ReservationFactory(lead=lead)
+    AffiliatePayable.objects.create(greeter=_order_greeter(lead=lead), expected_amount=80)
+    _admin_client(client)
+    url = reverse("order_detail", args=[lead.pk])
+    client.get(url)
+    with CaptureQueriesContext(connection) as one:
+        client.get(url)
+    for _ in range(2):
+        AffiliatePayable.objects.create(greeter=_order_greeter(lead=lead), expected_amount=80)
+    with CaptureQueriesContext(connection) as three:
+        body = client.get(url).content.decode()
+
+    assert body.count("data-greeter-payable=") == 3
+    assert len(three) == len(one)
+
+
+def test_approved_greeter_bills_are_greeter_payments_pending_and_match_their_list(client):
+    from apps.tasks import exceptions
+
+    vendor = VendorFactory(name="Meet & Greet Co")
+    owed = AffiliatePayable.objects.create(
+        greeter=_order_greeter(vendor=vendor, first_name="Bo", last_name="Lee"),
+        expected_amount=Decimal("80"),
+        status="approved",
+    )
+    AffiliatePayable.objects.create(
+        greeter=_order_greeter(vendor=vendor), expected_amount=Decimal("80"), status="paid"
+    )
+    AffiliatePayable.objects.create(greeter=_order_greeter(vendor=vendor), expected_amount=80)
+
+    counts = exceptions.counts()
+    view = next(v for v in exceptions.VIEWS if v.key == "greeter_payments")
+    filters = processing.Filters.from_query({"view": "bills", "kind": "greeter_pending"})
+    [group] = processing.vendor_bills(filters)
+
+    assert view.label == "Greeter payments pending"
+    assert view.url == reverse("processing") + "?view=bills&kind=greeter_pending"
+    assert counts["greeter_payments"] == 1 == group.count
+    assert [row.payable.pk for row in group.trips] == [owed.pk]
+    body = _admin_client(client).get(view.url + f"&vendor={vendor.pk}").content.decode()
+    assert f'data-greeter-payable="{owed.pk}"' in body
+    assert reverse("payable_paid", args=[owed.pk]) in body
+
+
+def test_greeter_invoices_missing_lands_on_greeter_bills_only(client):
+    from apps.tasks import exceptions
+
+    cars = VendorFactory(name="Capital Coach")
+    _farmed_bill(cars)
+    greeters = VendorFactory(name="Meet & Greet Co")
+    AffiliatePayable.objects.create(greeter=_order_greeter(vendor=greeters), expected_amount=80)
+
+    view = next(v for v in exceptions.VIEWS if v.key == "greeter_bills")
+    groups = processing.vendor_bills(
+        processing.Filters.from_query({"view": "bills", "kind": "greeter"})
+    )
+
+    assert view.url == reverse("processing") + "?view=bills&kind=greeter"
+    assert [g.vendor for g in groups] == [greeters]
+    assert exceptions.counts()["greeter_bills"] == sum(g.count for g in groups) == 1
+    body = _admin_client(client).get(view.url).content.decode()
+    assert "Meet &amp; Greet Co" in body and "Capital Coach" not in body
+    picker = body[body.index('name="kind"') :]
+    assert "Greeter invoices missing (1)" in picker[:1500]
+
+
+def test_a_vendor_whose_greeter_bills_are_filtered_out_says_the_filters_hid_them(client):
+    vendor = VendorFactory(name="Meet & Greet Co")
+    AffiliatePayable.objects.create(greeter=_order_greeter(vendor=vendor), expected_amount=80)
+
+    body = (
+        _admin_client(client)
+        .get(reverse("processing") + f"?view=bills&vendor={vendor.pk}&q=zzz")
+        .content.decode()
+    )
+
+    assert "None of Meet &amp; Greet Co's bills match these filters." in body
+    assert "Nothing waiting from" not in body
+
+
+def test_the_order_greeters_bill_sits_inside_its_row(client):
+    greeter = _order_greeter(first_name="Bo", last_name="Lee")
+    payable = AffiliatePayable.objects.create(greeter=greeter, expected_amount=Decimal("80"))
+
+    body = (
+        _admin_client(client).get(reverse("order_detail", args=[greeter.lead_id])).content.decode()
+    )
+
+    row = body[body.index(f'data-order-greeter="{greeter.pk}"') :]
+    row = row[: row.index("data-greeter-form-tpl")]
+    assert f'data-greeter-payable="{payable.pk}"' in row
+    # The bill is part of the greeter's row: one wrapper holds both.
+    start = body.rindex("<div", 0, body.index(f'data-order-greeter="{greeter.pk}"'))
+    depth, i = 0, start
+    while True:
+        nxt_open, nxt_close = body.find("<div", i + 1), body.find("</div>", i + 1)
+        if nxt_open != -1 and nxt_open < nxt_close:
+            depth, i = depth + 1, nxt_open
+        elif depth:
+            depth, i = depth - 1, nxt_close
+        else:
+            break
+    assert f'data-greeter-payable="{payable.pk}"' in body[start:nxt_close]
+
+
+def _margin_line(body: str) -> str:
+    line = body[body.index("data-greeter-margin") :]
+    return line[: line.index("</div>")]
+
+
+def test_the_margin_line_reads_pay_and_kept_and_flags_a_loss(client):
+    greeter = _order_greeter(pay="80.00", amount=Decimal("150.00"))
+    url = reverse("order_detail", args=[greeter.lead_id])
+    _admin_client(client)
+
+    line = _margin_line(client.get(url).content.decode())
+    assert "Pay $80.00 to Meet &amp; Greet Co" in line
+    assert "$70.00 kept" in line and "text-emerald-700" in line
+
+    greeter.pay_amount = Decimal("180.00")
+    greeter.save()
+    line = _margin_line(client.get(url).content.decode())
+    assert "-$30.00 kept" in line or "$-30.00 kept" in line
+    assert "text-rose-600" in line
+
+
+def test_a_reversed_greeter_shows_no_kept_margin(client):
+    greeter = _order_greeter(
+        cancelled_at=timezone.now(), revenue_status=Reservation.RevenueStatus.REVERSED
+    )
+
+    body = (
+        _admin_client(client).get(reverse("order_detail", args=[greeter.lead_id])).content.decode()
+    )
+
+    assert "data-greeter-margin" not in body
+
+
+def test_a_kept_cancelled_greeter_still_shows_its_margin(client):
+    greeter = _order_greeter(cancelled_at=timezone.now())
+
+    body = (
+        _admin_client(client).get(reverse("order_detail", args=[greeter.lead_id])).content.decode()
+    )
+
+    assert "$70.00 kept" in _margin_line(body)
+
+
+def test_the_invoice_file_hint_says_the_vendors_invoice(client):
+    greeter = _order_greeter()
+    AffiliatePayable.objects.create(greeter=greeter, expected_amount=Decimal("80"))
+
+    body = (
+        _admin_client(client).get(reverse("order_detail", args=[greeter.lead_id])).content.decode()
+    )
+
+    assert "PDF or photo of the vendor's invoice" in body
+    assert "affiliate's invoice" not in body

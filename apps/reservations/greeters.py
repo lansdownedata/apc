@@ -30,6 +30,8 @@ ERR_TRIP_LEVEL = "A trip's greeters are changed in the trip editor."
 ERR_HAS_BILL = "A greeter with a vendor bill can't be removed."
 ERR_BILLED_VENDOR = "{who} is on a vendor bill, so who it's paid to can't change."
 ERR_APPROVED_PAY = "{who}'s vendor bill is approved, so its pay can't change."
+ERR_INVOICED_PAY = "{who}'s vendor invoice is in, so its pay can't be 0."
+ERR_NO_PAYEE = "Pick who {whom} is paid to, or set the pay to 0."
 
 # What a greeter is paid: set from a form row only when the row carries it.
 PAY_FIELDS = ("vendor_id", "pay_amount")
@@ -54,9 +56,10 @@ def bill_of(greeter: Greeter):
 def pay_refusal(greeter: Greeter, row: dict, *, who: str) -> str | None:
     """Why `row` can't change who `greeter` is paid or how much, or None. Once it has a
     vendor bill its vendor is fixed (a bill always has a vendor); once that bill is
-    approved its pay is fixed too, as an approved farm-out payable's expected amount is.
-    The bill's row is locked for the caller's transaction, as approving it locks it, so an
-    approval can't land between this check and the save."""
+    approved its pay is fixed too, as an approved farm-out payable's expected amount is, and
+    once the vendor's invoice is in its pay can't drop to 0 (a draft bill with no invoice is
+    removed instead: `_settle_bill`). The bill's row is locked for the caller's transaction,
+    as approving it locks it, so an approval can't land between this check and the save."""
     from apps.payments.models import AffiliatePayable
 
     payable = bill_of(greeter)
@@ -71,15 +74,40 @@ def pay_refusal(greeter: Greeter, row: dict, *, who: str) -> str | None:
         and Decimal(row["pay_amount"]) != Decimal(greeter.pay_amount or 0)
     ):
         return ERR_APPROVED_PAY.format(who=who)
+    if "pay_amount" in row and Decimal(row["pay_amount"]) == 0 and _invoiced(payable):
+        return ERR_INVOICED_PAY.format(who=who)
     return None
 
 
-def _refresh_bill(greeter: Greeter) -> None:
-    """A draft bill's expected amount follows the greeter's pay."""
-    from apps.payments import payables
+def _invoiced(payable) -> bool:
+    return bool(
+        payable.invoice_amount is not None or payable.invoice_number or payable.invoice_file
+    )
 
-    if bill_of(greeter) is not None:
-        payables.refresh_for_greeter(greeter)
+
+def payee_refusal(greeter: Greeter, *, who: str) -> str | None:
+    """Why `greeter`, as it is about to be saved, can't be: pay above 0 with nobody to pay,
+    whether the vendor came with this change or was already saved."""
+    if Decimal(greeter.pay_amount or 0) > 0 and greeter.vendor_id is None:
+        return ERR_NO_PAYEE.format(whom=who[0].lower() + who[1:])
+    return None
+
+
+def _settle_bill(greeter: Greeter) -> None:
+    """A draft bill follows the greeter's pay: its expected amount moves with it, and at 0
+    the bill (no invoice yet, `pay_refusal` saw to that) is removed, so no $0 bill lingers.
+    The greeter's next job-done pass makes a new one if pay comes back."""
+    from apps.payments import payables
+    from apps.payments.models import AffiliatePayable
+
+    bill = bill_of(greeter)
+    if bill is None or bill.status != AffiliatePayable.Status.DRAFT:
+        return
+    if Decimal(greeter.pay_amount or 0) == 0 and not _invoiced(bill):
+        bill.delete()
+        greeter._state.fields_cache.pop("payable", None)
+        return
+    payables.refresh_for_greeter(greeter)
 
 
 @transaction.atomic
@@ -121,8 +149,11 @@ def replace_trip_greeters(trip: Reservation, rows: list[dict], *, user=None) -> 
         for field in PAY_FIELDS:
             if field in row:
                 setattr(greeter, field, row[field])
+        refused = payee_refusal(greeter, who=f"Greeter {number}")
+        if refused:
+            raise DraftError(refused)
         greeter.save(skip_refresh=True)
-        _refresh_bill(greeter)
+        _settle_bill(greeter)
         kept.append(greeter)
     for gone in existing.values():
         gone.delete()
@@ -189,6 +220,9 @@ def add_order_greeter(lead, data: dict, *, user=None) -> Greeter:
     row.pop("id")
     when = {"service_date": first.pickup_date, "start_time": first.pickup_time} | _when(data)
     greeter = Greeter(lead=lead, created_by=user, timezone=first.pickup_timezone, **when, **row)
+    refused = payee_refusal(greeter, who="This greeter")
+    if refused:
+        raise GreeterRefused(refused)
     greeter.save()
     _refresh_deposit_basis(lead)
     return greeter
@@ -217,8 +251,11 @@ def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
         raise GreeterRefused(refused)
     for field, value in row.items():
         setattr(greeter, field, value)
+    refused = payee_refusal(greeter, who="This greeter")
+    if refused:
+        raise GreeterRefused(refused)
     greeter.save()
-    _refresh_bill(greeter)
+    _settle_bill(greeter)
     _refresh_deposit_basis(greeter.lead)
     return greeter
 

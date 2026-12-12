@@ -31,6 +31,13 @@ NEVER = (S.CANCELLED,)
 # scheduled end has passed means the status never arrived: the trip "needs a status".
 TERMINAL = (*SETTLE_STATUSES, *NEVER)
 DEFAULT_DAYS = 30  # the Processed view's window
+# Needs vendor bill narrowed to greeters' bills (Task 12): the Exceptions page's two greeter
+# lines land here, and each counts the same queryset the view lists. "greeter": no invoice
+# yet; "greeter_pending": approved and not yet paid.
+GREETER_KINDS = {
+    "greeter": "Greeter invoices missing",
+    "greeter_pending": "Greeter payments pending",
+}
 
 
 @dataclass
@@ -41,6 +48,12 @@ class Filters:
     date_to: date | None = None
 
     issues: bool = False  # only trips with an open issue (the exceptions drill-down)
+    kind: str = ""  # Needs vendor bill: "" for every bill, or one of GREETER_KINDS
+
+    @property
+    def greeter_stage(self) -> str:
+        """Which greeter bills the bills view lists: approved ones for the pending line."""
+        return "approved" if self.kind == "greeter_pending" else "missing"
 
     @classmethod
     def from_query(cls, query) -> Filters:
@@ -58,6 +71,7 @@ class Filters:
             date_from=date_from,
             date_to=date_to,
             issues=query.get("issues") == "1",
+            kind=query.get("kind") if query.get("kind") in GREETER_KINDS else "",
         )
 
 
@@ -943,19 +957,28 @@ class GreeterBill:
         return reverse("lead_detail", args=[self.lead.pk])
 
 
-def greeter_bill_queryset(*, vendor=None, q: str = "", date_from=None, date_to=None):
-    """Greeter vendor bills (`AffiliatePayable.greeter`) with no invoice on file, on a booked
-    order that isn't imported history: what Needs vendor bill lists for greeters and what
-    the Exceptions page counts as greeter invoices missing. A greeter payable is only made
-    once its job is done (`payables.ensure_greeter_payables`), so none waits on processing."""
+def greeter_bill_queryset(
+    *, stage: str = "missing", vendor=None, q: str = "", date_from=None, date_to=None
+):
+    """Greeter vendor bills (`AffiliatePayable.greeter`) on an order that isn't imported
+    history, at one `stage`: "missing", no invoice on file yet and the order booked (what the
+    Exceptions page counts as greeter invoices missing), or "approved", approved and not yet
+    paid whatever the order's status since the money is owed (greeter payments pending).
+    Needs vendor bill lists the same rows. A greeter payable is only made once its job is
+    done (`payables.ensure_greeter_payables`), so none waits on processing."""
     from apps.payments.models import AffiliatePayable
 
-    qs = AffiliatePayable.objects.filter(
-        greeter__isnull=False,
-        status=AffiliatePayable.Status.DRAFT,
-        invoice_amount__isnull=True,
-        greeter__lead__status="booked",
-    ).exclude(greeter__lead__imported_history=True)
+    qs = AffiliatePayable.objects.filter(greeter__isnull=False).exclude(
+        greeter__lead__imported_history=True
+    )
+    if stage == "approved":
+        qs = qs.filter(status=AffiliatePayable.Status.APPROVED)
+    else:
+        qs = qs.filter(
+            status=AffiliatePayable.Status.DRAFT,
+            invoice_amount__isnull=True,
+            greeter__lead__status="booked",
+        )
     if vendor is not None:
         qs = qs.filter(greeter__vendor=vendor)
     if q:
@@ -1029,6 +1052,8 @@ def vendor_bills(filters: Filters, sort: str = "oldest") -> list[VendorGroup]:
     from apps.payments.models import AffiliatePayable
 
     qs = _bill_queryset(q=filters.q)
+    if filters.kind:
+        qs = qs.none()  # greeter bills only
     if filters.date_from is not None:
         qs = qs.filter(pickup_date__gte=filters.date_from)
     if filters.date_to is not None:
@@ -1060,7 +1085,10 @@ def vendor_bills(filters: Filters, sort: str = "oldest") -> list[VendorGroup]:
         groups.setdefault(trip.vendor.pk, VendorGroup(trip.vendor)).trips.append(trip)
     # A greeter's bill sits with its vendor's trips, in date order (Task 12).
     bills = greeter_bill_queryset(
-        q=filters.q, date_from=filters.date_from, date_to=filters.date_to
+        stage=filters.greeter_stage,
+        q=filters.q,
+        date_from=filters.date_from,
+        date_to=filters.date_to,
     ).select_related("greeter__vendor", "greeter__reservation", "greeter__lead__contact")
     for payable in bills:
         vendor = payable.greeter.vendor
@@ -1079,6 +1107,24 @@ def vendor_bill_count() -> int:
     """The tab's count: every trip and greeter waiting for a vendor bill (two queries, no
     filters)."""
     return _bill_queryset().count() + greeter_bill_queryset().count()
+
+
+def greeter_kind_counts() -> dict[str, int]:
+    """Each greeter view's count, from the querysets the view lists (two queries)."""
+    return {
+        "greeter": greeter_bill_queryset().count(),
+        "greeter_pending": greeter_bill_queryset(stage="approved").count(),
+    }
+
+
+def vendor_has_bills(vendor, filters: Filters) -> bool:
+    """Whether `vendor` has a bill this view would list before its filters narrow it: the
+    search, the dates, and the greeter kind. When they hide all of it, the pane says the
+    filters did, not that nothing is waiting."""
+    if _bill_queryset(vendor=vendor).exists():
+        return True
+    stages = dict.fromkeys(("missing", filters.greeter_stage))
+    return any(greeter_bill_queryset(stage=s, vendor=vendor).exists() for s in stages)
 
 
 def vendor_bill_trip_ids(vendor) -> set[int]:

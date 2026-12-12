@@ -4,6 +4,7 @@
   and its greeters' bills (Task 12, rows with `is_greeter`).
   Each row is the trip pane's invoice form posting to `payable_invoice`; once saved the row
   says so and links to the trip, where Approve and Mark paid live. On reload it is gone.
+  Narrowed to greeters (`filters.kind`), each row is the whole payable panel instead.
 {% endcomment %}
 {% if picked %}
 <div class="sm:hidden px-4 pt-3"><button type="button" class="text-[12.5px] font-semibold text-muted hover:text-ink focus-gold" @click="shown = null"><i class="ti ti-arrow-left"></i> Back to the list</button></div>
@@ -17,6 +18,12 @@
 <div class="overflow-y-auto min-h-0 flex-1 text-[13px]">
   {% if not can_pay %}<p class="mx-6 mt-4 text-[12px] text-muted">Entering a vendor's invoice needs payments access.</p>{% endif %}
   {% for t in picked.trips %}
+  {% if filters.kind %}
+  <div class="px-6 py-4 border-b border-line/70" id="bill-{{ t.payable.pk }}">
+    <p class="mb-2 text-[11.5px] text-muted num truncate">{% if t.trip %}#{{ t.trip.reference }} &middot; {% endif %}{{ t.pickup_date|date:"D M j" }} &middot; {% if t.trip %}Greeter on this trip{% else %}Greeter for the order{% endif %} &middot; {{ t.lead.contact.name }}</p>
+    {% include "components/greeter_bill.html" with b=t.bill %}
+  </div>
+  {% else %}
   <div class="px-6 py-4 border-b border-line/70" id="bill-{{ t.payable.pk }}"
        x-data="vendorBillRow({ url: '{% url 'payable_invoice' t.payable.pk %}', number: {{ t.payable.invoice_number|json_string }} })">
     <div class="flex items-baseline gap-2">
@@ -45,14 +52,15 @@
       {% else %}<a href="{% url 'processing' %}?view=processed&trip={{ t.pk }}" class="font-semibold text-goldd hover:underline focus-gold">Approve it on the trip</a>{% endif %}
     </p>
   </div>
+  {% endif %}
   {% endfor %}
 </div>
 {% elif vendor %}
 <div class="flex-1 grid place-items-center text-center px-6">
-  <div><i class="ti ti-circle-check text-[28px] text-muted block mb-2"></i><p class="text-[13px] text-muted">{% if filtered_out %}None of {{ vendor.name }}'s trips match these filters.{% else %}Nothing waiting from {{ vendor.name }}.{% endif %}</p></div>
+  <div><i class="ti ti-circle-check text-[28px] text-muted block mb-2"></i><p class="text-[13px] text-muted">{% if filtered_out %}None of {{ vendor.name }}'s bills match these filters.{% else %}Nothing waiting from {{ vendor.name }}.{% endif %}</p></div>
 </div>
 {% else %}
 <div class="flex-1 grid place-items-center text-center px-6">
-  <div><i class="ti ti-file-invoice text-[28px] text-muted block mb-2"></i><p class="text-[13px] text-muted">Pick a vendor to enter their bills, one per trip.</p></div>
+  <div><i class="ti ti-file-invoice text-[28px] text-muted block mb-2"></i><p class="text-[13px] text-muted">{% if filters.kind %}Pick a vendor to work through their greeter bills.{% else %}Pick a vendor to enter their bills, one per trip.{% endif %}</p></div>
 </div>
 {% endif %}

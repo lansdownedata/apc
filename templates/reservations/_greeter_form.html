@@ -62,17 +62,21 @@
     each row enhances its own element (the stop's airline picker does the same).
   {% endcomment %}
   <div class="mt-3 text-[11px] font-medium text-muted mb-1">Paid to</div>
-  <div class="flex flex-wrap items-start gap-2" data-greeter-pay-row>
+  <div class="flex flex-wrap items-start gap-2" data-greeter-pay-row x-id="['greeter-vendor-note', 'greeter-pay-note']">
     <div class="min-w-0 flex-1">
       <div x-show="!g.billed"
            x-init="$el.querySelector('select').removeAttribute('id'); initTomSelects($el)"
            x-effect="const el = $el.querySelector('select'); const v = String(g.vendor || ''); if (el && el.tomselect && el.tomselect.getValue() !== v) { if (v && !el.tomselect.options[v]) el.tomselect.addOption({ value: v, text: g.vendorName || v }); el.tomselect.setValue(v, true) }"
            @change="g.vendor = $event.target.value">
         {% include "components/searchable_select.html" with name="greeter_vendor" field_id="f-greeter-vendor" options=greeter_vendor_options empty_label="Nobody (in-house or included)" placeholder="Pick a vendor" aria_label="Greeter paid to" dropdown_body=1 %}
+        {% if not greeter_vendor_options %}
+        <p class="mt-1 text-[11.5px] text-muted" data-no-greeter-vendors>No vendors yet. <a href="{% url 'vendor_list' %}" class="font-semibold text-goldd hover:underline focus-gold">Add one on the Vendors page</a> to pay a greeter.</p>
+        {% endif %}
       </div>
       <div x-show="g.billed" x-cloak>
-        <div class="field text-[13px] bg-surface2 text-ink truncate" x-text="g.vendorName" aria-label="Greeter paid to"></div>
-        <p class="mt-1 text-[11.5px] text-muted">On a vendor bill, so the vendor can't change.</p>
+        <input type="text" readonly :value="g.vendorName" aria-label="Greeter paid to" :aria-describedby="$id('greeter-vendor-note')"
+               class="field text-[13px] bg-surface2 text-ink truncate cursor-default">
+        <p class="mt-1 text-[11.5px] text-muted" :id="$id('greeter-vendor-note')">On a vendor bill, so the vendor can't change.</p>
       </div>
     </div>
     <div class="shrink-0">
@@ -81,9 +85,10 @@
         <span class="text-muted text-[13px]">$</span>
         <input x-model.number="g.payAmount" type="number" min="0" step="0.01" aria-label="Greeter pay" placeholder="Pay"
           :disabled="g.payLocked" :title="g.payLocked ? 'The vendor bill is approved, so the pay is fixed.' : null"
+          :aria-describedby="g.payLocked ? $id('greeter-pay-note') : null"
           class="w-full text-[13px] px-2 py-2 outline-none num bg-transparent text-ink disabled:text-muted disabled:cursor-not-allowed">
       </div>
-      <p x-show="g.payLocked" x-cloak class="mt-1 text-[11.5px] text-muted">Bill approved.</p>
+      <p x-show="g.payLocked" x-cloak class="mt-1 text-[11.5px] text-muted" :id="$id('greeter-pay-note')">Bill approved.</p>
     </div>
   </div>
 </div>

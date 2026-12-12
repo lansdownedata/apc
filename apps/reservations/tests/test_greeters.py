@@ -755,3 +755,160 @@ def test_the_greeter_form_picks_the_vendor_with_the_searchable_select(client):
     assert "Meet &amp; Greet Co" in select
     assert "Gone Greeters" not in select
     assert 'aria-label="Greeter pay"' in row
+
+
+# --- polish round (Task 12 review) ----------------------------------------------------------
+
+
+def test_pay_without_a_saved_vendor_is_refused_when_the_vendor_is_not_posted():
+    from apps.reservations import greeters
+    from apps.reservations.drafts import DraftError
+
+    greeter = GreeterFactory()  # nobody to pay
+    row = _row(id=greeter.pk, payAmount=40)  # no "vendor" key at all
+
+    with pytest.raises(DraftError, match="Pick who greeter 1 is paid to"):
+        greeters.replace_trip_greeters(greeter.reservation, _parse(row), user=None)
+    order_greeter = GreeterFactory(order_level=True)
+    with pytest.raises(greeters.GreeterRefused, match="Pick who this greeter is paid to"):
+        greeters.update_greeter(order_greeter, _row(payAmount=40), user=None)
+
+
+def test_pay_with_a_saved_vendor_saves_when_the_vendor_is_not_posted():
+    from apps.reservations import greeters
+
+    greeter = GreeterFactory(paid=True)
+    greeters.replace_trip_greeters(
+        greeter.reservation, _parse(_row(id=greeter.pk, payAmount=45)), user=None
+    )
+
+    greeter.refresh_from_db()
+    assert greeter.pay_amount == Decimal("45.00") and greeter.vendor_id is not None
+
+
+@pytest.mark.parametrize("level", ["trip", "order"])
+def test_pay_set_to_zero_removes_a_draft_bill_with_no_invoice(level):
+    from apps.payments.models import AffiliatePayable
+    from apps.reservations import greeters
+
+    greeter = GreeterFactory(paid=True, order_level=level == "order")
+    _billed(greeter)
+    row = _row(id=greeter.pk, vendor=greeter.vendor_id, payAmount=0)
+    if level == "trip":
+        greeters.replace_trip_greeters(greeter.reservation, _parse(row), user=None)
+    else:
+        greeters.update_greeter(Greeter.objects.get(pk=greeter.pk), row, user=None)
+
+    assert not AffiliatePayable.objects.filter(greeter=greeter).exists()
+    greeter.refresh_from_db()
+    assert greeter.pay_amount == 0
+
+
+def test_pay_cannot_go_to_zero_once_the_vendors_invoice_is_in():
+    from apps.reservations import greeters
+    from apps.reservations.drafts import DraftError
+
+    greeter = GreeterFactory(paid=True)
+    payable = _billed(greeter)
+    payable.invoice_number, payable.invoice_amount = "G-1", Decimal("60")
+    payable.save()
+    row = _row(id=greeter.pk, vendor=greeter.vendor_id, payAmount=0)
+
+    with pytest.raises(DraftError, match="invoice"):
+        greeters.replace_trip_greeters(greeter.reservation, _parse(row), user=None)
+    payable.refresh_from_db()
+    assert payable.expected_amount == Decimal("60.00")
+
+
+def test_a_no_payments_user_cannot_change_a_billed_greeters_vendor_through_the_endpoint(client):
+    import json
+
+    from django.urls import reverse
+
+    from apps.accounts.factories import UserFactory
+    from apps.vendors.factories import VendorFactory
+
+    greeter = GreeterFactory(paid=True, order_level=True)
+    greeter.lead.status = "booked"
+    greeter.lead.save()
+    ReservationFactory(lead=greeter.lead)
+    _billed(greeter)
+    before = greeter.vendor_id
+    client.force_login(UserFactory())  # an agent without payments access
+
+    res = client.post(
+        reverse("order_greeter_update", args=[greeter.pk]),
+        json.dumps(_row(vendor=VendorFactory().pk, payAmount=60)),
+        content_type="application/json",
+    )
+
+    assert res.status_code == 400
+    assert (
+        res.json()["error"] == "This greeter is on a vendor bill, so who it's paid to can't change."
+    )
+    greeter.refresh_from_db()
+    assert greeter.vendor_id == before
+
+
+def test_a_billed_greeters_vendor_reads_as_a_labelled_read_only_field(client):
+    trip = ReservationFactory()
+    _billed(GreeterFactory(order_level=True, lead=trip.lead, paid=True))
+
+    body = _order_page(client, trip)
+
+    row = body[body.index("data-greeter-pay-row") :]
+    row = row[: row.index("Bill approved.")]
+    assert "readonly" in row
+    assert 'aria-label="Greeter paid to"' in row
+    assert "aria-describedby" in row
+
+
+def test_the_vendor_picker_says_where_to_add_a_vendor_when_there_are_none(client):
+    from django.urls import reverse
+
+    trip = ReservationFactory()
+    GreeterFactory(order_level=True, lead=trip.lead)
+
+    body = _order_page(client, trip)
+
+    row = body[body.index("data-greeter-pay-row") :]
+    assert "data-no-greeter-vendors" in row
+    assert reverse("vendor_list") in row[: row.index("Bill approved.")]
+
+
+def test_the_vendor_picker_has_no_empty_hint_with_vendors(client):
+    from apps.vendors.factories import VendorFactory
+
+    VendorFactory()
+    trip = ReservationFactory()
+    GreeterFactory(order_level=True, lead=trip.lead)
+
+    assert "data-no-greeter-vendors" not in _order_page(client, trip)
+
+
+def test_the_dispatch_drawer_reads_the_trips_greeters_once(client):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from django.urls import reverse
+
+    from apps.accounts.factories import UserFactory
+    from apps.accounts.models import User
+    from apps.dispatch import services
+    from apps.vendors.factories import VendorFactory
+
+    trip = _priced_trip()
+    GreeterFactory(reservation=trip, lead=trip.lead, amount=Decimal("80"), paid=True)
+    trip.lead.status = "booked"
+    trip.lead.save()
+    services.assign_direct(trip, VendorFactory(), payout=Decimal("100.00"))
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+
+    with CaptureQueriesContext(connection) as seen:
+        body = client.get(reverse("dispatch_assign_panel", args=[trip.pk])).content.decode()
+
+    on_trip = f"`reservations_greeter`.`reservation_id` IN ({trip.pk})"
+    alone = f"`reservations_greeter`.`reservation_id` = {trip.pk}"
+    trip_reads = [q for q in seen if on_trip in q["sql"] or alone in q["sql"]]
+    assert len(trip_reads) == 1  # the prefetch; pay and margin reuse it
+    margin = body[body.index(">Margin<") :]
+    assert "$" in margin[:200]

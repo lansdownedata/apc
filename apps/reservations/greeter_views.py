@@ -93,14 +93,23 @@ def greeter_bills(greeters, *, qbo_connected: bool | None = None) -> list[dict]:
     """The vendor bills of `greeters` (read with `vendor` and `payable` joined), as
     components/greeter_bill.html draws each: the shared payable panel and its actions, with
     its own invoice form ids and Paid-by select. Greeters without a bill are skipped."""
+    return bill_entries(
+        [(greeter, bill) for greeter in greeters if (bill := bill_of(greeter)) is not None],
+        qbo_connected=qbo_connected,
+    )
+
+
+def bill_entries(pairs, *, qbo_connected: bool | None = None) -> list[dict]:
+    """One components/greeter_bill.html entry per (greeter, its bill). The QuickBooks
+    connection is read once for the lot, not once per bill."""
+    from apps.integrations import qbo
     from apps.payments import payables
     from apps.payments.forms import PayableInvoiceForm
 
+    if pairs and qbo_connected is None:
+        qbo_connected = qbo.is_connected()
     out = []
-    for greeter in greeters:
-        bill = bill_of(greeter)
-        if bill is None:
-            continue
+    for greeter, bill in pairs:
         bill.greeter = greeter
         out.append(
             {
@@ -300,7 +309,7 @@ def order_greeter_context(lead: Lead, user) -> dict:
         from apps.payments import trip_money
 
         kept = trip_money.greeter_allocation(lead)
-    bills = greeter_bills(rows)
+    bills = {entry["greeter"].pk: entry for entry in greeter_bills(rows)}
     items = []
     for greeter in rows:
         item = _payload(greeter, user)
@@ -313,6 +322,12 @@ def order_greeter_context(lead: Lead, user) -> dict:
             "editable": not greeter.cancelled_at and greeter.revenue_status != reversed_,
             "mustCancel": must_cancel,
             "cancelNote": _cancel_note(greeter, kept) if payments else "",
+            # Pay and what we keep: shown while the greeter is live or cancelled and kept,
+            # never once its revenue is reversed (nothing is kept then).
+            "showMargin": greeter.revenue_status != reversed_
+            and bool(greeter.vendor_id or greeter.pay_amount),
+            "marginNegative": greeter.margin < ZERO,
+            "marginDisplay": f"{'-' if greeter.margin < ZERO else ''}${abs(greeter.margin):,.2f}",
         }
         if greeter.pk in cancel_options:
             item["cancel"] = {
@@ -328,8 +343,8 @@ def order_greeter_context(lead: Lead, user) -> dict:
     }
     return {
         "order_greeters": items,
-        # The order greeters' vendor bills, each drawn under its greeter's row (Task 12).
-        "order_greeter_bills": bills,
+        # Each greeter with its vendor bill, if it has one, drawn inside its row (Task 12).
+        "order_greeter_rows": [{"g": item, "bill": bills.get(item["id"])} for item in items],
         "payable_methods": AffiliatePayable.Method.choices,
         "greeter_can_add": can_add,
         "greeter_zone": zone,
