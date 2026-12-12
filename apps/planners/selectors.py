@@ -5,6 +5,7 @@ an attribute someone reaches for later — the fields simply aren't there."""
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
@@ -224,7 +225,7 @@ def _greeter_row(greeter: Greeter, home_abbr_for) -> dict:
 def _schedule(
     trips: list[Reservation],
     home: ZoneInfo,
-    greeters: list[Greeter] = (),
+    greeters: Sequence[Greeter] = (),
 ) -> list[dict]:
     """Days in order; each day's runs (a linked set, or a lone trip) by their first pickup,
     then the order's own greeters on that day (`greeters`, live ones only: a cancelled

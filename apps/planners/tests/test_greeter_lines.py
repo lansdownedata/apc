@@ -41,14 +41,10 @@ def planner(client):
 
 def _trip_greeter(trip, **kw):
     kw.setdefault("amount", Decimal("90"))
-    greeter = GreeterFactory(
-        reservation=trip,
-        lead=trip.lead,
-        first_name="Tomas",
-        last_name="Reyes",
-        mobile="+13105550199",
-        **kw,
-    )
+    kw.setdefault("first_name", "Tomas")
+    kw.setdefault("last_name", "Reyes")
+    kw.setdefault("mobile", "+13105550199")
+    greeter = GreeterFactory(reservation=trip, lead=trip.lead, **kw)
     trip.refresh_extras_total()
     return greeter
 
@@ -133,6 +129,18 @@ def test_an_unbooked_wedding_shows_no_greeter_and_no_person(client, planner):
     body = _page(client, lead)
 
     assert "Ana Diaz" not in body and "Tomas Reyes" not in body
+    assert "data-trip-greeter" not in body and "data-order-greeters" not in body
+    assert "Greeter" not in body
+
+
+def test_a_dispatched_trips_greeter_with_no_person_yet_says_details_are_on_the_way(client, planner):
+    lead, (trip,) = _wedding(planner)
+    _trip_greeter(trip, first_name="", last_name="", mobile="")
+    assert "Greeter details are on the way" not in html.unescape(_page(client, lead))
+
+    Reservation.objects.filter(pk=trip.pk).update(trip_status=Reservation.TripStatus.DISPATCHED)
+
+    assert "Greeter details are on the way for this trip." in html.unescape(_page(client, lead))
 
 
 def test_cancelled_and_free_greeters_are_left_off_like_cancelled_trips(client, planner):

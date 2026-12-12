@@ -54,12 +54,15 @@ def order_greeters_shown(lead) -> list[Greeter]:
 
 def person_of(greeter: Greeter) -> dict | None:
     """`{"name", "cell": {"tel", "display"} | None}` for a page that may name the greeter,
-    or None while neither a name nor a mobile is set. The caller decides whether the page
-    may: a booked order only, and on the planner portal a trip's greeter waits for its
-    trip to be Dispatched, as the driver does."""
+    or None while neither a name nor a mobile is set, and always None once it is cancelled:
+    a greeter who isn't coming is never the customer's contact. The caller decides whether
+    the page may: a booked order only, and on the planner portal a trip's greeter waits for
+    its trip to be Dispatched, as the driver does."""
     from apps.core.phone import to_e164
     from apps.core.templatetags.phone_filters import phone_display
 
+    if greeter.cancelled_at is not None:
+        return None
     tel = to_e164(greeter.mobile) or ""
     if not greeter.person_name and not tel:
         return None

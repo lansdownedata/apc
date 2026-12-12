@@ -11,6 +11,7 @@ from datetime import timedelta
 from django.conf import settings
 
 from apps.core.templatetags.phone_filters import phone_display
+from apps.reservations.greeters import order_greeters_shown
 
 
 @dataclass(frozen=True)
@@ -761,8 +762,6 @@ def build_context(lead, reservation=None) -> dict[str, str]:
             when.append(g.customer_clock)
         label = "Greeter (cancelled)" if g.cancelled_at else "Greeter"
         return " · ".join([*when, label, f"${g.total:,.2f}"])
-
-    from apps.reservations.greeters import order_greeters_shown
 
     breakdown = "\n".join(
         [

@@ -114,3 +114,40 @@ def test_a_refunded_greeter_is_gone_a_kept_one_says_cancelled_and_a_free_one_is_
     assert "$80.00" not in body
     assert "Cancelled" in body
     assert "$0.00" not in body
+
+
+# --- fix round 1 --------------------------------------------------------------------------
+
+
+def test_a_cancelled_greeters_person_is_never_shown_even_on_a_booked_order():
+    """A cancelled greeter is not coming: naming them as the customer's contact would send
+    the customer to someone who isn't there."""
+    lead, _ = _order(Lead.Status.BOOKED)
+    _order_greeter(lead, cancelled_at=timezone.now())
+
+    _, body = _page(lead)
+
+    assert "Cancelled" in body
+    assert "Ana Diaz" not in body and "(202) 555-0142" not in body
+    assert "Your greeter" not in body
+
+
+def test_the_mobile_link_is_normalised_whatever_was_typed():
+    lead, _ = _order(Lead.Status.BOOKED)
+    _order_greeter(lead, mobile="(202) 555-0142")
+
+    _, body = _page(lead)
+
+    assert 'href="tel:+12025550142"' in body and "(202) 555-0142" in body
+
+
+def test_a_kept_cancelled_greeters_amount_reads_muted():
+    lead, _ = _order()
+    _order_greeter(lead, amount=Decimal("60"), cancelled_at=timezone.now())
+
+    response, _ = _page(lead)
+    raw = response.content.decode()
+
+    card = raw[raw.index('class="trip-card greeter-card') :]
+    card = card[: card.index("</div>\n      </div>")]
+    assert "is-cancelled" in card and "$60.00" in card

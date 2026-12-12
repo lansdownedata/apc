@@ -185,6 +185,8 @@
                   {% if g.cell %}<a href="tel:{{ g.cell.tel }}" class="rounded font-semibold text-goldd focus-gold hover:underline num">{{ g.cell.display }}</a>{% endif %}
                   {% if g.name %}<span class="text-muted">Greeter</span>{% endif %}
                 </div>
+                {% elif trip.dispatched and not w.archived %}
+                <p class="mt-2 text-[12px] text-muted" data-trip-greeter>Greeter details are on the way for this trip.</p>
                 {% else %}
                 <div class="mt-1 flex items-center gap-1.5 text-[12px] text-muted" data-trip-greeter>
                   {% icon "user" class="h-4 w-4 shrink-0" %}<span>Greeter</span>

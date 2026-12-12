@@ -185,6 +185,19 @@ def test_an_unpriced_trip_lists_no_order_greeters(account, make_trip):
     assert detail["total"] is None and detail["order_greeters"] == []
 
 
+def test_a_cancelled_greeters_person_is_never_shown_even_on_a_booked_order(
+    account, client_as, make_trip
+):
+    trip = _trip(account, make_trip, status=Lead.Status.BOOKED)
+    _order_greeter(trip.lead, cancelled_at=timezone.now())
+
+    [greeter] = _detail(account, trip)["order_greeters"]
+
+    assert greeter["cancelled"] is True and greeter["person"] is None
+    body = _body(client_as(account), trip)
+    assert "Ana Diaz" not in body and "(202) 555-0142" not in body
+
+
 # --- the receipt ------------------------------------------------------------------------
 
 
