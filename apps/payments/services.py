@@ -2161,7 +2161,7 @@ def send_terms_link(lead, *, base_url: str, sender_name: str) -> str:
         raise PaymentError("The customer has already accepted the terms.")
     _link_sendable(lead)
     link = lead_services.make_terms_page_url(lead, base_url=base_url)
-    channel = _send_link(lead, "send_terms_link", {"terms_link": link}, sender_name=sender_name)
+    channel, _ = _send_link(lead, "send_terms_link", {"terms_link": link}, sender_name=sender_name)
     lead_services.extend_link(lead)  # the terms page opens on the same link
     return channel
 
@@ -2189,9 +2189,10 @@ def _reach(key: str, lead):
     raise PaymentError("No phone or email on file for this contact.")
 
 
-def _send_link(lead, key: str, values: dict, *, sender_name: str) -> str:
+def _send_link(lead, key: str, values: dict, *, sender_name: str) -> tuple[str, list[str]]:
     """Send message row ``key`` (a link) to the people it lists; returns the channel the
-    first of them got it on."""
+    first of them got it on and what a text that failed first said (see
+    `_send_to_customer`)."""
     from apps.messaging import sender
 
     channel, person, _ = _reach(key, lead)
@@ -2201,22 +2202,32 @@ def _send_link(lead, key: str, values: dict, *, sender_name: str) -> str:
     )
 
 
-def _send_to_customer(lead, *, key, body, values, channel, sender_name) -> str:
+def _send_to_customer(lead, *, key, body, values, channel, sender_name) -> tuple[str, list[str]]:
     """The row ``key`` (which renders as ``body``) to each person the row lists, texted
     through Podium when they have a mobile and emailed through our own mail otherwise,
-    recorded as outbound on the order contact's conversation. Returns ``channel``, the
-    first person's.
+    recorded as outbound on the order contact's conversation. Returns the channel that
+    reached them (the first person's) and the reasons of any text that failed.
 
-    A send that fails raises `PodiumAPIError` with the provider's reason, for the caller to
-    report as the gateway failure it is."""
+    A text that fails is followed by an email to whoever on the row has one (the channel
+    returned is then ``"email"``). A send that reaches nobody raises `PodiumAPIError` with
+    the reasons, for the caller to report as the gateway failure it is."""
     from apps.integrations.podium import PodiumAPIError
     from apps.messaging import sender
     from apps.messaging import services as messaging_services
     from apps.messaging.models import Delivery, Message
 
     result = sender.send_now(key, lead, extra_ctx=values, text_first=True)
+    errors = list(result.errors)
+    if not result.sent and any(
+        d.channel == "sms" and d.status == Delivery.Status.FAILED for d in result.deliveries
+    ):
+        # Texting failed: try the people on the row who have an email, in the same click.
+        result = sender.send_now(key, lead, extra_ctx=values, channels={"email"})
+        if result.sent:
+            channel = "email"
+        errors.extend(e for e in result.errors if e not in errors)
     if not result.sent:
-        raise PodiumAPIError("; ".join(result.errors) or "The message was not sent.")
+        raise PodiumAPIError("; ".join(errors) or "The message was not sent.")
     # Only a text has a Podium message id; an email's is our own mail's.
     uid = next(
         (
@@ -2233,12 +2244,35 @@ def _send_to_customer(lead, *, key, body, values, channel, sender_name) -> str:
         podium_message_uid=uid,
         sender_name=sender_name,
     )
-    return channel
+    return channel, errors
 
 
-def send_pay_link(lead, *, base_url: str, sender_name: str) -> str:
-    """Send the customer their pay-page link — a Podium text preferred, else an email —
-    and record it on the conversation. Returns the channel used. The page itself decides
+@dataclass(frozen=True)
+class PayLinkResult:
+    """A pay link that reached the customer: the channel it went on, the link itself (for
+    the office to copy), and what a text that failed before the email said."""
+
+    channel: str
+    link: str
+    errors: list[str]
+
+
+class PayLinkNotSent(PaymentError):
+    """The pay link reached nobody. Carries ``link`` so the office can still hand it over,
+    ``errors`` (what each channel said) and ``texting_not_connected`` (no Podium credential
+    is stored, so no text can go)."""
+
+    def __init__(self, message: str, *, link: str, errors: list[str], texting_not_connected: bool):
+        super().__init__(message)
+        self.link = link
+        self.errors = errors
+        self.texting_not_connected = texting_not_connected
+
+
+def send_pay_link(lead, *, base_url: str, sender_name: str) -> PayLinkResult:
+    """Send the customer their pay-page link — a Podium text preferred, else an email (also
+    when the text fails) — and record it on the conversation. Returns the channel used and
+    the link. The page itself decides
     what's owed (deposit, balance or the final bill); the wording is the "Payment link"
     message row's.
 
@@ -2248,9 +2282,10 @@ def send_pay_link(lead, *, base_url: str, sender_name: str) -> str:
     link goes out (`_claim_pay_link`), so an order mid-send can't be discarded; a send that
     reaches nobody puts the stamp back as it was.
 
-    A Podium failure raises `PodiumAPIError` for the caller to report; a contact with no way
-    to reach them is a `PaymentError`.
+    A send that reaches nobody raises `PayLinkNotSent`, which carries the link; a contact
+    with no way to reach them is a `PaymentError`.
     """
+    from apps.integrations.models import PodiumCredential
     from apps.integrations.podium import PodiumAPIError
 
     _live_order_only(lead)
@@ -2266,15 +2301,23 @@ def send_pay_link(lead, *, base_url: str, sender_name: str) -> str:
         trip = _open_trip_for(lead)
         what = f"trip {trip.reference}" if trip is not None else f"reservation {lead.quote_no}"
         values = {"pay_link": link, "payment_for": what}
-        channel = _send_link(lead, "send_pay_link", values, sender_name=sender_name)
-    except (PaymentError, PodiumAPIError):
+        channel, errors = _send_link(lead, "send_pay_link", values, sender_name=sender_name)
+    except PodiumAPIError as exc:
         # Raised only when nobody got the link. Anything else may come after a send that
         # went out, so the stamp stays and the order stays undiscardable.
+        _unclaim_pay_link(lead, plan, earlier)
+        raise PayLinkNotSent(
+            str(exc),
+            link=link,
+            errors=[str(exc)],
+            texting_not_connected=PodiumCredential.current() is None,
+        ) from exc
+    except PaymentError:
         _unclaim_pay_link(lead, plan, earlier)
         raise
     # Sent after the final trip, it keeps the customer's link working 31 more days.
     lead_services.extend_link(lead)
-    return channel
+    return PayLinkResult(channel=channel, link=link, errors=errors)
 
 
 def _claim_pay_link(lead) -> tuple[PaymentPlan, datetime | None]:

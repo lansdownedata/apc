@@ -41,7 +41,9 @@ def test_sends_over_sms_when_a_phone_exists(client):
     with patch("apps.integrations.podium.send_message", return_value={"uid": "m1"}) as send:
         resp = client.post(reverse("order_send_pay_link", args=[lead.pk]))
     assert resp.status_code == 200
-    assert resp.json() == {
+    body = resp.json()
+    assert body.pop("link").endswith("/pay/")
+    assert body == {
         "ok": True,
         "channel": "sms",
         "label": "Card · link sent",
@@ -56,7 +58,9 @@ def test_falls_back_to_email_when_there_is_no_phone(client):
     _owner_client(client)
     with patch("apps.integrations.podium.send_message", return_value={"uid": "m2"}) as send:
         resp = client.post(reverse("order_send_pay_link", args=[lead.pk]))
-    assert resp.json() == {
+    body = resp.json()
+    assert body.pop("link").endswith("/pay/")
+    assert body == {
         "ok": True,
         "channel": "email",
         "label": "Card · link sent",
@@ -119,7 +123,7 @@ def test_a_successful_send_stamps_pay_link_sent_at(client):
 def test_a_podium_failure_leaves_pay_link_sent_at_empty(client):
     from apps.integrations.podium import PodiumAPIError
 
-    lead = _setup(phone="+15715551212")
+    lead = _setup(phone="+15715551212", email="")
     _owner_client(client)
     with patch("apps.integrations.podium.send_message", side_effect=PodiumAPIError("boom")):
         client.post(reverse("order_send_pay_link", args=[lead.pk]))
@@ -133,3 +137,95 @@ def test_a_payment_error_leaves_pay_link_sent_at_empty(client):
     client.post(reverse("order_send_pay_link", args=[lead.pk]))
     lead.payment.refresh_from_db()
     assert lead.payment.pay_link_sent_at is None
+
+
+# --- a failed text falls back to email, and the link is always there to copy ----------
+
+
+def _text_fails(error=None):
+    from apps.integrations.podium import PodiumNotConnected
+
+    return patch(
+        "apps.integrations.podium.send_message",
+        side_effect=error or PodiumNotConnected("No Podium credential — authorize at /x/."),
+    )
+
+
+def test_pay_link_falls_back_to_email_when_the_text_fails():
+    from apps.payments import services
+
+    lead = _setup(phone="+15715551212", email="rider@example.com")
+    with _text_fails():
+        result = services.send_pay_link(lead, base_url="https://x.test", sender_name="A")
+    assert result.channel == "email"
+    assert result.link.startswith("https://x.test")
+    assert len(mail.outbox) == 1 and mail.outbox[0].to == ["rider@example.com"]
+    assert result.errors  # what the text said, for the office
+    msg = Conversation.objects.get(contact=lead.contact).messages.get()
+    assert msg.channel == Message.Channel.EMAIL
+    lead.payment.refresh_from_db()
+    assert lead.payment.pay_link_sent_at is not None
+
+
+def test_pay_link_unsent_still_returns_the_link_and_unclaims():
+    from apps.payments import services
+
+    lead = _setup(phone="+15715551212", email="")
+    with _text_fails(), pytest.raises(services.PayLinkNotSent) as e:
+        services.send_pay_link(lead, base_url="https://x.test", sender_name="A")
+    assert e.value.link.startswith("https://x.test")
+    lead.payment.refresh_from_db()
+    assert lead.payment.pay_link_sent_at is None  # the order stays discardable
+
+
+def test_pay_link_error_never_shows_a_url_path(client):
+    lead = _setup(phone="+15715551212", email="")
+    _owner_client(client)
+    with _text_fails():
+        resp = client.post(reverse("order_send_pay_link", args=[lead.pk]))
+    body = resp.json()
+    assert resp.status_code == 502
+    assert "/integrations/" not in body["error"] and "/x/" not in body["error"]
+    assert body["error"].startswith("The link could not be sent by text or email.")
+    assert "Texting is not connected: Settings → Integrations." in body["error"]
+    assert body["link"].startswith("http") and "/quote/" in body["link"]
+
+
+def test_a_failure_that_is_not_a_missing_connection_has_no_connection_hint(client):
+    from apps.integrations.models import PodiumCredential
+    from apps.integrations.podium import PodiumAPIError
+
+    lead = _setup(phone="+15715551212", email="")
+    _owner_client(client)
+    with (
+        patch.object(PodiumCredential, "current", return_value=object()),
+        _text_fails(PodiumAPIError("boom")),
+    ):
+        body = client.post(reverse("order_send_pay_link", args=[lead.pk])).json()
+    assert body["error"] == "The link could not be sent by text or email."
+    assert body["link"]
+
+
+def test_the_view_answers_the_link_on_success(client):
+    lead = _setup(phone="+15715551212", email="rider@example.com")
+    _owner_client(client)
+    with patch("apps.integrations.podium.send_message", return_value={"uid": "m1"}):
+        body = client.post(reverse("order_send_pay_link", args=[lead.pk])).json()
+    assert body["channel"] == "sms" and "/quote/" in body["link"]
+
+
+def test_the_view_reports_the_email_fallback(client):
+    lead = _setup(phone="+15715551212", email="rider@example.com")
+    _owner_client(client)
+    with _text_fails():
+        resp = client.post(reverse("order_send_pay_link", args=[lead.pk]))
+    assert resp.status_code == 200 and resp.json()["channel"] == "email"
+
+
+def test_the_terms_link_falls_back_to_email_too():
+    from apps.payments import services
+
+    lead = _setup(phone="+15715551212", email="rider@example.com")
+    with _text_fails():
+        channel = services.send_terms_link(lead, base_url="https://x.test", sender_name="A")
+    assert channel == "email"

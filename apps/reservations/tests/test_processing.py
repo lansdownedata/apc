@@ -337,7 +337,7 @@ def test_processing_with_no_card_sends_the_link_and_locks(agent, settings):
     with (
         patch.object(stripe.PaymentIntent, "create", return_value=_intent("pi_link")),
         patch.object(stripe.Customer, "create", return_value=MagicMock(id="cus_new")),
-        patch("apps.payments.services._send_to_customer", return_value="sms") as send,
+        patch("apps.payments.services._send_to_customer", return_value=("sms", [])) as send,
     ):
         review = processing.process(
             trip, user=agent, expected="200.00", collect="link", base_url="https://x"
@@ -681,7 +681,7 @@ def test_refund_and_keep_cancel_an_open_pay_link(agent, settings):
     with (
         patch.object(stripe.PaymentIntent, "create", return_value=_intent("pi_link")),
         patch.object(stripe.Customer, "create", return_value=MagicMock(id="cus_new")),
-        patch("apps.payments.services._send_to_customer", return_value="sms"),
+        patch("apps.payments.services._send_to_customer", return_value=("sms", [])),
     ):
         processing.process(trip, user=agent, expected="200.00", collect="link")
     with patch.object(stripe.PaymentIntent, "cancel") as cancel:
@@ -763,7 +763,7 @@ def test_add_charge_is_refused_while_a_pay_link_is_open(agent, settings):
     with (
         patch.object(stripe.PaymentIntent, "create", return_value=_intent("pi_link")),
         patch.object(stripe.Customer, "create", return_value=MagicMock(id="cus_new")),
-        patch("apps.payments.services._send_to_customer", return_value="sms"),
+        patch("apps.payments.services._send_to_customer", return_value=("sms", [])),
     ):
         processing.process(trip, user=agent, expected="200.00", collect="link")
 

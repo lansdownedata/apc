@@ -536,11 +536,19 @@ def order_send_pay_link(request, lead_id):
     record it as an outbound message on the conversation."""
     lead = get_object_or_404(Lead.objects.select_related("contact"), pk=lead_id)
     try:
-        channel = services.send_pay_link(
+        sent = services.send_pay_link(
             lead,
             base_url=request.build_absolute_uri("/")[:-1],
             sender_name=request.user.get_full_name() or request.user.username,
         )
+    except services.PayLinkNotSent as exc:
+        # The raw reasons (which can carry a settings path) go to the log, not the screen;
+        # the link is the office's to hand over.
+        logger.warning("pay link for lead %s reached nobody: %s", lead.pk, exc.errors)
+        message = "The link could not be sent by text or email."
+        if exc.texting_not_connected:
+            message += " Texting is not connected: Settings → Integrations."
+        return JsonResponse({"ok": False, "error": message, "link": exc.link}, status=502)
     except services.PaymentError as exc:
         return _json_error(str(exc))
     except (PodiumAPIError, PodiumNotConnected) as exc:
@@ -550,7 +558,7 @@ def order_send_pay_link(request, lead_id):
         # A timeout or refused connection never reaches PodiumAPIError (that wraps HTTP
         # errors only); report it as the gateway failure it is, not a 500.
         return _json_error("Could not reach Podium. Please try again.", status=502)
-    answer = {"ok": True, "channel": channel, **_payment_button(lead.pk)}
+    answer = {"ok": True, "channel": sent.channel, "link": sent.link, **_payment_button(lead.pk)}
     # The send may have brought an expired link back: the panel's line says until when.
     if line := lead_services.link_status(lead).line:
         answer["link_line"] = line

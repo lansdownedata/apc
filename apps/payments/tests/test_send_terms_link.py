@@ -101,7 +101,7 @@ def test_the_endpoint_returns_the_channel_for_any_staff_member(client):
 
 
 def test_podium_down_is_a_502(client):
-    lead = _setup(phone="+15715551212")
+    lead = _setup(phone="+15715551212", email="")
     client.force_login(UserFactory())
 
     with patch(SEND, side_effect=PodiumAPIError(500, "boom")):
@@ -113,7 +113,7 @@ def test_podium_down_is_a_502(client):
 
 def test_a_podium_refusal_reads_cleanly(client):
     """LEAD-15: the toast showed Podium's raw JSON."""
-    lead = _setup(phone="+15715551212")
+    lead = _setup(phone="+15715551212", email="")
     client.force_login(UserFactory())
     raw = (
         '400 POST https://api.podium.com/v4/messages → {"code":"bad_request",'
@@ -154,7 +154,7 @@ def test_the_button_shows_only_for_a_booked_order_without_acceptance(client):
 def test_a_podium_network_failure_is_a_502_not_a_500(client, name):
     import requests
 
-    lead = _setup(phone="+15715551212")
+    lead = _setup(phone="+15715551212", email="")
     client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
 
     with patch(SEND, side_effect=requests.ConnectionError("unreachable")):

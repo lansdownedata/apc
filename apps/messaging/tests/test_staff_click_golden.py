@@ -116,12 +116,12 @@ def _send_quote_by_text_only():
 
 def _pay_link_by_text():
     lead, _ = _booked()
-    assert payments.send_pay_link(lead, base_url=s.BASE_URL, sender_name=AGENT) == "sms"
+    assert payments.send_pay_link(lead, base_url=s.BASE_URL, sender_name=AGENT).channel == "sms"
 
 
 def _pay_link_by_email():
     lead, _ = _booked({**s.DANA, "phone": ""})
-    assert payments.send_pay_link(lead, base_url=s.BASE_URL, sender_name=AGENT) == "email"
+    assert payments.send_pay_link(lead, base_url=s.BASE_URL, sender_name=AGENT).channel == "email"
 
 
 def _pay_link_for_a_trip():
@@ -135,7 +135,7 @@ def _pay_link_for_a_trip():
         stripe_client_secret="pi_golden_link_secret",
         idempotency_key="golden-trip-link",
     )
-    assert payments.send_pay_link(lead, base_url=s.BASE_URL, sender_name=AGENT) == "sms"
+    assert payments.send_pay_link(lead, base_url=s.BASE_URL, sender_name=AGENT).channel == "sms"
 
 
 def _terms_link_by_text():

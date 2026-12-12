@@ -308,9 +308,11 @@ def test_a_failed_pay_link_send_extends_nothing():
     from apps.integrations.podium import PodiumAPIError
 
     lead = _lead(days_ago=40)
+    lead.contact.email = ""
+    lead.contact.save(update_fields=["email"])
     with (
         patch("apps.integrations.podium.send_message", side_effect=PodiumAPIError("no")),
-        pytest.raises(PodiumAPIError),
+        pytest.raises(payment_services.PayLinkNotSent),
     ):
         payment_services.send_pay_link(lead, base_url=BASE_URL, sender_name="Sam")
     lead.refresh_from_db()

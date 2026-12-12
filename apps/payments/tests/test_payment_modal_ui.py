@@ -253,7 +253,9 @@ def test_send_pay_link_response_carries_label_and_state(staff_client, outbound_o
     lead = _order()
     resp = staff_client.post(reverse("order_send_pay_link", args=[lead.pk]))
     assert resp.status_code == 200
-    assert resp.json() == {
+    body = resp.json()
+    assert body.pop("link").endswith("/pay/")
+    assert body == {
         "ok": True,
         "channel": "sms",
         "label": "Card · link sent",

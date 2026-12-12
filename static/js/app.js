@@ -927,7 +927,9 @@ async function postForm(url, data = {}) {
   });
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok || json.ok === false) {
-    throw new Error(json.error || "Request failed.");
+    const err = new Error(json.error || "Request failed.");
+    err.data = json;
+    throw err;
   }
   return json;
 }
@@ -2364,6 +2366,34 @@ window.adminCardPay = adminCardPay;
 /* send() resolves to the endpoint's answer, or undefined when nothing went out, so the
    Payment modal can put the pay link's new label on its button. */
 function sendPayLink(url, title) {
+  // The link the office can hand over, in both outcomes (the Send quote modal's shape).
+  // Built with textContent: the link is server text.
+  const showLink = (heading, variant, lead, link) => {
+    const wrap = document.createElement("div");
+    const intro = document.createElement("p");
+    intro.className = "text-[13px] text-muted";
+    intro.textContent = lead;
+    const url = document.createElement("p");
+    url.className = "text-[12px] text-ink break-all mt-3";
+    url.textContent = link;
+    wrap.append(intro, url);
+    // Opened on the next macrotask so the modal that may be closing does not clobber it.
+    setTimeout(
+      () =>
+        Alpine.store("modal").show({
+          title: heading,
+          variant,
+          html: wrap.outerHTML,
+          confirmText: "Copy link",
+          cancelText: "Close",
+          onConfirm: () => {
+            if (navigator.clipboard) navigator.clipboard.writeText(link);
+            Alpine.store("toast").push({ type: "success", title: "Link copied" });
+          },
+        }),
+      0,
+    );
+  };
   return {
     busy: false,
     send() {
@@ -2376,15 +2406,27 @@ function sendPayLink(url, title) {
             title: title || "Payment link sent",
             message: "Sent by " + (r.channel === "sms" ? "text message" : "email") + ".",
           });
+          if (r.link)
+            showLink(
+              title || "Payment link sent",
+              "success",
+              "Sent by " + (r.channel === "sms" ? "text message" : "email") + ". Here is the link if you need it again.",
+              r.link,
+            );
           return r;
         })
-        .catch((e) =>
+        .catch((e) => {
+          const link = e.data && e.data.link;
+          if (link) {
+            showLink("Payment link not sent", "danger", e.message || "Please try again.", link);
+            return;
+          }
           Alpine.store("toast").push({
             type: "danger",
             title: "Could not send",
             message: e.message || "Please try again.",
-          }),
-        )
+          });
+        })
         .finally(() => {
           this.busy = false;
         });

@@ -137,9 +137,11 @@ def test_a_pay_link_podium_refused_is_unclaimed_but_its_failed_send_refuses_the_
 ):
     """The stamp is put back, but the failed send's touch-point counts as touched."""
     lead = _order()
+    lead.contact.email = ""
+    lead.contact.save(update_fields=["email"])
     with (
         patch("apps.integrations.podium.send_message", side_effect=PodiumAPIError("boom")),
-        pytest.raises(PodiumAPIError),
+        pytest.raises(payments.PayLinkNotSent),
     ):
         _send_link(_fresh(lead))
     assert PaymentPlan.objects.get(lead=lead).pay_link_sent_at is None

@@ -126,7 +126,7 @@ def test_no_card_payment_opens_on_the_plan(history):
 
 def test_a_live_imported_order_still_takes_a_pay_link(orders, outbound_on):
     _, live = orders
-    with patch("apps.payments.services._send_link", return_value="sms") as send:
+    with patch("apps.payments.services._send_link", return_value=("sms", [])) as send:
         payment_services.send_pay_link(live, base_url="https://portal.test", sender_name="Sam")
     send.assert_called_once()
 
