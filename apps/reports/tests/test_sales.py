@@ -205,10 +205,12 @@ def test_query_count_does_not_grow_with_trips(django_assert_max_num_queries):
             booked_trip(contact=ContactFactory(company=CompanyFactory()))
 
     make(3)
-    with django_assert_max_num_queries(5):
+    # The sales, then the kept money (`kept_amounts`: five reads, the orders' own greeters
+    # among them), however many trips.
+    with django_assert_max_num_queries(6):
         assert len(sale_lines(JAN1, DEC31)) == 6
     make(9)
-    with django_assert_max_num_queries(5):
+    with django_assert_max_num_queries(6):
         assert len(sale_lines(JAN1, DEC31)) == 24
 
 

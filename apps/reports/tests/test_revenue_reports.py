@@ -399,9 +399,9 @@ def test_full_dashboard_query_ceiling_over_five_years_of_history(client, admin):
     _history()
     full = _dashboard_queries(client)
     assert full <= DASHBOARD_CEILING
-    # The kept-money lookups, once, however many trips, and the open-pipeline figure's order
-    # greeters, once.
-    assert full - empty <= 7
+    # The kept-money lookups (the allocation reads the orders' own greeters too), once,
+    # however many trips, and the open-pipeline figure's order greeters, once.
+    assert full - empty <= 8
 
 
 def test_one_read_gives_the_same_cards_as_reading_per_card(client, admin):

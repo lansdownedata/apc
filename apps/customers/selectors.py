@@ -297,8 +297,8 @@ def with_labels(trips: QuerySet[Reservation]) -> QuerySet[Reservation]:
 
 def paid_amounts(trips: list[Reservation]) -> dict[int, Decimal]:
     """What the customer has paid for each priced trip: the sum
-    `trip_money.money_for(trip).allocated` makes, in four queries however many trips and
-    orders there are: `trip_money.allocations` for every order at once (three) and one
+    `trip_money.money_for(trip).allocated` makes, in five queries however many trips and
+    orders there are: `trip_money.allocations` for every order at once (four) and one
     charge query for all the trips."""
     priced = [t for t in trips if receipts.priced(t)]
     if not priced:
@@ -336,7 +336,7 @@ def kept_amounts(
     trips: Iterable[Reservation], paid: dict[int, Decimal] | None = None
 ) -> dict[int, Decimal]:
     """What the customer paid and we kept, per priced cancelled trip whose figure is that
-    (`receipts.shows_kept`): four queries when there is one, none otherwise. `paid` is the
+    (`receipts.shows_kept`): five queries when there is one, none otherwise. `paid` is the
     `paid_amounts` of `trips` when the caller has them already."""
     cancelled = [t for t in trips if receipts.priced(t) and receipts.shows_kept(t)]
     if not cancelled:

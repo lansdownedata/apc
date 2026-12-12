@@ -472,9 +472,9 @@ def test_trips_query_count_with_50_rows(
 # options (measured: 9). Upcoming and Requests have nothing to total: one fewer.
 BASE_QUERIES = 9
 # What the cancelled trips kept: their own charges, and `trip_money.allocations` for every
-# order holding one at once (prepaid sums, frozen shares, the orders' trips). Fixed, however
-# many orders were cancelled.
-KEPT_QUERIES = 4
+# order holding one at once (prepaid sums, frozen shares, the orders' trips, the orders' own
+# greeters). Fixed, however many orders were cancelled.
+KEPT_QUERIES = 5
 # "Show more": session, account, last seen; the next page of trips, their stops and
 # passengers. No count, no total, no options.
 MORE_QUERIES = 6
