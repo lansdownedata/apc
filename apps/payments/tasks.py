@@ -177,6 +177,7 @@ def charge_due_balances() -> int:
         .exclude(lead__billing_group__isnull=False)  # invoiced, never charged (APC-105)
         .exclude(lead__imported_history=True)  # closed in LimoAnywhere (APC-146)
         .select_related("lead")
+        .prefetch_related("lead__reservations", "charges")
     )
     for plan in scheduled:
         if plan.balance_due_now:

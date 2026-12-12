@@ -181,8 +181,9 @@ def home(account: CustomerAccount) -> dict:
         if lead_id in quotes or trips[0].lead.status == Lead.Status.BOOKED
     ]
     finished = _finished_may_owe(account, set(by_lead))
-    # `quote_total`, `balance_due_now` and the pay page all read the order's trips.
-    prefetch_related_objects([*asked, *finished], "reservations")
+    # `quote_total`, `balance_due_now` and the pay page all read the order's trips; the
+    # balance date also reads the plan's charges.
+    prefetch_related_objects([*asked, *finished], "reservations", "payment__charges")
     owing = selectors.owing([*asked, *finished])
 
     behind: dict[int, list[Reservation]] = defaultdict(list)

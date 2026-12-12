@@ -543,7 +543,8 @@ def owing(leads: list[Lead]) -> dict[int, tuple[str, Decimal]]:
     reads the ledger, about 11 queries an order, so only an order whose plan flags or an
     open trip link say it may owe is asked, and only the first `WAITING_PAY_CHECKS` of those
     in the order given (Home passes soonest trip ahead first); every other order costs
-    nothing. Prefetch each lead's `reservations`: the plan and the pay page read them."""
+    nothing. Prefetch each lead's `reservations` and `payment__charges`: the plan and the pay
+    page read them."""
     booked = [
         lead
         for lead in leads

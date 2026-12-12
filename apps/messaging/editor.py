@@ -420,7 +420,7 @@ def _balances_scheduled() -> list:
         Lead.objects.filter(payment__balance_status=PaymentPlan.BalanceStatus.SCHEDULED)
         .exclude(payment__stripe_payment_method_id="")
         .select_related("payment")
-        .prefetch_related("reservations")
+        .prefetch_related("reservations", "payment__charges")
     )
     return [
         lead
