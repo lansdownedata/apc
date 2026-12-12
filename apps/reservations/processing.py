@@ -308,6 +308,9 @@ class ProcessingError(ValueError):
 
 COLLECT_CHOICES = ("card", "link", "refund", "keep", "invoice")
 ON_ACCOUNT = "This order is billed to an account: process it for the invoice."
+# A pay link that reached nobody: the gateway's own words (a setup path, a raw refusal) are
+# for the log, never the processing screen.
+LINK_NOT_SENT = "The link could not be sent by text or email."
 
 
 def invoice_note(lead) -> str:
@@ -500,6 +503,8 @@ def process(
                 raise ProcessingError("Refund the overpayment, or hold it as credit.")
         else:
             _cancel_open_links(trip)
+    except payments.PayLinkNotSent as exc:
+        raise ProcessingError(LINK_NOT_SENT) from exc
     except payments.PaymentError as exc:
         raise ProcessingError(str(exc)) from exc
     except stripe.error.StripeError as exc:
@@ -821,6 +826,9 @@ def add_charge(
         else:
             charge = trip_money.charge_trip(trip, amount, note=label, lines=lines)
             kind = ProcessingEvent.Kind.CHARGE_ADDED
+    except payments.PayLinkNotSent as exc:
+        extra.delete()
+        raise ProcessingError(LINK_NOT_SENT) from exc
     except (
         ProcessingError,
         payments.PaymentError,

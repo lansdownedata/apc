@@ -915,3 +915,48 @@ def test_hold_as_credit_says_it_is_owed_to_the_customer(agent):
     # Still a liability on the books, not revenue: the cash beyond the trip stays deferred.
     books = ledger.order_balances(trip.lead)
     assert books["recognized"] == Decimal("400.00") and books["deferred"] == Decimal("200.00")
+
+
+# --- a pay link that reaches nobody reads plainly -------------------------------------------
+LINK_NOT_SENT = "The link could not be sent by text or email."
+
+
+def _unreachable_trip():
+    """A trip owing $200 on a card-less order whose contact has a mobile and no email, with
+    no Podium credential stored: the text fails and no email can follow it."""
+    trip = _trip(contact=ContactFactory(phone="+15715551212", email=""))
+    _paid(trip, card=False, extra_hours=Decimal("1"))
+    return trip
+
+
+def test_a_processing_pay_link_that_reaches_nobody_reads_plainly(agent, settings):
+    settings.OUTBOUND_ENABLED = True
+    trip = _unreachable_trip()
+
+    with (
+        patch.object(stripe.PaymentIntent, "create", return_value=_intent("pi_link")),
+        patch.object(stripe.Customer, "create", return_value=MagicMock(id="cus_new")),
+        pytest.raises(processing.ProcessingError) as raised,
+    ):
+        processing.process(trip, user=agent, expected="200.00", collect="link")
+
+    assert str(raised.value) == LINK_NOT_SENT
+    assert "/integrations/" not in str(raised.value)
+
+
+def test_an_added_charges_pay_link_that_reaches_nobody_reads_plainly(agent, settings):
+    settings.OUTBOUND_ENABLED = True
+    trip = _unreachable_trip()
+    trip.overtime_hours = Decimal("0")
+    trip.save(update_fields=["overtime_hours"])
+    processing.process(trip, user=agent, expected="0.00")
+
+    with (
+        patch.object(stripe.PaymentIntent, "create", return_value=_intent("pi_link")),
+        patch.object(stripe.Customer, "create", return_value=MagicMock(id="cus_new")),
+        pytest.raises(processing.ProcessingError) as raised,
+    ):
+        processing.add_charge(trip, user=agent, amount="50", label="Parking", collect="link")
+
+    assert str(raised.value) == LINK_NOT_SENT
+    assert "/integrations/" not in str(raised.value)
