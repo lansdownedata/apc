@@ -248,7 +248,7 @@ def approve(payable: AffiliatePayable, *, user, note: str = "") -> AffiliatePaya
         if payable.status != AffiliatePayable.Status.DRAFT:
             raise PayableError("This payable is already approved.")
         if payable.invoice_amount is None:
-            raise PayableError("Enter the affiliate's invoice amount before approving.")
+            raise PayableError("Enter the vendor's invoice amount before approving.")
         payable.expected_amount = _expected(payable)
         note = (note or "").strip()
         if payable.variance and not note:

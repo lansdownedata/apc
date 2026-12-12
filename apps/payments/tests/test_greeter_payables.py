@@ -62,9 +62,12 @@ def agent():
     return UserFactory()
 
 
-def _trip(status=S.DONE, *, lead=None, greeter_pay="60.00", vendor=None, **greeter):
+_NEW_VENDOR = object()
+
+
+def _trip(status=S.DONE, *, lead=None, greeter_pay="60.00", vendor=_NEW_VENDOR, **greeter):
     """A trip that ran yesterday, prepaid in full, with one trip-level greeter paid
-    `greeter_pay` to `vendor`."""
+    `greeter_pay` to `vendor` (a new one by default; None for no vendor)."""
     lead = lead or LeadFactory(status=Lead.Status.BOOKED)
     trip = ReservationFactory(
         lead=lead,
@@ -80,7 +83,7 @@ def _trip(status=S.DONE, *, lead=None, greeter_pay="60.00", vendor=None, **greet
     GreeterFactory(
         reservation=trip,
         amount=Decimal("100.00"),
-        vendor=vendor if vendor is not None else VendorFactory(name="Meet & Greet Co"),
+        vendor=VendorFactory(name="Meet & Greet Co") if vendor is _NEW_VENDOR else vendor,
         pay_amount=Decimal(greeter_pay),
         **greeter,
     )
@@ -224,8 +227,6 @@ def test_an_unprocessed_trips_greeter_has_no_payable_yet():
 )
 def test_a_greeter_with_no_pay_or_no_vendor_gets_no_payable(agent, over):
     trip = _trip(**over)
-    if over.get("vendor", True) is None:
-        Greeter.objects.filter(reservation=trip).update(vendor=None)
 
     processing.process(trip, user=agent, expected="0.00")
 
@@ -247,6 +248,28 @@ def test_a_cancelled_trips_greeter_is_not_paid():
     TripReview.objects.create(reservation=trip, processed_at=timezone.now())
 
     assert payables.ensure_greeter_payables(trip.lead) == []
+    recognize_due_revenue()
+    assert not AffiliatePayable.objects.filter(greeter__reservation=trip).exists()
+
+
+def test_the_nightly_pass_makes_a_trip_greeter_payable_processing_missed(agent):
+    trip = _trip()
+    with patch("apps.payments.payables.ensure_greeter_payables", side_effect=RuntimeError("boom")):
+        processing.process(trip, user=agent, expected="0.00")
+    assert not AffiliatePayable.objects.filter(greeter__reservation=trip).exists()
+
+    recognize_due_revenue()
+
+    payable = AffiliatePayable.objects.get(greeter__reservation=trip)
+    assert payable.expected_amount == Decimal("60.00")
+
+
+def test_the_nightly_pass_never_pays_an_unprocessed_trips_greeter():
+    trip = _trip()
+
+    recognize_due_revenue()
+
+    assert not AffiliatePayable.objects.filter(greeter__reservation=trip).exists()
 
 
 # --- order-level: the day after its date, from the daily pass ------------------------------
@@ -608,7 +631,14 @@ def test_a_greeter_bill_posts_to_the_greeter_expense_account(connected, order_le
     (line,) = body["Line"]
     assert line["Amount"] == 65.0
     assert line["AccountBasedExpenseLineDetail"]["AccountRef"] == {"value": "71"}
-    assert "greeter" in line["Description"].lower()
+    if order_level:
+        assert line["Description"] == (
+            f"{payable.lead.quote_no} greeter Oct 20, 2026 (approved: Waited longer)"
+        )
+    else:
+        assert line["Description"] == (
+            f"{payable.trip.reference} greeter (approved: Waited longer)"
+        )
     assert payable.lead.quote_no in body["PrivateNote"]
 
 
@@ -654,7 +684,8 @@ def test_the_run_holds_greeter_bills_without_their_account_and_sends_the_rest(co
     assert farm_out.qbo_sync_state == SyncState.SYNCED
     assert greeter_payable.qbo_sync_state == SyncState.ERROR
     assert "greeters" in greeter_payable.qbo_sync_error
-    assert Notification.objects.count() == 1
+    (alert,) = Notification.objects.all()
+    assert alert.title == "Greeter bills can't go to QuickBooks yet"
 
 
 def test_a_vendor_with_only_a_greeter_bill_is_pushed():

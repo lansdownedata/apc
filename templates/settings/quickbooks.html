@@ -93,7 +93,7 @@
         {% include "components/searchable_select.html" with name="greeter_expense_account" field_id="qbo-greeter-expense-account" options=expense_choices selected=greeter_expense_selected empty_label="Choose an account" %}</label>
       <label class="block"><span class="block text-[12px] font-medium text-ink mb-1">Bank account payments come from</span>
         {% include "components/searchable_select.html" with name="payment_account" field_id="qbo-payment-account" options=payment_choices selected=payment_selected empty_label="Choose an account" %}</label>
-      <label class="block"><span class="block text-[12px] font-medium text-ink mb-1">Push affiliate bills approved from</span>
+      <label class="block"><span class="block text-[12px] font-medium text-ink mb-1">Push vendor bills approved from</span>
         <input type="text" name="bills_from" id="qbo-bills-from" class="field" data-flatpickr data-fp-past
                placeholder="Choose a date" value="{{ bills_from|date:'Y-m-d' }}"></label>
       {% if not expense_choices or not payment_choices %}

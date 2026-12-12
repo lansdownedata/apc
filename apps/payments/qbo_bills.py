@@ -68,7 +68,7 @@ ZERO = Decimal("0.00")
 _NO_EXPENSE_ACCOUNT = (
     "Choose the expense account for affiliate bills in Settings → QuickBooks, then retry."
 )
-_NO_START_DATE = "Waiting: choose the start date for affiliate bills in Settings → QuickBooks."
+_NO_START_DATE = "Waiting: choose the start date for vendor bills in Settings → QuickBooks."
 _NO_GREETER_ACCOUNT = (
     "Map a QuickBooks expense account for greeters in Settings → QuickBooks first."
 )
@@ -538,15 +538,16 @@ def _local_date(moment, payable: AffiliatePayable):
 
 
 def _job(payable: AffiliatePayable) -> str:
-    """What the bill is for, in a line or a memo: the trip, the trip's greeter, or the
-    order's greeter on its day."""
+    """What the bill is for, in a line or a memo: the trip, the trip's greeter ("APC-600142
+    greeter"), or the order's greeter on its day ("Q-1042 greeter Oct 20, 2026")."""
     trip = payable.trip
     if not payable.greeter_id:
         return trip.reference
     if trip is not None:
         return f"{trip.reference} greeter"
+    label = f"{payable.lead.quote_no} greeter"
     day = payable.greeter.service_date
-    return f"Greeter {day:%b} {day.day}" if day else "Greeter"
+    return f"{label} {day:%b} {day.day}, {day.year}" if day else label
 
 
 def _customer_ref(lead, realm: str) -> dict | None:
@@ -994,13 +995,26 @@ def _block_all(rows, prefix: str, message: str) -> bool:
     return bool(fresh)
 
 
-def _alert_blocked(message: str) -> None:
+def _kinds(rows) -> set[str]:
+    """Which bills a blocked batch holds: "greeter", "affiliate" or both."""
+    return {"greeter" if r.greeter_id else "affiliate" for r in rows}
+
+
+_HELD_TITLES = {
+    frozenset({"affiliate"}): "Affiliate bills can't go to QuickBooks yet",
+    frozenset({"greeter"}): "Greeter bills can't go to QuickBooks yet",
+}
+
+
+def _alert_blocked(message: str, kinds: set[str]) -> None:
+    """One alert for the run, titled by what was held: affiliate bills, greeter bills, or
+    vendor bills when both were."""
     from apps.notifications.models import Notification
 
     Notification.notify(
         None,
         Notification.Kind.SYNC_FAILED,
-        title="Affiliate bills can't go to QuickBooks yet",
+        title=_HELD_TITLES.get(frozenset(kinds), "Vendor bills can't go to QuickBooks yet"),
         detail=message,
     )
 
@@ -1016,6 +1030,7 @@ def sync_pending(budget: PushBudget | None = None) -> int:
     start = bills_from()
     pushed = attempted = 0
     blocked: list[str] = []  # newly blocked by a missing setting: alert once for the run
+    held: set[str] = set()  # and which kinds of bill those were
     try:
         for vendor in pending_vendors(realm, start):
             if attempted >= SYNC_BATCH or (budget and budget.expired()):
@@ -1028,6 +1043,7 @@ def sync_pending(budget: PushBudget | None = None) -> int:
             for rows, prefix in ((bills, "qbo_"), (payments, "qbo_payment_")):
                 if _block_all(rows, prefix, _NO_START_DATE):
                     blocked.append(_NO_START_DATE)
+                    held |= _kinds(rows)
             return pushed
         bills = [b for b in bills if in_window(b, start)]
         payments = [p for p in payments if in_window(p, start)]
@@ -1041,6 +1057,7 @@ def sync_pending(budget: PushBudget | None = None) -> int:
             if rows and mapped is None:
                 if _block_all(rows, "qbo_", unset):
                     blocked.append(unset)
+                    held |= _kinds(rows)
                 continue
             for payable in rows:
                 if not _in_company(payable.vendor, realm):
@@ -1056,6 +1073,7 @@ def sync_pending(budget: PushBudget | None = None) -> int:
         if payments and payment_account_ref() is None:
             if _block_all(payments, "qbo_payment_", _NO_PAYMENT_ACCOUNT):
                 blocked.append(_NO_PAYMENT_ACCOUNT)
+                held |= _kinds(payments)
         else:
             for payable in payments:
                 if attempted >= SYNC_BATCH or (budget and budget.expired()):
@@ -1074,7 +1092,7 @@ def sync_pending(budget: PushBudget | None = None) -> int:
         logger.warning("QuickBooks bill sync paused: %s", exc)
     finally:
         if blocked:
-            _alert_blocked(" ".join(dict.fromkeys(blocked)))
+            _alert_blocked(" ".join(dict.fromkeys(blocked)), held)
     return pushed
 
 
@@ -1108,7 +1126,7 @@ def push_everything_for(payable: AffiliatePayable) -> str:
     start = bills_from()
     if start is not None and not in_window(payable, start):
         return (
-            f"Approved before {start:%b} {start.day}, {start.year}, when affiliate bills started"
+            f"Approved before {start:%b} {start.day}, {start.year}, when vendor bills started"
             " going to QuickBooks, so it isn't sent."
         )
     realm = customers.current_realm()

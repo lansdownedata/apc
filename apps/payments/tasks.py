@@ -3,7 +3,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 
 from apps.reservations.models import EARNED_TERMINAL_STATUSES, Greeter, Reservation
@@ -255,22 +255,28 @@ def _ensure_greeter_payables() -> None:
     """Make the payable of each booked order's own greeter whose date has passed, in the
     same pass that recognises its revenue (spec 2026-12-11, "Greeter pay"), whether or not
     recognition posted anything: a free greeter or one paid outside still has a vendor to
-    pay. `payables.ensure_greeter_payables` decides each greeter; this only finds the
-    orders, and one failing never stops the rest."""
+    pay. Also any processed trip's greeter whose payable processing failed to make.
+    `payables.ensure_greeter_payables` decides each greeter; this only finds the orders,
+    and one failing never stops the rest."""
     from apps.leads.models import Lead
 
     from . import payables
 
+    order_due = Q(
+        reservation__isnull=True,
+        service_date__lt=timezone.localdate(timezone=_FURTHEST_AHEAD_ZONE),
+    )
+    trip_processed = Q(reservation__isnull=False, reservation__review__processed_at__isnull=False)
     lead_ids = (
         Greeter.objects.filter(
-            reservation__isnull=True,
-            service_date__lt=timezone.localdate(timezone=_FURTHEST_AHEAD_ZONE),
+            order_due | trip_processed,
             vendor__isnull=False,
             pay_amount__gt=0,
             payable__isnull=True,
             lead__status=Lead.Status.BOOKED,
         )
         .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
+        .exclude(reservation__trip_status=Reservation.TripStatus.CANCELLED)
         .exclude(lead__imported_history=True)
         .values_list("lead_id", flat=True)
         .distinct()
