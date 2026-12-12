@@ -758,11 +758,11 @@ def quote_deposit_success(request, token: str) -> HttpResponse:
 
 def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
     plan = getattr(lead, "payment", None)
-    deposit_unpaid = plan is None or plan.deposit_status != plan.DepositStatus.PAID
     is_expired = lead.status == Lead.Status.QUOTED and lead.quote_expired
-    is_active = (lead.status == Lead.Status.QUOTED and not lead.quote_expired) or (
-        lead.status == Lead.Status.BOOKED and deposit_unpaid and not lead.on_account
-    )
+    # A booked order is paid for, not quoted: its button follows what the pay page asks for.
+    pay_kind, _ = payment_services.pay_state(lead)
+    owes_on_booking = lead.status == Lead.Status.BOOKED and pay_kind is not None
+    is_active = (lead.status == Lead.Status.QUOTED and not lead.quote_expired) or owes_on_booking
     # LimoAnywhere history (APC-146): paid and closed there, so no Book, Pay or terms here.
     closed = HISTORY_CLOSED_CUSTOMER if lead.imported_history else ""
     return {
@@ -788,7 +788,9 @@ def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
         "quote_total": lead.quote_total,
         "is_active": is_active and not closed,
         "is_expired": is_expired,
-        "is_booked": lead.status == Lead.Status.BOOKED and (not deposit_unpaid or lead.on_account),
+        "is_booked": lead.status == Lead.Status.BOOKED and not owes_on_booking,
+        "is_booking": lead.status == Lead.Status.BOOKED,
+        "pay_button": "Pay deposit" if pay_kind == "deposit" else "Pay balance",
         "closed": closed,
         # APC-105: no deposit and no pay step; Book accepts the terms and books.
         "on_account": lead.on_account,

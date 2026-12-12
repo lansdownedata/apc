@@ -194,23 +194,31 @@
     <!-- actions: none on a draft (its Discard is in the banner), so no empty row -->
     {% if lead.status != 'draft' %}
     <div data-order-actions class="flex flex-wrap items-center gap-2.5 mt-5 pt-4 border-t border-line">
-      {% if not farm_in and not lead.imported_history and not link_status.nothing_to_send %}{% if lead.status == 'new' or lead.status == 'quoted' or lead.status == 'booked' and not payment.is_paid_in_full %}
+      {% if not farm_in and not lead.imported_history and not link_status.nothing_to_send %}{% if lead.status == 'new' or lead.status == 'quoted' %}
       <div class="flex flex-col gap-1">
-        {% comment %} Booked but not paid in full: the customer can still pay the deposit from
-           the quote page, so it can be sent, but it is no longer the order's main action
-           and its expiry no longer applies. {% endcomment %}
-        <button class="{% if lead.status == 'booked' %}btn-ghost font-medium text-ink ring-1 ring-line bg-surface hover:bg-black/5{% else %}btn-gold font-semibold{% endif %} flex items-center gap-1.5 text-[12.5px] rounded-lg px-3.5 py-2"
+        {% comment %} This sends the QUOTE page. The pay page has its own button in the Payment
+           modal — two controls labelled the same is how a customer gets the wrong link. {% endcomment %}
+        <button class="btn-gold font-semibold flex items-center gap-1.5 text-[12.5px] rounded-lg px-3.5 py-2"
                 @click="openSendQuoteModal()" :class="sending && 'opacity-60 cursor-wait'" :disabled="sending">
           <i class="ti ti-send text-[15px]"></i>
-          {% comment %} This sends the QUOTE page. The pay page has its own button in the Payment
-             modal — two controls labelled the same is how a customer gets the wrong link. {% endcomment %}
           {% if lead.quote_sent_at %}Resend quote{% else %}Send quote{% endif %}
         </button>
-        {% if lead.quote_expires_at and lead.status != 'new' and lead.status != 'booked' %}
+        {% if lead.quote_expires_at and lead.status != 'new' %}
         <span class="text-[11px] {% if lead.quote_expired %}text-rose-600{% else %}text-muted{% endif %} num">
           {% if lead.quote_expired %}Quote expired {{ lead.quote_expires_at|date:"M j, Y" }}{% else %}Quote expires {{ lead.quote_expires_at|date:"M j, Y" }}{% endif %}
         </span>
         {% endif %}
+      </div>
+      {% elif lead.status == 'booked' and not lead.on_account and user.has_payments_access and balances.remaining > 0 %}
+      {% comment %} Booked and still owing: the customer pays through the pay link, not the
+         quote. Same send and same condition as the Payment modal's button. {% endcomment %}
+      <div x-data="sendPayLink('{% url 'order_send_pay_link' lead.pk %}')">
+        <button type="button"
+                class="btn-ghost flex items-center gap-1.5 text-[12.5px] font-medium text-ink rounded-lg px-3.5 py-2 ring-1 ring-line bg-surface hover:bg-black/5 disabled:opacity-50"
+                :disabled="busy" @click="send()">
+          <i class="ti ti-send text-[15px]"></i>
+          <span x-text="busy ? 'Sending…' : 'Send payment link'"></span>
+        </button>
       </div>
       {% endif %}{% endif %}
 

@@ -12,7 +12,9 @@ from apps.leads import services
 from apps.leads.factories import LeadFactory, ServiceTypeFactory, VehicleTypeFactory
 from apps.leads.models import Lead
 from apps.notifications.models import Notification
+from apps.payments import ledger
 from apps.payments.factories import PaymentPlanFactory
+from apps.payments.models import JournalEntry
 from apps.reservations.factories import (
     PassengerFactory,
     ReservationFactory,
@@ -119,6 +121,13 @@ def test_quote_page_booked_paid_shows_already_booked_note(client):
     plan = lead.payment
     plan.deposit_status = plan.DepositStatus.PAID
     plan.save(update_fields=["deposit_status", "updated_at"])
+    # Nothing owed means the whole total is in the ledger, not just a flag on the plan.
+    ledger.post_capture(
+        lead=lead,
+        amount=Decimal(lead.quote_total),
+        kind=JournalEntry.Kind.DEPOSIT_CAPTURED,
+        idempotency_key=f"seed-{lead.pk}",
+    )
     token = services.make_deposit_token(lead)
     resp = client.get(reverse("quote_page", args=[token]))
     assert resp.status_code == 200
@@ -126,14 +135,15 @@ def test_quote_page_booked_paid_shows_already_booked_note(client):
     assert "Book Now" not in resp.content.decode()
 
 
-def test_quote_page_booked_unpaid_shows_book_now(client):
+def test_quote_page_booked_unpaid_shows_pay_deposit(client):
     lead = _quoted_lead()
     lead.status = Lead.Status.BOOKED
     lead.save(update_fields=["status"])
     token = services.make_deposit_token(lead)
     resp = client.get(reverse("quote_page", args=[token]))
     assert resp.status_code == 200
-    assert "Book Now" in resp.content.decode()
+    assert "Pay deposit" in resp.content.decode()
+    assert "Book Now" not in resp.content.decode()
     assert "already booked" not in resp.content.decode().lower()
 
 

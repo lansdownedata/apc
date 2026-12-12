@@ -151,6 +151,8 @@ LINK_EXPIRED = "This link has expired. Please contact our office and we'll send 
 LINK_NOTHING_OWED = (
     "This order is paid in full and its customer link has expired, so there is nothing to send."
 )
+# A booked order is paid for with its payment link; the quote page is for the order before that.
+BOOKED_SEND_QUOTE = "This order is booked. Send the payment link instead."
 
 
 def link_owes(lead: Lead) -> bool:
@@ -320,17 +322,9 @@ def send_quote(lead: Lead, *, base_url: str, channels: set[str] | None = None) -
             http_status=400,
             error="This quote is already lost.",
         )
-    existing_plan = getattr(lead, "payment", None)
-    if (
-        lead.status == lead.Status.BOOKED
-        and existing_plan is not None
-        and existing_plan.is_paid_in_full
-    ):
-        return SendQuoteResult(
-            ok=False,
-            http_status=400,
-            error="This quote is already booked.",
-        )
+    if lead.status == lead.Status.BOOKED:
+        # A booked order asks for money with its payment link, never with quote wording.
+        return SendQuoteResult(ok=False, http_status=400, error=BOOKED_SEND_QUOTE)
     if lead.quote_total <= 0:
         return SendQuoteResult(
             ok=False,

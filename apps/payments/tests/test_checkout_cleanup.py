@@ -105,14 +105,15 @@ def test_the_old_portal_path_still_works(client):
 # --- two buttons, one label ----------------------------------------------------------
 
 
-def test_only_one_control_on_the_lead_says_send_payment_link(client, settings):
-    """The other one sends the QUOTE page — labelling both the same is how an agent
-    sends a customer the wrong link."""
+def test_a_booked_order_has_no_quote_control_next_to_its_payment_links(client, settings):
+    """The header and the Payment modal both send the pay link; nothing on a booked order
+    sends the QUOTE page — two controls with one label is how an agent sends the wrong link."""
     settings.STRIPE_PUBLISHABLE_KEY = "pk_test_123"
     client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
     lead = _plan().lead
     body = client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
-    assert body.count("Send payment link") == 1
+    assert body.count("Send payment link") == 2
+    assert "Send quote" not in body and "Resend quote" not in body
 
 
 # --- nothing to take ------------------------------------------------------------------

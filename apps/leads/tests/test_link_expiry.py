@@ -280,7 +280,7 @@ def test_a_pay_link_resend_on_an_unpaid_expired_order_revives_the_same_link(clie
 
 
 def test_a_quote_resend_on_an_unpaid_expired_order_revives_the_same_link(client):
-    lead = _lead(days_ago=40)
+    lead = _lead(days_ago=40, status=Lead.Status.QUOTED)
     token = _tok(lead)
     with patch("apps.integrations.podium.send_message", return_value={}):
         result = services.send_quote(lead, base_url=BASE_URL)
@@ -417,7 +417,7 @@ def test_the_workspace_shows_the_expired_line_and_the_resend(client):
     body = _staff(client).get(reverse("lead_detail", args=[lead.pk])).content.decode()
     assert "Customer link expired" in body
     assert "data-link-expiry" in body
-    assert "Resend quote" in body or "Send quote" in body
+    assert "Send quote" not in body and "Resend quote" not in body
     assert "Send payment link" in body
 
 

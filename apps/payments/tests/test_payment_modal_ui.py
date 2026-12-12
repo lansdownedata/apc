@@ -135,7 +135,9 @@ def test_setup_controls_render_once_per_page(staff_client, page):
     assert html.count("data-payment-setup") == 1
     assert html.count("billToAccount(") == 1
     assert html.count('id="billing-picker"') == 1
-    assert html.count(reverse("order_send_pay_link", args=[lead.pk])) == 1
+    # The quote workspace's header carries the same send beside the Payment button.
+    expected_sends = 2 if page == "lead_detail" else 1
+    assert html.count(reverse("order_send_pay_link", args=[lead.pk])) == expected_sends
     assert html.count('id="payment-awaiting"') == 1
 
 

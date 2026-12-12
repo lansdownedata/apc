@@ -180,7 +180,7 @@ def test_lead_detail_hides_book_now_once_booked(logged_in_client):
 
 
 def test_send_link_label_follows_whether_the_link_was_sent(logged_in_client):
-    lead = _quoted_lead(status=Lead.Status.BOOKED)
+    lead = _quoted_lead(status=Lead.Status.QUOTED)
     PaymentPlan.objects.create(lead=lead, quote_total=Decimal("500.00"))
     body = logged_in_client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
     assert "Send quote" in body and "Resend quote" not in body
@@ -197,10 +197,9 @@ def _send_quote_button(html: str) -> str:
     return html[html.rfind("<button", 0, end) : html.find("</button>", end)]
 
 
-def test_a_booked_order_does_not_lead_with_the_quote(logged_in_client):
-    """A booked order still unpaid may resend its quote (the customer pays the deposit
-    from it), but that is no longer the order's main action, and the quote's expiry no
-    longer matters: the order is booked."""
+def test_a_booked_order_never_offers_the_quote(logged_in_client):
+    """A booked order is paid for with its payment link (tests/test_booked_pay_link.py),
+    so neither Send quote nor Resend quote, nor the quote's expiry, shows on it."""
     lead = _quoted_lead(status=Lead.Status.BOOKED)
     lead.quote_sent_at = timezone.now()
     lead.quote_expires_at = timezone.now() + timezone.timedelta(days=40)
@@ -209,9 +208,8 @@ def test_a_booked_order_does_not_lead_with_the_quote(logged_in_client):
 
     body = logged_in_client.get(reverse("lead_detail", args=[lead.pk])).content.decode()
 
-    button = _send_quote_button(body)
-    assert "Resend quote" in button
-    assert "btn-gold" not in button
+    assert "openSendQuoteModal()" not in body
+    assert "Resend quote" not in body
     assert "Quote expires" not in body
 
 
