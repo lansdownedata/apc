@@ -1013,7 +1013,7 @@ def _attach_greeters(ctx: _Context, order: dict, rows: list[dict]) -> None:
 
 UNDO_NOT_APPLIED = "Only an import that ran can be undone."
 UNDO_PAID = "An order from this import has a payment, so it can't be undone."
-UNDO_INVOICED = "A trip from this import is on an invoice, so it can't be undone."
+UNDO_INVOICED = "A trip or greeter from this import is on an invoice, so it can't be undone."
 UNDO_PROCESSED = "A trip from this import has been processed, so it can't be undone."
 UNDO_MESSAGED = "A message went out for an order from this import, so it can't be undone."
 UNDO_CHANGED = "An order from this import was changed since, so it can't be undone."

@@ -511,6 +511,9 @@ def _refused_as_invoiced(run, user) -> None:
     with pytest.raises(ApplyRefused) as refused:
         la_import.undo(run.pk, user=user)
     assert str(refused.value) == la_import.UNDO_INVOICED
+    assert la_import.UNDO_INVOICED == (
+        "A trip or greeter from this import is on an invoice, so it can't be undone."
+    )
     assert everything() == before
     run.refresh_from_db()
     assert run.status == ImportRun.Status.APPLIED

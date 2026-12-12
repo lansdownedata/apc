@@ -431,7 +431,9 @@ def test_import_undo_is_refused_once_an_order_greeter_is_invoiced(accountant) ->
     lead = _order()
     _trip(lead, accountant=accountant)
     _create(lead.billing_group, greeters=[_order_greeter(lead)])
-    assert la_import._undo_refusal(None, [lead.pk], []) == la_import.UNDO_INVOICED
+    assert la_import._undo_refusal(None, [lead.pk], []) == (
+        "A trip or greeter from this import is on an invoice, so it can't be undone."
+    )
 
 
 def test_audit_files_a_greeter_line_on_its_order_and_trip(accountant) -> None:
