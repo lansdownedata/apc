@@ -6,7 +6,7 @@ import logging
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import NamedTuple
 
 import stripe
@@ -20,7 +20,7 @@ from apps.core.choices import Account
 from apps.leads.models import HISTORY_CLOSED
 from apps.messaging import events, rules
 from apps.notifications.models import Notification
-from apps.reservations.models import Reservation
+from apps.reservations.models import Greeter, Reservation
 
 from . import ledger
 from .models import Charge, JournalEntry, PaymentPlan
@@ -243,6 +243,28 @@ def charge_balance(plan: PaymentPlan) -> Charge:
 IN_FLIGHT = "A card charge on this order is still going through. Reload in a minute."
 
 
+def scheduled_balance(plan: PaymentPlan) -> Decimal:
+    """What the scheduled balance run collects: the plan's frozen `balance_amount`, plus
+    what the order's own greeters grew by since booking (spec 2026-12-11, Collection).
+
+    An order-level greeter added after booking has a `booked_total` of 0 and no processing
+    step, so nothing but this run collects it while the balance is still scheduled; a raised
+    one owes its raise. Each live greeter adds `max(total - booked_total, 0)`, a kept late
+    cancel too (it stays in the order total); a Reversed one adds nothing. A trip repriced
+    after booking adds nothing: processing collects that when the trip is settled. The
+    plan's `quote_total`, deposit and their statuses are left as they are."""
+    growth = sum(
+        (
+            max(g.total - Decimal(g.booked_total or 0), ZERO)
+            for g in Greeter.objects.filter(lead_id=plan.lead_id, reservation__isnull=True).exclude(
+                revenue_status=Reservation.RevenueStatus.REVERSED
+            )
+        ),
+        ZERO,
+    )
+    return (Decimal(plan.balance_amount) + growth).quantize(Decimal("0.01"), ROUND_HALF_UP)
+
+
 def _balance_attempt(plan: PaymentPlan, amount: Decimal | None = None) -> Charge | None:
     """The off-session balance attempt to send now, chosen under a lock on the plan (the
     `trip_money.charge_trip` pattern): a double-click, or a retry after a timeout, finds the
@@ -270,7 +292,7 @@ def _balance_attempt(plan: PaymentPlan, amount: Decimal | None = None) -> Charge
                 raise PaymentError(IN_FLIGHT)
             return reusable
         if amount is None:
-            amount = min(Decimal(locked.balance_amount), owed)
+            amount = min(scheduled_balance(locked), owed)
             if amount <= ZERO:
                 if others:
                     raise PaymentError(IN_FLIGHT)

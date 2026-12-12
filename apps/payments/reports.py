@@ -61,12 +61,22 @@ def money_context(lead: Lead, user) -> dict:
             "charges": [],
             "profile_cards": [],
             "cancel_options_json": "[]",
+            "scheduled_balance": None,
         }
     from . import services
 
     plan = getattr(lead, "payment", None)
     return {
         "balances": order_balances_with_remaining(lead),
+        # The BALANCE figure: what the balance run will collect while it is still to run
+        # (an order greeter added since booking included), what the plan froze once paid.
+        "scheduled_balance": (
+            None
+            if plan is None
+            else plan.balance_amount
+            if plan.balance_status == PaymentPlan.BalanceStatus.PAID
+            else services.scheduled_balance(plan)
+        ),
         "ledger_entries": lead.journal_entries.prefetch_related("lines").order_by(
             "posted_at", "id"
         ),
