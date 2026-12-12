@@ -725,3 +725,123 @@ def test_a_paid_greeter_bill_gets_its_payment(connected):
     body = req.call_args.kwargs["json"]
     assert body["TotalAmt"] == 65.0
     assert "greeter" in body["PrivateNote"].lower()
+
+
+# --- where staff act on a greeter's bill (Task 12) ----------------------------------------
+
+
+def _processed(trip):
+    from apps.reservations.models import TripReview
+
+    TripReview.objects.update_or_create(reservation=trip, defaults={"processed_at": timezone.now()})
+    return trip
+
+
+def test_the_trip_pane_lists_a_trip_greeters_bill_with_its_actions(client):
+    trip = _processed(_trip(first_name="Ana", last_name="Diaz"))
+    payable = AffiliatePayable.objects.create(
+        greeter=trip.greeters.get(), expected_amount=Decimal("60")
+    )
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+
+    body = client.get(reverse("trip_review_trip", args=[trip.pk])).content.decode()
+
+    assert "Greeter: Ana Diaz" in body
+    assert f'data-greeter-payable="{payable.pk}"' in body
+    for name in ("payable_invoice", "payable_approve", "payable_paid"):
+        assert reverse(name, args=[payable.pk]) in body
+
+
+def test_the_order_page_lists_an_order_greeters_bill_with_its_actions(client):
+    greeter = _order_greeter(first_name="Bo", last_name="Lee")
+    payable = AffiliatePayable.objects.create(greeter=greeter, expected_amount=Decimal("80"))
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+
+    body = client.get(reverse("order_detail", args=[greeter.lead_id])).content.decode()
+
+    assert f'data-greeter-payable="{payable.pk}"' in body
+    for name in ("payable_invoice", "payable_approve", "payable_paid"):
+        assert reverse(name, args=[payable.pk]) in body
+
+
+def test_the_order_page_shows_an_order_greeters_pay_and_what_we_keep(client):
+    greeter = _order_greeter(pay="80.00", amount=Decimal("150.00"))
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+
+    body = client.get(reverse("order_detail", args=[greeter.lead_id])).content.decode()
+
+    assert "data-greeter-margin" in body
+    assert "Meet &amp; Greet Co" in body
+    assert "$80.00" in body
+    assert "$70.00" in body
+
+
+def test_the_vendor_page_labels_greeter_bills():
+    vendor = VendorFactory()
+    greeter = _order_greeter(vendor=vendor)
+    AffiliatePayable.objects.create(greeter=greeter, expected_amount=Decimal("80"))
+    from django.test import Client
+
+    client = Client()
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+
+    body = client.get(reverse("vendor_detail", args=[vendor.pk])).content.decode()
+
+    assert "Greeter bill" in body
+
+
+def test_needs_vendor_bill_lists_greeter_bills_under_their_vendor():
+    vendor = VendorFactory(name="Meet & Greet Co")
+    trip = _processed(_trip(vendor=vendor, first_name="Ana", last_name="Diaz"))
+    on_trip = AffiliatePayable.objects.create(
+        greeter=trip.greeters.get(), expected_amount=Decimal("60")
+    )
+    on_order = AffiliatePayable.objects.create(
+        greeter=_order_greeter(vendor=vendor, day_offset=-2), expected_amount=Decimal("80")
+    )
+
+    [group] = processing.vendor_bills(processing.Filters.from_query({"view": "bills"}))
+
+    assert group.vendor == vendor
+    assert [row.payable.pk for row in group.trips] == [on_order.pk, on_trip.pk]  # oldest first
+    assert group.expected_total == Decimal("140.00")
+    assert processing.vendor_bill_count() == 2
+
+
+def test_needs_vendor_bill_drops_a_greeter_bill_once_its_invoice_is_in(accountant):
+    greeter = _order_greeter()
+    payable = AffiliatePayable.objects.create(greeter=greeter, expected_amount=Decimal("80"))
+    payables.record_invoice(payable, user=accountant, number="G-1", amount=Decimal("80"))
+
+    assert processing.vendor_bills(processing.Filters.from_query({"view": "bills"})) == []
+    assert processing.vendor_bill_count() == 0
+
+
+def test_needs_vendor_bill_renders_a_greeter_row(client):
+    vendor = VendorFactory(name="Meet & Greet Co")
+    greeter = _order_greeter(vendor=vendor, first_name="Bo", last_name="Lee")
+    payable = AffiliatePayable.objects.create(greeter=greeter, expected_amount=Decimal("80"))
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+
+    body = client.get(reverse("processing") + f"?view=bills&vendor={vendor.pk}").content.decode()
+
+    assert "Greeter: Bo Lee" in body
+    assert reverse("payable_invoice", args=[payable.pk]) in body
+
+
+def test_the_affiliate_exception_lines_count_only_farm_outs_and_greeter_bills_have_their_own():
+    from apps.tasks import exceptions
+
+    _processed(_trip())
+    AffiliatePayable.objects.create(
+        greeter=_order_greeter(), expected_amount=Decimal("80"), status="approved"
+    )
+    AffiliatePayable.objects.create(greeter=_order_greeter(), expected_amount=Decimal("80"))
+
+    counts = exceptions.counts()
+
+    assert counts["missing_invoices"] == 0
+    assert counts["pending_payments"] == 0
+    assert counts["greeter_bills"] == processing.vendor_bill_count() == 1
+    view = next(v for v in exceptions.VIEWS if v.key == "greeter_bills")
+    assert view.url == reverse("processing") + "?view=bills"

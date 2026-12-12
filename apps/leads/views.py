@@ -49,7 +49,7 @@ from apps.reservations import editor as reservation_editor
 from apps.reservations import groups
 from apps.reservations import services as reservation_services
 from apps.reservations.greeter_views import order_greeter_context
-from apps.reservations.greeters import ORDER_GREETERS
+from apps.reservations.greeters import ORDER_GREETERS, TRIP_GREETERS
 from apps.reservations.models import Greeter, Reservation, Stop
 from apps.tasks import schedule as task_schedule
 from apps.tasks import selectors as task_selectors
@@ -352,7 +352,7 @@ def lead_detail(request, pk):
             "reservations__vehicle",
             "reservations__service_type",
             "reservations__extras",  # the editor's drafts list them; one query, not one per trip
-            "reservations__greeters",
+            TRIP_GREETERS,
             "reservations__named_passengers",
             "reservations__cancelled_by",  # the trip line's cancel line names who
             Prefetch(

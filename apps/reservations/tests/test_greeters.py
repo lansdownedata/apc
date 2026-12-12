@@ -503,3 +503,255 @@ def test_trip_line_has_no_marker_without_a_greeter_or_for_an_order_level_one(cli
     GreeterFactory(order_level=True, lead=trip.lead, first_name="Ana", last_name="Diaz")
 
     assert "data-greeter-marker" not in _order_page(client, trip)
+
+
+# --- who a greeter is paid and how much (Task 12) ------------------------------------------
+
+
+def _billed(greeter, *, status="draft", expected=None):
+    from apps.payments.models import AffiliatePayable
+
+    return AffiliatePayable.objects.create(
+        greeter=greeter,
+        status=status,
+        expected_amount=greeter.pay_amount if expected is None else Decimal(expected),
+    )
+
+
+def test_parse_reads_the_vendor_and_pay():
+    from apps.vendors.factories import VendorFactory
+
+    vendor = VendorFactory()
+    [row] = _parse(_row(vendor=vendor.pk, payAmount="60.50"))
+
+    assert row["vendor_id"] == vendor.pk
+    assert row["pay_amount"] == Decimal("60.50")
+
+
+def test_parse_takes_a_blank_vendor_as_nobody():
+    [row] = _parse(_row(vendor="", payAmount=0))
+
+    assert row["vendor_id"] is None
+    assert row["pay_amount"] == Decimal("0")
+
+
+def test_parse_leaves_pay_alone_when_the_keys_are_absent():
+    [row] = _parse(_row())
+
+    assert "vendor_id" not in row
+    assert "pay_amount" not in row
+
+
+@pytest.mark.parametrize(
+    "over, says",
+    [
+        ({"vendor": 999999999, "payAmount": 10}, "vendor"),
+        ({"vendor": "abc", "payAmount": 10}, "vendor"),
+        ({"vendor": "", "payAmount": 10}, "paid to"),
+        ({"vendor": "", "payAmount": -1}, "negative"),
+        ({"vendor": "", "payAmount": "100000000"}, "too large"),
+    ],
+    ids=["unknown-vendor", "garbled-vendor", "pay-without-vendor", "negative", "too-large"],
+)
+def test_a_bad_vendor_or_pay_is_refused(over, says):
+    from apps.reservations.drafts import DraftError
+
+    with pytest.raises(DraftError, match=says):
+        _parse(_row(**over))
+
+
+def test_the_editor_saves_and_reloads_who_is_paid():
+    from apps.reservations.drafts import save_reservation_from_draft
+    from apps.reservations.editor import reservation_draft
+    from apps.vendors.factories import VendorFactory
+
+    vendor = VendorFactory(name="Meet & Greet Co")
+    trip = ReservationFactory()
+    draft = reservation_draft(trip)
+    draft["greeters"] = [_row(vendor=vendor.pk, payAmount=45)]
+    save_reservation_from_draft(trip.lead, draft, instance=trip)
+
+    [g] = reservation_draft(Reservation.objects.get(pk=trip.pk))["greeters"]
+    assert (g["vendor"], g["vendorName"], g["payAmount"]) == (vendor.pk, "Meet & Greet Co", 45.0)
+    assert (g["billed"], g["payLocked"]) == (False, False)
+
+
+def test_the_editor_draft_says_when_the_greeter_is_billed_and_when_its_pay_is_locked():
+    from apps.reservations.editor import reservation_draft
+
+    greeter = GreeterFactory(paid=True)
+    _billed(greeter, status="approved")
+
+    [g] = reservation_draft(greeter.reservation)["greeters"]
+    assert (g["billed"], g["payLocked"]) == (True, True)
+
+
+def test_a_billed_trip_greeters_vendor_cannot_change_or_be_cleared():
+    from apps.reservations import greeters
+    from apps.reservations.drafts import DraftError
+    from apps.vendors.factories import VendorFactory
+
+    greeter = GreeterFactory(paid=True)
+    _billed(greeter)
+    trip = greeter.reservation
+    for vendor, pay in ((VendorFactory().pk, 60), ("", 0)):
+        with pytest.raises(DraftError, match="vendor bill"):
+            greeters.replace_trip_greeters(
+                trip, _parse(_row(id=greeter.pk, vendor=vendor, payAmount=pay)), user=None
+            )
+    greeter.refresh_from_db()
+    assert greeter.vendor_id is not None
+
+
+def test_a_billed_trip_greeter_saves_unchanged_and_its_draft_bill_follows_the_pay():
+    from apps.reservations import greeters
+
+    greeter = GreeterFactory(paid=True)
+    payable = _billed(greeter)
+
+    greeters.replace_trip_greeters(
+        greeter.reservation,
+        _parse(_row(id=greeter.pk, vendor=greeter.vendor_id, payAmount="75.25")),
+        user=None,
+    )
+
+    payable.refresh_from_db()
+    assert payable.expected_amount == Decimal("75.25")
+    assert payable.greeter.vendor_id == greeter.vendor_id
+
+
+def test_an_approved_bill_locks_the_greeters_pay():
+    from apps.reservations import greeters
+    from apps.reservations.drafts import DraftError
+
+    greeter = GreeterFactory(paid=True)
+    payable = _billed(greeter, status="approved")
+    row = _row(id=greeter.pk, vendor=greeter.vendor_id, payAmount=90)
+
+    with pytest.raises(DraftError, match="approved"):
+        greeters.replace_trip_greeters(greeter.reservation, _parse(row), user=None)
+
+    # The same pay saves: only a change is refused.
+    greeters.replace_trip_greeters(greeter.reservation, _parse(dict(row, payAmount=60)), user=None)
+    payable.refresh_from_db()
+    assert payable.expected_amount == Decimal("60.00")
+
+
+def test_an_order_greeter_takes_a_vendor_and_pay_and_its_bill_follows_the_rules():
+    from apps.reservations import greeters
+    from apps.vendors.factories import VendorFactory
+
+    trip = ReservationFactory(pickup_date=date(2026, 9, 8), pickup_time=time(9, 0))
+    vendor = VendorFactory()
+    greeter = greeters.add_order_greeter(
+        trip.lead, _row(vendor=vendor.pk, payAmount="40"), user=None
+    )
+    assert (greeter.vendor_id, greeter.pay_amount) == (vendor.pk, Decimal("40.00"))
+
+    payable = _billed(greeter)
+    greeters.update_greeter(greeter, _row(vendor=vendor.pk, payAmount="55"), user=None)
+    payable.refresh_from_db()
+    assert payable.expected_amount == Decimal("55.00")
+
+    with pytest.raises(greeters.GreeterRefused, match="vendor bill"):
+        greeters.update_greeter(greeter, _row(vendor="", payAmount=0), user=None)
+    payable.status = "approved"
+    payable.save()
+    with pytest.raises(greeters.GreeterRefused, match="approved"):
+        greeters.update_greeter(greeter, _row(vendor=vendor.pk, payAmount="70"), user=None)
+
+
+# --- what we keep -----------------------------------------------------------------------
+
+
+def _priced_trip():
+    return ReservationFactory(
+        rate=Decimal("100"), hours=Decimal("2"), min_hours=0, affiliate_cost=Decimal("120")
+    )
+
+
+def test_vendor_pay_never_includes_a_greeter():
+    trip = _priced_trip()
+    before = trip.vendor_pay
+    GreeterFactory(reservation=trip, lead=trip.lead, amount=Decimal("80"), paid=True)
+    trip.cost_ratio_pct = Decimal("50")
+    trip.affiliate_cost = 0
+    trip.save()
+    trip = Reservation.objects.get(pk=trip.pk)
+
+    assert before == Decimal("120.00")
+    assert trip.vendor_pay == Decimal("100.00")  # 50% of the $200 subtotal, not of $280
+
+
+def test_a_trip_greeters_pay_is_a_cost_of_the_trip():
+    trip = _priced_trip()
+    GreeterFactory(reservation=trip, lead=trip.lead, amount=Decimal("80"), paid=True)
+    GreeterFactory(reservation=trip, lead=trip.lead, amount=Decimal("30"))  # in-house, unpaid
+    trip = Reservation.objects.get(pk=trip.pk)
+
+    assert trip.greeter_pay == Decimal("60.00")
+    # Base 200 + greeters 110, less vendor 120 and greeter pay 60.
+    assert trip.quoted_profit == Decimal("130.00")
+    assert trip.quoted_margin_pct == Decimal("41.94")  # 130 / 310
+
+
+def test_the_dispatch_margin_takes_off_the_greeters_pay():
+    from apps.dispatch.factories import AssignmentFactory
+
+    trip = _priced_trip()
+    GreeterFactory(reservation=trip, lead=trip.lead, amount=Decimal("80"), paid=True)
+    trip = Reservation.objects.get(pk=trip.pk)
+    assignment = AssignmentFactory(reservation=trip, payout=Decimal("150"))
+
+    assert assignment.margin == trip.line_total - Decimal("150") - Decimal("60")
+
+
+def test_an_order_greeter_keeps_its_price_less_its_pay():
+    greeter = GreeterFactory(order_level=True, amount=Decimal("100"), paid=True)
+
+    assert greeter.margin == Decimal("40.00")
+
+
+def test_the_dispatch_drawer_shows_the_trips_greeter_pay_with_the_payout(client):
+    from django.urls import reverse
+
+    from apps.accounts.factories import UserFactory
+    from apps.accounts.models import User
+    from apps.dispatch import services
+    from apps.vendors.factories import VendorFactory
+
+    trip = _priced_trip()
+    GreeterFactory(reservation=trip, lead=trip.lead, amount=Decimal("80"), paid=True)
+    trip.lead.status = "booked"
+    trip.lead.save()
+    services.assign_direct(trip, VendorFactory(), payout=Decimal("100.00"))
+    client.force_login(UserFactory(role=User.Role.OWNER_ADMIN))
+
+    body = client.get(reverse("dispatch_assign_panel", args=[trip.pk])).content.decode()
+
+    pay = body[body.index("data-greeter-pay") :]
+    assert "Greeter pay" in pay[:200] and "$60.00" in pay[:300]
+
+
+def test_the_greeter_form_picks_the_vendor_with_the_searchable_select(client):
+    from django.urls import reverse
+
+    from apps.accounts.factories import UserFactory
+    from apps.vendors.factories import VendorFactory
+
+    VendorFactory(name="Meet & Greet Co")
+    VendorFactory(name="Gone Greeters", status="inactive")
+    trip = ReservationFactory()
+    GreeterFactory(order_level=True, lead=trip.lead)
+    trip.lead.status = "booked"
+    trip.lead.save()
+    client.force_login(UserFactory())  # no payments access: pay is shown like vendor pay
+
+    body = client.get(reverse("order_detail", args=[trip.lead.pk])).content.decode()
+
+    row = body[body.index("data-greeter-pay-row") :]
+    select = row[row.index("<select") : row.index("</select>")]
+    assert 'name="greeter_vendor"' in select and "data-tom" in select
+    assert "Meet &amp; Greet Co" in select
+    assert "Gone Greeters" not in select
+    assert 'aria-label="Greeter pay"' in row

@@ -816,15 +816,19 @@ an invisible backdrop eating the next click on the page. The panel's entrance is
               <span class="text-[12.5px] text-muted">Line total</span>
               <span class="font-display text-[20px] font-semibold text-ink num" x-text="money(resTotal(draft))"></span>
             </div>
-            {% comment %} The margin calculator's answer, always on screen while quoting. Internal only. {% endcomment %}
+            {% comment %} The margin calculator's answer, always on screen while quoting. Internal only. A greeter is ours to sell: its pay is a cost here and its price part of what we keep. {% endcomment %}
             <div x-show="resSubtotal(draft) > 0" x-cloak class="mt-3 pt-3 border-t border-line">
               <div class="flex items-center justify-between">
                 <span class="text-[12px] text-muted">Vendor pay</span>
                 <span class="text-[13px] font-medium text-ink num" x-text="money2(vendorPay(draft))"></span>
               </div>
-              <div x-show="resGratuity(draft) + resExtras(draft) + resGreeters(draft) > 0" class="mt-1 flex items-center justify-between">
-                <span class="text-[12px] text-muted">Gratuity, extras and greeters (passed through)</span>
-                <span class="text-[13px] font-medium text-ink num" x-text="money2(resGratuity(draft) + resExtras(draft) + resGreeters(draft))"></span>
+              <div x-show="resGreeterPay(draft) > 0" x-cloak class="mt-1 flex items-center justify-between" data-greeter-pay>
+                <span class="text-[12px] text-muted">Greeter pay</span>
+                <span class="text-[13px] font-medium text-ink num" x-text="money2(resGreeterPay(draft))"></span>
+              </div>
+              <div x-show="resGratuity(draft) + resExtras(draft) > 0" class="mt-1 flex items-center justify-between">
+                <span class="text-[12px] text-muted">Gratuity and extras (passed through)</span>
+                <span class="text-[13px] font-medium text-ink num" x-text="money2(resGratuity(draft) + resExtras(draft))"></span>
               </div>
               <div class="mt-1 flex items-center justify-between">
                 <span class="text-[12px] text-muted">You keep</span>

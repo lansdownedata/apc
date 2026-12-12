@@ -103,7 +103,7 @@
       </form>
       {% for p in payables %}{% with trip=p.trip lead=p.lead %}
       <a href="{% if not trip %}{% url 'lead_detail' lead.pk %}{% else %}{% url 'processing' %}{% if p.assignment_id and trip.pk in bill_trip_ids %}?view=bills&vendor={{ vendor.pk }}{% else %}?trip={{ trip.pk }}{% endif %}{% endif %}" class="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-4 px-4 py-2.5 border-t border-line/60 hover:wash-gold">
-        <span class="min-w-0 truncate"><span class="font-medium text-ink text-[13px] num">{{ lead.quote_no }}</span> <span class="text-[12px] text-muted">· {% if p.greeter_id %}Greeter · {% endif %}{{ lead.contact.name }} · {% if trip %}{{ trip.pickup_date|date:"M j" }}{% else %}{{ p.greeter.service_date|date:"M j" }}{% endif %}</span></span>
+        <span class="min-w-0 truncate"><span class="font-medium text-ink text-[13px] num">{{ lead.quote_no }}</span> <span class="text-[12px] text-muted">· {% if p.greeter_id %}Greeter bill · {% endif %}{{ lead.contact.name }} · {% if trip %}{{ trip.pickup_date|date:"M j" }}{% else %}{{ p.greeter.service_date|date:"M j" }}{% endif %}</span></span>
         <span class="inline-flex items-center gap-1.5">{% if p.qbo_sync_state == 'error' %}{% include "billing/_sync_chip.html" with record=p %}{% endif %}<span class="text-[10.5px] font-semibold px-2 py-0.5 rounded-full {% if p.stage == 'invoice_missing' %}chip-warn{% elif p.stage == 'awaiting_approval' %}chip-gold{% else %}chip-ring{% endif %}">{{ p.stage_label }}</span></span>
         <span class="num text-[13px] text-right w-[88px]">${% if p.invoice_amount is not None %}{{ p.invoice_amount|floatformat:2 }}{% else %}{{ p.expected_amount|floatformat:2 }}{% endif %}</span>
       </a>{% endwith %}

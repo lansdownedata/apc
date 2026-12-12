@@ -13,6 +13,7 @@ from datetime import date, time, timedelta
 from decimal import Decimal
 
 from django.db.models import Prefetch, Q
+from django.urls import reverse
 from django.utils import timezone
 
 from apps.dispatch.selectors import coverage_prefetch
@@ -902,6 +903,81 @@ class VendorGroup:
         return self.trips[0].pickup_date if self.trips else None
 
 
+@dataclass
+class GreeterBill:
+    """A greeter's vendor bill waiting for its invoice, listed with its vendor's trips on
+    Needs vendor bill (Task 12). Reads like a trip row where the view sorts and sums."""
+
+    payable: object
+    is_greeter = True
+
+    @property
+    def greeter(self):
+        return self.payable.greeter
+
+    @property
+    def trip(self):
+        return self.greeter.reservation
+
+    @property
+    def lead(self):
+        return self.greeter.lead
+
+    @property
+    def pickup_date(self) -> date | None:
+        return self.trip.pickup_date if self.trip else self.greeter.service_date
+
+    @property
+    def pickup_time(self) -> time | None:
+        return self.trip.pickup_time if self.trip else self.greeter.start_time
+
+    @property
+    def label(self) -> str:
+        return f"Greeter: {self.greeter.person_name or 'unassigned'}"
+
+    @property
+    def approve_url(self) -> str:
+        """Where Approve and Mark paid live: the trip's pane, or the order page."""
+        if self.trip:
+            return f"{reverse('processing')}?view=processed&trip={self.trip.pk}"
+        return reverse("lead_detail", args=[self.lead.pk])
+
+
+def greeter_bill_queryset(*, vendor=None, q: str = "", date_from=None, date_to=None):
+    """Greeter vendor bills (`AffiliatePayable.greeter`) with no invoice on file, on a booked
+    order that isn't imported history: what Needs vendor bill lists for greeters and what
+    the Exceptions page counts as greeter invoices missing. A greeter payable is only made
+    once its job is done (`payables.ensure_greeter_payables`), so none waits on processing."""
+    from apps.payments.models import AffiliatePayable
+
+    qs = AffiliatePayable.objects.filter(
+        greeter__isnull=False,
+        status=AffiliatePayable.Status.DRAFT,
+        invoice_amount__isnull=True,
+        greeter__lead__status="booked",
+    ).exclude(greeter__lead__imported_history=True)
+    if vendor is not None:
+        qs = qs.filter(greeter__vendor=vendor)
+    if q:
+        found = Q(greeter__lead__contact__name__icontains=q) | Q(greeter__vendor__name__icontains=q)
+        pk = Reservation.pk_from_reference(q)
+        if pk is not None:
+            found |= Q(greeter__reservation_id=pk)
+        qs = qs.filter(found)
+    on_trip, on_order = "greeter__reservation__pickup_date", "greeter__service_date"
+    if date_from is not None:
+        qs = qs.filter(
+            Q(**{f"{on_trip}__gte": date_from})
+            | Q(greeter__reservation__isnull=True, **{f"{on_order}__gte": date_from})
+        )
+    if date_to is not None:
+        qs = qs.filter(
+            Q(**{f"{on_trip}__lte": date_to})
+            | Q(greeter__reservation__isnull=True, **{f"{on_order}__lte": date_to})
+        )
+    return qs
+
+
 def _bill_queryset(*, vendor=None, q: str = ""):
     """Processed trips on a booked order whose confirmed vendor has no invoice on file: the
     payable is missing (processing's `ensure_payable` failed, or predates it) or a draft
@@ -982,6 +1058,15 @@ def vendor_bills(filters: Filters, sort: str = "oldest") -> list[VendorGroup]:
                 continue
         trip.vendor = assignment.vendor
         groups.setdefault(trip.vendor.pk, VendorGroup(trip.vendor)).trips.append(trip)
+    # A greeter's bill sits with its vendor's trips, in date order (Task 12).
+    bills = greeter_bill_queryset(
+        q=filters.q, date_from=filters.date_from, date_to=filters.date_to
+    ).select_related("greeter__vendor", "greeter__reservation", "greeter__lead__contact")
+    for payable in bills:
+        vendor = payable.greeter.vendor
+        groups.setdefault(vendor.pk, VendorGroup(vendor)).trips.append(GreeterBill(payable))
+    for group in groups.values():
+        group.trips.sort(key=lambda t: (t.pickup_date or date.max, t.pickup_time or time.max))
     out = list(groups.values())
     if sort == "vendor":
         return sorted(out, key=lambda g: g.vendor.name.casefold())
@@ -991,8 +1076,9 @@ def vendor_bills(filters: Filters, sort: str = "oldest") -> list[VendorGroup]:
 
 
 def vendor_bill_count() -> int:
-    """The tab's count: every trip waiting for a vendor bill (one query, no filters)."""
-    return _bill_queryset().count()
+    """The tab's count: every trip and greeter waiting for a vendor bill (two queries, no
+    filters)."""
+    return _bill_queryset().count() + greeter_bill_queryset().count()
 
 
 def vendor_bill_trip_ids(vendor) -> set[int]:

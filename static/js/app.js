@@ -1587,6 +1587,7 @@ function orderGreeters(cfg) {
         return {
           pricing: "fixed", amount: 0, rate: 0, hours: 0,
           firstName: "", lastName: "", email: "", mobile: "", notes: "",
+          vendor: "", vendorName: "", payAmount: 0, billed: false, payLocked: false,
           serviceDate: cfg.defaults.serviceDate, startTime: cfg.defaults.startTime,
         };
       }
@@ -1595,6 +1596,8 @@ function orderGreeters(cfg) {
         amount: Number(item.amount) || 0, rate: Number(item.rate) || 0, hours: Number(item.hours) || 0,
         firstName: item.firstName, lastName: item.lastName, email: item.email, mobile: item.mobile,
         notes: item.notes, serviceDate: item.serviceDate, startTime: item.startTime,
+        vendor: item.vendor, vendorName: item.vendorName, payAmount: Number(item.payAmount) || 0,
+        billed: item.billed, payLocked: item.payLocked,
       };
     },
     form(item, error, kept) {
@@ -1621,6 +1624,7 @@ function orderGreeters(cfg) {
         pricing: g.pricing, amount: g.amount, rate: g.rate, hours: g.hours,
         firstName: g.firstName, lastName: g.lastName, email: g.email, mobile: g.mobile,
         notes: g.notes, serviceDate: g.serviceDate, startTime: g.startTime,
+        vendor: g.vendor, payAmount: g.payAmount,
       };
       let result;
       try {
@@ -2086,6 +2090,118 @@ function vendorBillRow(opts) {
 }
 window.vendorBillRow = vendorBillRow;
 
+/* A vendor bill's actions (APC-61): record the invoice, approve, mark paid, push to
+   QuickBooks. Shared by the trip pane's farm-out payable (tripReviewForm spreads it in) and
+   every greeter bill (payableRow), over components/payable_panel.html. `opts.payable` is
+   `payables.payable_json`; `opts.urls` its invoice / approve / paid endpoints; `methodId`
+   the panel's Paid-by select; `payee` who the confirm dialogs name. */
+function payableActions(opts) {
+  const payee = opts.payee || "the affiliate";
+  return {
+    payable: opts.payable,
+    invoiceNumber: opts.payable ? opts.payable.invoice_number : "",
+    invoiceAmount: opts.payable ? opts.payable.invoice_amount || "" : "",
+    approvalNote: "",
+    paidReference: "",
+    saving: false,
+    error: "",
+    async _payableAction(url, body, done) {
+      this.saving = true;
+      this.error = "";
+      try {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: { "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
+          body,
+        });
+        const json = await resp.json().catch(() => ({}));
+        if (!resp.ok || json.ok === false) throw new Error(json.error || "That didn't save.");
+        this.payable = json.payable;
+        if (opts.changedEvent) this.$dispatch(opts.changedEvent);
+        if (done) Alpine.store("toast").push({ type: "success", title: done });
+        return json;
+      } catch (e) {
+        this.error = e.message || "That didn't save.";
+        Alpine.store("toast").push({ type: "danger", title: this.error });
+        throw e;
+      } finally {
+        this.saving = false;
+      }
+    },
+    /* APC-74: push this payable's vendor, bill and payment to QuickBooks now. */
+    retryPayableSync() {
+      const url = this.payable && this.payable.qbo && this.payable.qbo.sync_url;
+      if (!url) return;
+      /* "Sent" only when the server says everything is there; otherwise its reason (the
+         vendor's refusal, a missing setting, a push already in flight). */
+      return this._payableAction(url, new FormData(), null)
+        .then((json) => {
+          if (json && json.reason) Alpine.store("toast").push({ type: "error", title: "Still not in QuickBooks", message: json.reason });
+          else Alpine.store("toast").push({ type: "success", title: "Sent to QuickBooks" });
+        })
+        .catch(() => {});
+    },
+    saveInvoice(form) {
+      const body = new FormData(form);
+      body.set("invoice_number", this.invoiceNumber || "");
+      body.set("invoice_amount", this.invoiceAmount || "");
+      return this._payableAction(opts.urls.invoice, body, "Invoice saved").catch(() => {});
+    },
+    approvePayable() {
+      const p = this.payable;
+      const off = p.variance && p.variance !== "0.00";
+      if (off && !this.approvalNote.trim()) {
+        this.error = "Add a note saying why before approving with a difference.";
+        return;
+      }
+      Alpine.store("modal").confirm({
+        title: "Approve this payable?",
+        message: `Approve $${p.invoice_amount} to ${payee} (invoice${p.invoice_number ? " #" + p.invoice_number : ""}). `
+          + (off ? `That's $${Math.abs(p.variance).toFixed(2)} ${p.variance > 0 ? "more" : "less"} than the $${p.expected} expected. ` : "")
+          + "It's recorded as owed; no money moves from here.",
+        variant: off ? "danger" : "gold",
+        confirmText: "Approve payable",
+        onConfirm: () => {
+          const body = new FormData();
+          body.set("note", this.approvalNote);
+          return this._payableAction(opts.urls.approve, body, "Payable approved").catch(() => {});
+        },
+      });
+    },
+    markPaid() {
+      const field = "#" + (opts.methodId || "payable-method");
+      const method = this.$root.querySelector(field)?.value || "";
+      if (!method) {
+        this.error = `Pick how ${payee} was paid.`;
+        return;
+      }
+      const label = this.$root.querySelector(field + " option:checked")?.textContent || method;
+      Alpine.store("modal").confirm({
+        title: "Mark this payable paid?",
+        message: `Record $${this.payable.invoice_amount} as paid by ${label}${this.paidReference ? " (" + this.paidReference + ")" : ""}. `
+          + "This records it; it doesn't send any money.",
+        variant: "gold",
+        confirmText: "Mark paid",
+        onConfirm: () => {
+          const body = new FormData();
+          body.set("method", method);
+          body.set("reference", this.paidReference);
+          return this._payableAction(opts.urls.paid, body, "Marked paid").catch(() => {});
+        },
+      });
+    },
+  };
+}
+
+window.payableActions = payableActions;
+
+/* One greeter's vendor bill on the trip pane or the order page (Task 12): the same panel and
+   actions as a farm-out payable, in a scope of its own. */
+function payableRow(opts) {
+  return payableActions({ ...opts, payee: opts.payee || "the vendor" });
+}
+window.payableRow = payableRow;
+
 function tripReviewForm(opts) {
   const s = opts.state;
   return {
@@ -2097,15 +2213,11 @@ function tripReviewForm(opts) {
     adjusting: false,
     override: s.affiliate_overtime_overridden ? s.affiliate_overtime_amount : "",
     overrideNote: s.override_note || "",
-    payable: opts.payable,
+    ...payableActions({ ...opts, urls: opts.payableUrls, changedEvent: "trip-review-changed" }),
     /* Processed (APC-102): times and the overtime decision are read-only. */
     locked: !!opts.locked,
     /* The trip's money (APC-101): what it costs, what was paid for it, the difference. */
     money: opts.money || { line_total: "0.00", allocated: "0.00", difference: "0.00" },
-    invoiceNumber: opts.payable ? opts.payable.invoice_number : "",
-    invoiceAmount: opts.payable ? opts.payable.invoice_amount || "" : "",
-    approvalNote: "",
-    paidReference: "",
     logging: false,
     issueNote: "",
     busy: false,
@@ -2177,90 +2289,6 @@ function tripReviewForm(opts) {
       const expected = this.state.expected_affiliate_amount;
       const variance = p.invoice_amount === null ? null : (Number(p.invoice_amount) - Number(expected)).toFixed(2);
       this.payable = { ...p, expected, variance };
-    },
-    async _payableAction(url, body, done) {
-      this.saving = true;
-      this.error = "";
-      try {
-        const resp = await fetch(url, {
-          method: "POST",
-          headers: { "X-CSRFToken": getCookie("csrftoken"), Accept: "application/json" },
-          body,
-        });
-        const json = await resp.json().catch(() => ({}));
-        if (!resp.ok || json.ok === false) throw new Error(json.error || "That didn't save.");
-        this.payable = json.payable;
-        this.$dispatch("trip-review-changed");
-        if (done) Alpine.store("toast").push({ type: "success", title: done });
-        return json;
-      } catch (e) {
-        this.error = e.message || "That didn't save.";
-        Alpine.store("toast").push({ type: "danger", title: this.error });
-        throw e;
-      } finally {
-        this.saving = false;
-      }
-    },
-    /* APC-74: push this payable's vendor, bill and payment to QuickBooks now. */
-    retryPayableSync() {
-      const url = this.payable && this.payable.qbo && this.payable.qbo.sync_url;
-      if (!url) return;
-      /* "Sent" only when the server says everything is there; otherwise its reason (the
-         vendor's refusal, a missing setting, a push already in flight). */
-      return this._payableAction(url, new FormData(), null)
-        .then((json) => {
-          if (json && json.reason) Alpine.store("toast").push({ type: "error", title: "Still not in QuickBooks", message: json.reason });
-          else Alpine.store("toast").push({ type: "success", title: "Sent to QuickBooks" });
-        })
-        .catch(() => {});
-    },
-    saveInvoice(form) {
-      const body = new FormData(form);
-      body.set("invoice_number", this.invoiceNumber || "");
-      body.set("invoice_amount", this.invoiceAmount || "");
-      return this._payableAction(opts.payableUrls.invoice, body, "Invoice saved").catch(() => {});
-    },
-    approvePayable() {
-      const p = this.payable;
-      const off = p.variance && p.variance !== "0.00";
-      if (off && !this.approvalNote.trim()) {
-        this.error = "Add a note saying why before approving with a difference.";
-        return;
-      }
-      Alpine.store("modal").confirm({
-        title: "Approve this payable?",
-        message: `Approve $${p.invoice_amount} to the affiliate (invoice${p.invoice_number ? " #" + p.invoice_number : ""}). `
-          + (off ? `That's $${Math.abs(p.variance).toFixed(2)} ${p.variance > 0 ? "more" : "less"} than the $${p.expected} expected. ` : "")
-          + "It's recorded as owed; no money moves from here.",
-        variant: off ? "danger" : "gold",
-        confirmText: "Approve payable",
-        onConfirm: () => {
-          const body = new FormData();
-          body.set("note", this.approvalNote);
-          return this._payableAction(opts.payableUrls.approve, body, "Payable approved").catch(() => {});
-        },
-      });
-    },
-    markPaid() {
-      const method = this.$root.querySelector("#payable-method")?.value || "";
-      if (!method) {
-        this.error = "Pick how the affiliate was paid.";
-        return;
-      }
-      const label = this.$root.querySelector("#payable-method option:checked")?.textContent || method;
-      Alpine.store("modal").confirm({
-        title: "Mark this payable paid?",
-        message: `Record $${this.payable.invoice_amount} as paid by ${label}${this.paidReference ? " (" + this.paidReference + ")" : ""}. `
-          + "This records it; it doesn't send any money.",
-        variant: "gold",
-        confirmText: "Mark paid",
-        onConfirm: () => {
-          const body = new FormData();
-          body.set("method", method);
-          body.set("reference", this.paidReference);
-          return this._payableAction(opts.payableUrls.paid, body, "Marked paid").catch(() => {});
-        },
-      });
     },
     rate(n) {
       this._save({ rating: n });
@@ -4691,6 +4719,7 @@ function reservationEditor(opts = {}) {
         uid: ++this.greeterUid,
         pricing: "fixed", amount: 0, rate: 0, hours: 0,
         firstName: "", lastName: "", email: "", mobile: "", notes: "",
+        vendor: "", vendorName: "", payAmount: 0, billed: false, payLocked: false,
       });
       if (this.$nextTick) {
         this.$nextTick(() => {
@@ -4741,11 +4770,18 @@ function reservationEditor(opts = {}) {
       if (r.vendorPayMode === "flat" && flat > 0) return flat;
       return this.resSubtotal(r) * (Number(r.costRatioPct) || 0) / 100;
     },
-    keepAmount(r) { return this.resDiscountedBase(r) - this.vendorPay(r); },
+    /* The trip's greeters are ours to sell: their price counts and their pay is a cost. */
+    resGreeterPay(r) {
+      return (r.greeters || []).reduce((sum, g) => sum + (Number(g.payAmount) || 0), 0);
+    },
+    keepAmount(r) {
+      if (this.resDiscountedBase(r) <= 0) return 0;
+      return this.resDiscountedBase(r) - this.vendorPay(r) + this.resGreeters(r) - this.resGreeterPay(r);
+    },
     keepMarginPct(r) {
       const base = this.resDiscountedBase(r);
       if (base <= 0) return "0";
-      return (this.keepAmount(r) / base * 100).toFixed(1).replace(/\.0$/, "");
+      return (this.keepAmount(r) / (base + this.resGreeters(r)) * 100).toFixed(1).replace(/\.0$/, "");
     },
     ratioIsCustom(r) { return Number(r.costRatioPct) !== Number(this.defaultCostRatio); },
     resetCostRatio() { this.draft.costRatioPct = this.defaultCostRatio; },

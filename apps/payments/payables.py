@@ -186,6 +186,19 @@ def refresh_for_trip(trip) -> AffiliatePayable | None:
     return payable
 
 
+def refresh_for_greeter(greeter) -> AffiliatePayable | None:
+    """Re-read a greeter's draft payable's expected amount after its pay changed."""
+    payable = (
+        AffiliatePayable.objects.filter(greeter=greeter, status=AffiliatePayable.Status.DRAFT)
+        .select_related("greeter")
+        .first()
+    )
+    if payable is None:
+        return None
+    _refresh_expected(payable)
+    return payable
+
+
 def _expected(payable: AffiliatePayable, *, config=None) -> Decimal:
     """What we expect to pay: a greeter's pay, or the farm-out's payout and overtime."""
     if payable.greeter_id:

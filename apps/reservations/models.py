@@ -482,6 +482,14 @@ class Reservation(TimeStampedModel):
         return sum((g.total for g in self.greeters.all()), Decimal("0.00")).quantize(self._CENTS)
 
     @property
+    def greeter_pay(self) -> Decimal:
+        """What this trip's greeters are paid: part of the trip's cost in what we keep, never
+        part of `vendor_pay`."""
+        return sum(
+            (Decimal(g.pay_amount or 0) for g in self.greeters.all()), Decimal("0.00")
+        ).quantize(self._CENTS)
+
+    @property
     def line_total(self) -> Decimal:
         """What the customer pays for this trip. Floored at zero: a credit bigger than the
         trip must not post a negative ledger entry."""
@@ -624,14 +632,16 @@ class Reservation(TimeStampedModel):
         """What we keep, on the price actually quoted.
 
         Reads `discounted_base`, not `target_price` — after dime rounding and any later
-        hand-edit of the rate, the real base is the truth. Excludes gratuity. An unpriced
-        trip reports nothing rather than a full-cost loss; a genuinely under-priced one
-        (base below a flat pay) still returns negative, which is the point.
+        hand-edit of the rate, the real base is the truth. Excludes gratuity and extras.
+        The trip's greeters are ours to sell: their price counts and their pay is a cost.
+        An unpriced trip reports nothing rather than a full-cost loss; a genuinely
+        under-priced one (base below a flat pay) still returns negative, which is the point.
         """
         base = self.discounted_base
         if base <= 0:
             return Decimal("0.00")
-        return (base - self.vendor_pay).quantize(self._CENTS)
+        greeters = self.greeter_total - self.greeter_pay
+        return (base - self.vendor_pay + greeters).quantize(self._CENTS)
 
     @property
     def quoted_margin_pct(self) -> Decimal:
@@ -640,7 +650,8 @@ class Reservation(TimeStampedModel):
         base = self.discounted_base
         if base <= 0:
             return Decimal("0.00")
-        return (self.quoted_profit / base * 100).quantize(self._CENTS)
+        sold = base + self.greeter_total
+        return (self.quoted_profit / sold * 100).quantize(self._CENTS)
 
     # --- routing ---
     @property
@@ -1238,6 +1249,11 @@ class Greeter(TimeStampedModel):
         else:
             raw = Decimal(self.amount or 0)
         return raw.quantize(Reservation._CENTS, rounding=ROUND_HALF_UP)
+
+    @property
+    def margin(self) -> Decimal:
+        """What we keep on it: its price less its pay."""
+        return (self.total - Decimal(self.pay_amount or 0)).quantize(Reservation._CENTS)
 
     @property
     def is_order_level(self) -> bool:

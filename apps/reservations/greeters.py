@@ -14,6 +14,11 @@ from .models import Greeter, Reservation
 # What a list that reads `Lead.quote_total` per row prefetches: only the order's own
 # greeters (a trip's ride its trip's total). One query for the page, not one per row.
 ORDER_GREETERS = Prefetch("greeters", queryset=Greeter.objects.filter(reservation__isnull=True))
+# What the trip editor reads per greeter (who is paid, whether it is billed): an order page's
+# trips prefetch their greeters with both, so the drafts cost no query per row.
+TRIP_GREETERS = Prefetch(
+    "reservations__greeters", queryset=Greeter.objects.select_related("vendor", "payable")
+)
 
 ERR_NO_TRIP = "Add a trip before adding a greeter to the order."
 ERR_HISTORY = "Greeters can't be added to an imported history order."
@@ -23,31 +28,84 @@ ERR_CANCELLED = "A cancelled greeter can't be changed."
 ERR_ALREADY_CANCELLED = "This greeter is already cancelled."
 ERR_TRIP_LEVEL = "A trip's greeters are changed in the trip editor."
 ERR_HAS_BILL = "A greeter with a vendor bill can't be removed."
+ERR_BILLED_VENDOR = "{who} is on a vendor bill, so who it's paid to can't change."
+ERR_APPROVED_PAY = "{who}'s vendor bill is approved, so its pay can't change."
+
+# What a greeter is paid: set from a form row only when the row carries it.
+PAY_FIELDS = ("vendor_id", "pay_amount")
 
 
 class GreeterRefused(ValueError):
     """The change is not allowed; the message is a sentence for the person who asked."""
 
 
+def bill_of(greeter: Greeter):
+    """The greeter's vendor bill (`AffiliatePayable`), or None. Reads a select_related one."""
+    from apps.payments.models import AffiliatePayable
+
+    if greeter.pk is None:
+        return None
+    try:
+        return greeter.payable
+    except AffiliatePayable.DoesNotExist:
+        return None
+
+
+def pay_refusal(greeter: Greeter, row: dict, *, who: str) -> str | None:
+    """Why `row` can't change who `greeter` is paid or how much, or None. Once it has a
+    vendor bill its vendor is fixed (a bill always has a vendor); once that bill is
+    approved its pay is fixed too, as an approved farm-out payable's expected amount is.
+    The bill's row is locked for the caller's transaction, as approving it locks it, so an
+    approval can't land between this check and the save."""
+    from apps.payments.models import AffiliatePayable
+
+    payable = bill_of(greeter)
+    if payable is None:
+        return None
+    payable = AffiliatePayable.objects.select_for_update().get(pk=payable.pk)
+    if "vendor_id" in row and row["vendor_id"] != greeter.vendor_id:
+        return ERR_BILLED_VENDOR.format(who=who)
+    if (
+        "pay_amount" in row
+        and payable.status != AffiliatePayable.Status.DRAFT
+        and Decimal(row["pay_amount"]) != Decimal(greeter.pay_amount or 0)
+    ):
+        return ERR_APPROVED_PAY.format(who=who)
+    return None
+
+
+def _refresh_bill(greeter: Greeter) -> None:
+    """A draft bill's expected amount follows the greeter's pay."""
+    from apps.payments import payables
+
+    if bill_of(greeter) is not None:
+        payables.refresh_for_greeter(greeter)
+
+
 @transaction.atomic
 def replace_trip_greeters(trip: Reservation, rows: list[dict], *, user=None) -> list[Greeter]:
     """Make `rows` the trip's greeters. Each row (see `drafts._greeters`): optional `id`,
     `pricing`, `amount`, `rate`, `hours`, `first_name`, `last_name`, `email`, `mobile`,
-    `notes`. A row with the id of one of this trip's greeters updates it (so `created_by` /
-    `created_at` keep saying who first added it), a row without one is new, and a greeter
-    left out is removed. Refreshes the trip's stored `extras_total` once."""
-    existing = {g.pk: g for g in Greeter.objects.filter(reservation=trip)}
+    `notes`, and when posted `vendor_id` / `pay_amount`. A row with the id of one of this
+    trip's greeters updates it (so `created_by` / `created_at` keep saying who first added
+    it), a row without one is new, and a greeter left out is removed. A billed greeter keeps
+    its vendor, and its pay once the bill is approved (`pay_refusal`). Refreshes the trip's
+    stored `extras_total` once."""
+    from .drafts import DraftError
+
+    existing = {g.pk: g for g in Greeter.objects.filter(reservation=trip).select_related("payable")}
     posted = {row["id"] for row in rows if row.get("id") is not None}
     leaving = [pk for pk in existing if pk not in posted]
-    if leaving and Greeter.objects.filter(pk__in=leaving, payable__isnull=False).exists():
-        from .drafts import DraftError
-
+    if leaving and any(bill_of(existing[pk]) is not None for pk in leaving):
         raise DraftError(ERR_HAS_BILL)
     kept: list[Greeter] = []
-    for row in rows:
+    for number, row in enumerate(rows, start=1):
         greeter = existing.pop(row["id"], None) if row.get("id") is not None else None
         if greeter is None:
             greeter = Greeter(reservation=trip, lead_id=trip.lead_id, created_by=user)
+        refused = pay_refusal(greeter, row, who=f"Greeter {number}")
+        if refused:
+            raise DraftError(refused)
         for field in (
             "pricing",
             "amount",
@@ -60,7 +118,11 @@ def replace_trip_greeters(trip: Reservation, rows: list[dict], *, user=None) -> 
             "notes",
         ):
             setattr(greeter, field, row[field])
+        for field in PAY_FIELDS:
+            if field in row:
+                setattr(greeter, field, row[field])
         greeter.save(skip_refresh=True)
+        _refresh_bill(greeter)
         kept.append(greeter)
     for gone in existing.values():
         gone.delete()
@@ -105,9 +167,10 @@ def _refresh_deposit_basis(lead) -> None:
 @transaction.atomic
 def add_order_greeter(lead, data: dict, *, user=None) -> Greeter:
     """Add a greeter to the whole order. `data` is one editor row (`pricing`, `amount`,
-    `rate`, `hours`, `firstName`, `lastName`, `email`, `mobile`, `notes`). It meets at the
-    first live trip's date, time and zone, which staff can then change. Refused on an order
-    with no live trip, an imported history order or a GNet farm-in order."""
+    `rate`, `hours`, `firstName`, `lastName`, `email`, `mobile`, `notes`, and who it is paid:
+    `vendor`, `payAmount`). It meets at the first live trip's date, time and zone, which
+    staff can then change. Refused on an order with no live trip, an imported history order
+    or a GNet farm-in order."""
     from apps.dispatch.selectors import CANCELLED_STATUSES
     from apps.leads.services import has_live_trip
 
@@ -133,9 +196,10 @@ def add_order_greeter(lead, data: dict, *, user=None) -> Greeter:
 
 @transaction.atomic
 def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
-    """Change an order-level greeter's price, person, date and start time from one form row.
-    Its zone stays the one it was given. Refused once it is cancelled or reversed, and on a
-    history or GNet farm-in order, as adding is."""
+    """Change an order-level greeter's price, person, pay, date and start time from one form
+    row. Its zone stays the one it was given. Once it has a vendor bill its vendor is fixed,
+    and its pay too once that bill is approved; a draft bill follows the new pay. Refused
+    once it is cancelled or reversed, and on a history or GNet farm-in order, as adding is."""
     from apps.reservations.models import Reservation
 
     if not greeter.is_order_level:
@@ -148,9 +212,13 @@ def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
         raise GreeterRefused(ERR_FARM_IN)
     row = _row(data) | _when(data)
     row.pop("id")
+    refused = pay_refusal(greeter, row, who="This greeter")
+    if refused:
+        raise GreeterRefused(refused)
     for field, value in row.items():
         setattr(greeter, field, value)
     greeter.save()
+    _refresh_bill(greeter)
     _refresh_deposit_basis(greeter.lead)
     return greeter
 

@@ -138,21 +138,42 @@ def _greeters(raw) -> list[dict] | None:
             mobile = to_e164(mobile_raw)
             if not mobile:
                 raise DraftError(f"Greeter {number}'s mobile isn't a valid phone number.")
-        rows.append(
-            {
-                "id": _pk(item.get("id")),
-                "pricing": pricing,
-                "amount": amount,
-                "rate": rate,
-                "hours": hours,
-                "first_name": str(item.get("firstName") or "").strip()[:80],
-                "last_name": str(item.get("lastName") or "").strip()[:80],
-                "email": email[:254],
-                "mobile": mobile,
-                "notes": str(item.get("notes") or "").strip()[:255],
-            }
-        )
+        row = {
+            "id": _pk(item.get("id")),
+            "pricing": pricing,
+            "amount": amount,
+            "rate": rate,
+            "hours": hours,
+            "first_name": str(item.get("firstName") or "").strip()[:80],
+            "last_name": str(item.get("lastName") or "").strip()[:80],
+            "email": email[:254],
+            "mobile": mobile,
+            "notes": str(item.get("notes") or "").strip()[:255],
+        }
+        rows.append(row | _greeter_pay(item, number))
     return rows
+
+
+def _greeter_pay(item: dict, number: int) -> dict:
+    """Who greeter `number` is paid (`vendor`, a Vendor id, blank for nobody) and how much
+    (`payAmount`), as `vendor_id` / `pay_amount`. Only the keys posted come back, so a row
+    without them leaves the saved pay alone. Pay above zero needs someone to pay."""
+    from apps.vendors.models import Vendor
+
+    out: dict = {}
+    if "vendor" in item:
+        raw = item.get("vendor")
+        vendor_id = None
+        if raw not in (None, ""):
+            vendor_id = _pk(raw)
+            if vendor_id is None or not Vendor.objects.filter(pk=vendor_id).exists():
+                raise DraftError(f"Greeter {number}'s vendor wasn't found.")
+        out["vendor_id"] = vendor_id
+    if "payAmount" in item:
+        out["pay_amount"] = _greeter_money(item.get("payAmount"))
+    if out.get("pay_amount", 0) > 0 and "vendor_id" in out and out["vendor_id"] is None:
+        raise DraftError(f"Pick who greeter {number} is paid to, or set the pay to 0.")
+    return out
 
 
 def _cost_ratio(value) -> Decimal:

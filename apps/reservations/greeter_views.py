@@ -19,12 +19,14 @@ from django.views.decorators.http import require_POST
 from apps.accounts.permissions import payment_access_required
 from apps.core.clock import staff_clock
 from apps.leads.models import Lead
+from apps.payments.models import AffiliatePayable
 
 from .drafts import DraftError
 from .greeters import (
     ERR_CANCEL_INSTEAD,
     GreeterRefused,
     add_order_greeter,
+    bill_of,
     remove_greeter,
     update_greeter,
 )
@@ -73,6 +75,43 @@ def _payload(greeter: Greeter, user) -> dict:
         "hours": str(greeter.hours),
         "total": str(greeter.total),
     }
+    # Who is paid and how much: cost, shown to every staff user as the trip's vendor pay
+    # is. `billed` fixes the vendor, `payLocked` the pay (`greeters.pay_refusal`).
+    bill = bill_of(greeter)
+    out |= {
+        "vendor": greeter.vendor_id or "",
+        "vendorName": greeter.vendor.name if greeter.vendor_id else "",
+        "payAmount": str(greeter.pay_amount),
+        "margin": str(greeter.margin),
+        "billed": bill is not None,
+        "payLocked": bill is not None and bill.status != AffiliatePayable.Status.DRAFT,
+    }
+    return out
+
+
+def greeter_bills(greeters, *, qbo_connected: bool | None = None) -> list[dict]:
+    """The vendor bills of `greeters` (read with `vendor` and `payable` joined), as
+    components/greeter_bill.html draws each: the shared payable panel and its actions, with
+    its own invoice form ids and Paid-by select. Greeters without a bill are skipped."""
+    from apps.payments import payables
+    from apps.payments.forms import PayableInvoiceForm
+
+    out = []
+    for greeter in greeters:
+        bill = bill_of(greeter)
+        if bill is None:
+            continue
+        bill.greeter = greeter
+        out.append(
+            {
+                "greeter": greeter,
+                "payable": bill,
+                "label": f"Greeter: {greeter.person_name or 'unassigned'}",
+                "state": payables.payable_json(bill, qbo_connected=qbo_connected),
+                "invoice_form": PayableInvoiceForm(instance=bill, auto_id=f"gbill{bill.pk}_%s"),
+                "method_id": f"gbill-{bill.pk}-method",
+            }
+        )
     return out
 
 
@@ -230,9 +269,9 @@ def order_greeter_context(lead: Lead, user) -> dict:
     from .groups import order_took_money
 
     rows = list(
-        Greeter.objects.filter(lead=lead, reservation__isnull=True).order_by(
-            "service_date", "start_time", "pk"
-        )
+        Greeter.objects.filter(lead=lead, reservation__isnull=True)
+        .select_related("vendor", "payable")
+        .order_by("service_date", "start_time", "pk")
     )
     can_add = (
         not lead.imported_history
@@ -261,6 +300,7 @@ def order_greeter_context(lead: Lead, user) -> dict:
         from apps.payments import trip_money
 
         kept = trip_money.greeter_allocation(lead)
+    bills = greeter_bills(rows)
     items = []
     for greeter in rows:
         item = _payload(greeter, user)
@@ -288,6 +328,9 @@ def order_greeter_context(lead: Lead, user) -> dict:
     }
     return {
         "order_greeters": items,
+        # The order greeters' vendor bills, each drawn under its greeter's row (Task 12).
+        "order_greeter_bills": bills,
+        "payable_methods": AffiliatePayable.Method.choices,
         "greeter_can_add": can_add,
         "greeter_zone": zone,
         "greeter_defaults_json": json.dumps(defaults),
