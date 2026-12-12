@@ -167,7 +167,9 @@ def test_driver_hidden_until_dispatched_and_affiliate_never_shown(account, clien
 
 def test_internal_fields_absent(account, client_as, make_trip):
     marker = "ZZINTERNAL"
-    trip = _booked(account, make_trip, affiliate_cost=Decimal("987.65"))
+    # A cost no id, token or date in the page can contain: it has cents and a thousands
+    # place, and is looked for in every way the page could print it.
+    trip = _booked(account, make_trip, affiliate_cost=Decimal("8273.41"))
     _paid(trip, Decimal("100.00"), note=f"{marker} charge")
     lead = trip.lead
     lead.notes = f"{marker} lead notes"
@@ -201,7 +203,8 @@ def test_internal_fields_absent(account, client_as, make_trip):
     assert marker not in body
     assert marker not in repr(_detail(account, trip))
     assert "affiliate" not in body.lower()
-    assert str(trip.affiliate_cost) not in body and "987" not in body
+    for printed in ("8273.41", "8,273", "$8273", "8273.4", ">8273<", '"8273"'):
+        assert printed not in body
 
 
 def test_notes_for_the_driver_are_the_stop_notes(account, client_as, make_trip):
