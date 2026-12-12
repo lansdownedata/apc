@@ -1183,7 +1183,9 @@ window.tripImport = tripImport;
    (an Admin). Every cancel says why (required) and whether it was COVID-19. Posts the
    picks; the page reloads with the result. The order's own greeters (rows with kind
    "greeter") go with the order's last live trip, refunded their own share: once every
-   trip is ticked they show after the trips, ticked and locked, under one line saying so. */
+   trip is ticked they show after the trips, ticked and locked, under one line saying so.
+   `goes_wholly` (false while a no-show, late cancel or kept greeter stays on the order)
+   says whether ticking every trip also cancels the order. */
 function cancelRefund(opts) {
   const rows = opts.trips || [];
   const trips = rows.filter((t) => t.kind !== "greeter");
@@ -1225,7 +1227,10 @@ function cancelRefund(opts) {
     root.querySelector("[data-total]").textContent = total();
     root.querySelector("[data-cancel-greeters]")?.classList.toggle("hidden", !allTicked(picked()));
   };
-  const andGreeters = greeters.length ? ` and its greeter${greeters.length === 1 ? "" : "s"}` : "";
+  const greeterWord = `greeter${greeters.length === 1 ? "" : "s"}`;
+  const everyTrip = opts.goes_wholly === false
+    ? (greeters.length ? ` Cancelling every trip cancels its ${greeterWord} too; the order stays booked.` : "")
+    : ` Cancelling every trip cancels the order${greeters.length ? ` and its ${greeterWord}` : ""}.`;
   const greeterBlock = trips.length && greeters.length
     ? `<div data-cancel-greeters class="grid gap-2 ${allTicked(trips.filter(ticked)) ? "" : "hidden"}">
          <p id="cancel-greeters-note" class="text-[11.5px] text-muted">Greeters on this order are cancelled with its last trip.</p>
@@ -1234,7 +1239,7 @@ function cancelRefund(opts) {
     : "";
   Alpine.store("modal").show({
     title: "Cancel trips and refund?",
-    message: `${opts.quote}: tick the trips to cancel. Each one's money goes back to the card; cancelling every trip cancels the order${andGreeters}. This cannot be undone.`,
+    message: `${opts.quote}: tick the trips to cancel. Each one's money goes back to the card.${everyTrip} This cannot be undone.`,
     html: `<div class="mt-3 grid gap-2 text-left" onchange="window.syncCancelRefund(this)">
         ${trips.length ? trips.map(row).join("") : '<p class="text-[12.5px] text-muted">No live trips on this order.</p>'}
         ${greeterBlock}
@@ -1338,14 +1343,22 @@ function restoreTrip(opts) {
   const amountLine = amount > 0
     ? `<p class="text-[12.5px] text-ink">With the ticked greeters: <span class="num font-semibold" data-restore-amount>${money}</span></p>`
     : "";
+  // Unticking greeters can leave nothing to charge back: the charge choice then goes,
+  // and "don't charge" is what is sent.
   window.syncRestoreTrip = (root) => {
+    const now = amountFor(tickedGreeters());
     const el = root.querySelector("[data-restore-amount]");
-    if (el) el.textContent = dollars(amountFor(tickedGreeters()));
+    if (el) el.textContent = dollars(now);
+    root.querySelector("[data-restore-choices]")?.classList.toggle("hidden", now <= 0);
+    if (now <= 0) {
+      const keep = root.querySelector('input[name="restore-charge"][value="0"]');
+      if (keep) keep.checked = true;
+    }
   };
   Alpine.store("modal").show({
     title: "Restore this trip?",
     message: `${opts.reference}: ${facts}${opts.rebooks ? " Restoring it books the order again." : ""}`,
-    html: `<div class="mt-3 grid gap-2 text-left" onchange="window.syncRestoreTrip(this)">${greeterBlock}${greeters.length ? amountLine : ""}${body}<p id="restore-error" role="alert" class="hidden text-[12.5px] text-rose-600"></p></div>`,
+    html: `<div class="mt-3 grid gap-2 text-left" onchange="window.syncRestoreTrip(this)">${greeterBlock}${greeters.length ? amountLine : ""}<div data-restore-choices class="grid gap-2">${body}</div><p id="restore-error" role="alert" class="hidden text-[12.5px] text-rose-600"></p></div>`,
     variant: "gold",
     confirmText: "Restore trip",
     onConfirm: async () => {

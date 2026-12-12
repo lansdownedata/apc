@@ -1691,23 +1691,60 @@ def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> Canc
                 if shares.trips[trip.pk] > Decimal("0.00"):
                     back[trip.pk] = refund_payment(plan, shares.trips[trip.pk], reservation=trip)
                     refunded += back[trip.pk]
-            for greeter in greeters:
+    failure = None
+    # The greeters' rows stay locked from their refunds until they are cancelled, as
+    # `cancel_order_greeter` locks one: a greeter cancelled on its own meanwhile is
+    # skipped, and one being cancelled on its own waits and then finds it cancelled, so
+    # no greeter is ever refunded twice.
+    with transaction.atomic():
+        locked = _lock_live_greeters(greeters)
+        if plan is not None and not whole:
+            for greeter in locked:
                 share = shares.greeters.get(greeter.pk, ZERO)
-                if share > ZERO:
+                if share <= ZERO:
+                    continue
+                try:
                     greeter_back[greeter.pk] = _refund_greeter(plan, greeter, share)
-                    refunded += greeter_back[greeter.pk]
-    _cancel(
-        lead,
-        chosen,
-        whole=whole,
-        last=last,
-        reason=reason,
-        covid=covid,
-        user=user,
-        refunded=back,
-        greeter_refunds=greeter_back,
-    )
+                except stripe.error.StripeError as exc:
+                    # Leave the block normally so what did go back stays recorded;
+                    # nothing is cancelled.
+                    failure = exc
+                    break
+                refunded += greeter_back[greeter.pk]
+        if failure is None:
+            _cancel(
+                lead,
+                chosen,
+                whole=whole,
+                last=last,
+                reason=reason,
+                covid=covid,
+                user=user,
+                refunded=back,
+                greeters=locked,
+                greeter_refunds=greeter_back,
+            )
+    if failure is not None:
+        raise failure
     return CancelResult(cancelled=chosen, refunded=refunded, order_cancelled=whole)
+
+
+def _lock_live_greeters(greeters) -> list:
+    """`greeters`, locked (`select_for_update`) and read afresh, less any cancelled or
+    reversed since they were read, in their given order. The caller holds a transaction."""
+    from apps.reservations.models import Greeter
+
+    rows = {
+        g.pk: g for g in Greeter.objects.select_for_update().filter(pk__in=[g.pk for g in greeters])
+    }
+    reversed_ = Reservation.RevenueStatus.REVERSED
+    return [
+        rows[g.pk]
+        for g in greeters
+        if g.pk in rows
+        and rows[g.pk].cancelled_at is None
+        and rows[g.pk].revenue_status != reversed_
+    ]
 
 
 # The lost reason of an order lost by cancelling its every trip: what tells Restore trip
@@ -1724,6 +1761,7 @@ def _cancel(
     covid: bool = False,
     user=None,
     refunded: dict[int, Decimal] | None = None,
+    greeters: list | None = None,
     greeter_refunds: dict[int, Decimal] | None = None,
     last: bool = False,
 ) -> None:
@@ -1731,8 +1769,10 @@ def _cancel(
     and when, through `record_cancellation`) and revenue reversed, any coverage let go,
     their queued messages withdrawn, `trip_cancelled` each.
     ``last`` (they are the order's last live trips) also cancels its live order-level
-    greeters (``greeter_refunds`` is what went back for each, by pk), in the same
-    transaction as the trips and stamped with the same moment, so Restore trip finds them.
+    greeters (``greeters``: the ones the caller checked and refunded, else the order's
+    live ones read here; ``greeter_refunds`` is what went back for each, by pk), in the
+    same transaction as the trips and stamped with the same moment, so Restore trip finds
+    them.
     ``whole`` (the order goes with them) implies ``last``, and also loses the order,
     withdraws every queued message and emits `order_cancelled`, so the seeded Order
     cancelled message goes out.
@@ -1775,7 +1815,7 @@ def _cancel(
                 ]
             )
         if whole or last:
-            for greeter in _live_greeters(lead):
+            for greeter in _live_greeters(lead) if greeters is None else greeters:
                 refund = (greeter_refunds or {}).get(greeter.pk, ZERO)
                 try:
                     cancel_greeter(

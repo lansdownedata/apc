@@ -1224,6 +1224,8 @@ const calls = { shown: [], posts: [], toggles: [] };
 const el = (value) => ({ value, textContent: "", classList: {
   remove: () => {}, toggle: (c, on) => calls.toggles.push([c, on]) } });
 const amount = el("");
+const els = {};
+const get = (q) => (els[q] = els[q] || el(""));
 const ctx = {
   calls,
   URLSearchParams,
@@ -1245,13 +1247,14 @@ vm.runInContext(input.source + "; " + input.call, ctx);
 (async () => {
   const shown = calls.shown[0];
   const root = { querySelector: (q) => (q.includes("restore-amount") || q.includes("total")
-    ? amount : el("")) };
+    ? amount : get(q)) };
   const sync = ctx.window.syncRestoreTrip || ctx.window.syncCancelRefund;
   sync(root);
   if (input.confirm) await shown.onConfirm();
   process.stdout.write(JSON.stringify({
     message: shown.message, html: shown.html, posts: calls.posts,
     synced: amount.textContent, toggles: calls.toggles,
+    checked: Object.fromEntries(Object.entries(els).map(([q, e]) => [q, e.checked === true])),
   }));
 })();
 """
@@ -1329,3 +1332,135 @@ def test_the_cancel_dialog_locks_the_greeters_in_once_the_last_trip_is_ticked():
     hidden = _run_dialog("cancelRefund", opts, checked={"cancel-trip": []}, confirm=False)
     assert 'data-cancel-greeters class="grid gap-2 hidden"' in hidden["html"]
     assert hidden["toggles"] == [["hidden", True]]
+
+
+# --- fix round 1 (Task 9 review) ---------------------------------------------------------------
+
+
+def test_the_last_trip_never_refunds_a_greeter_cancelled_on_its_own_a_moment_before():
+    plan = _plan("1000.00")
+    _no_show(plan.lead)
+    a = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+    stale = Greeter.objects.get(pk=g.pk)
+    shares = services.cancel_shares(plan.lead)
+    with _refunds():
+        first = services.cancel_order_greeter(
+            plan.lead, g, user=_admin(), refund=True, reason="first"
+        )
+    assert first > 0
+
+    # cancel_trips read the greeter, and its share, as live before the other cancel landed.
+    with (
+        _refunds() as refund,
+        patch("apps.payments.services._live_greeters", return_value=[stale]),
+        patch("apps.payments.services.cancel_shares", return_value=shares),
+    ):
+        services.cancel_trips(plan.lead, [a], user=_admin(), reason="second")
+
+    g.refresh_from_db()
+    assert g.cancel_reason == "first" and g.cancel_refund == first
+    greeter_refunds = plan.charges.filter(
+        kind=Charge.Kind.REFUND, note="Greeter Ana Diaz cancelled"
+    )
+    assert greeter_refunds.count() == 1
+    assert refund.call_count == 1  # the trip's own refund only
+
+
+def test_the_last_trip_cancels_the_greeters_it_checked_not_a_fresh_read():
+    plan = _plan("1000.00")
+    _no_show(plan.lead)
+    a = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+    real = services._live_greeters
+    calls = []
+
+    def first_reads_only(lead):
+        calls.append(lead)
+        # cancel_trips' own read and cancel_shares' see the greeter; a later re-read would not.
+        return real(lead) if len(calls) <= 2 else []
+
+    with _refunds(), patch("apps.payments.services._live_greeters", side_effect=first_reads_only):
+        services.cancel_trips(plan.lead, [a], user=_admin(), reason="x")
+
+    g.refresh_from_db()
+    assert g.cancelled_at is not None and g.revenue_status == Reservation.RevenueStatus.REVERSED
+
+
+def test_a_greeter_cancel_that_fails_rolls_the_trip_back_too():
+    plan = _plan("0.00")
+    _no_show(plan.lead)
+    a = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+
+    with (
+        patch("apps.reservations.greeters.cancel_greeter", side_effect=RuntimeError("boom")),
+        pytest.raises(RuntimeError),
+    ):
+        services.cancel_trips(plan.lead, [a], user=_admin(), reason="x")
+
+    a.refresh_from_db(), g.refresh_from_db()
+    assert a.trip_status != Reservation.TripStatus.CANCELLED and a.cancelled_at is None
+    assert g.cancelled_at is None
+
+
+@pytest.mark.parametrize("wholly", [True, False], ids=["goes-wholly", "stays-booked"])
+def test_the_cancel_dialog_only_says_the_order_goes_when_it_does(wholly):
+    plan = _plan("1000.00")
+    if not wholly:
+        _no_show(plan.lead)
+    _trip(plan.lead, "300.00", days=3)
+    _greeter(plan.lead, "100.00", days=4)
+    lead = Lead.objects.get(pk=plan.lead.pk)
+    opts = {
+        "url": "/c/",
+        "quote": "APC-1",
+        "trips": services.cancel_options(lead, _agent()),
+        "goes_wholly": services._goes_wholly(lead),
+    }
+    out = _run_dialog("cancelRefund", opts, checked={"cancel-trip": []}, confirm=False)
+    if wholly:
+        assert "Cancelling every trip cancels the order and its greeter." in out["message"]
+    else:
+        assert "cancels the order" not in out["message"]
+        assert (
+            "Cancelling every trip cancels its greeter too; the order stays booked."
+            in (out["message"])
+        )
+
+
+def test_both_cancel_dialogs_are_told_whether_the_order_goes(client):
+    plan = _plan("1000.00")
+    _no_show(plan.lead)
+    trip = _trip(plan.lead, "300.00", days=3)
+    client.force_login(_admin())
+    html = client.get(reverse("order_detail", args=[plan.lead.pk])).content.decode()
+    assert "goes_wholly: false" in html
+    from apps.dispatch.views import _cancel_flow
+
+    assert _cancel_flow(_admin(), trip)["goes_wholly"] is False
+
+
+def test_the_charge_choice_goes_when_unticking_leaves_nothing_to_charge():
+    opts = {
+        "url": "/r/",
+        "reference": "APC-1-1",
+        "amount": "100.00",
+        "can_charge": True,
+        "card": "Visa ending 4242",
+        "note": "",
+        "rebooks": False,
+        "trip_amount": "0.00",
+        "trip_owes": "0.00",
+        "greeters": [
+            {"pk": 7, "reference": "Greeter", "when": "x", "refund": "100.00", "total": "100.00"}
+        ],
+    }
+    ticked = _run_dialog("restoreTrip", opts, checked={"restore-greeter": ["7"]}, confirm=False)
+    assert "data-restore-choices" in ticked["html"] and "Charge the Visa" in ticked["html"]
+    assert ticked["toggles"] == [["hidden", False]]
+
+    unticked = _run_dialog("restoreTrip", opts, checked={"restore-greeter": []}, confirm=False)
+    assert unticked["synced"] == "$0.00"
+    assert unticked["toggles"] == [["hidden", True]]
+    assert unticked["checked"]['input[name="restore-charge"][value="0"]'] is True

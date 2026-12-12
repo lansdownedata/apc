@@ -75,6 +75,8 @@ def money_context(lead: Lead, user) -> dict:
         # The Cancel & refund dialog's trips (APC-127; PAY-16: without it the button parsed
         # "" and never opened), as a JSON string for the attribute.
         "cancel_options_json": json.dumps(services.cancel_options(lead, user)),
+        # Whether ticking every trip cancels the order, for the dialog's wording.
+        "cancel_goes_wholly": services._goes_wholly(lead),
     }
 
 

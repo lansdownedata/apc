@@ -220,6 +220,7 @@ def _cancel_flow(user, trip: Reservation) -> dict:
             "url": reverse("order_cancel_refund", args=[lead.pk]),
             "quote": lead.quote_no,
             "trips": payment_services.cancel_options(lead, user),
+            "goes_wholly": payment_services._goes_wholly(lead),
             "preselect": trip.pk,
         }
     return {"kind": ""}
