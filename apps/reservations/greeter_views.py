@@ -1,4 +1,4 @@
-"""Order-level greeter endpoints: add, change and remove one greeter on a whole order
+"""Order-level greeter endpoints: add, change, remove and cancel one greeter on a whole order
 (spec 2026-12-11, "Money: order-level" and "Staff screens"). JSON in, JSON out; the sentence
 for a refusal comes back as `{"error": ...}` with a 400."""
 
@@ -9,17 +9,26 @@ from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+import stripe
 from django.contrib.auth.decorators import login_required
 from django.http import HttpRequest, JsonResponse
 from django.shortcuts import get_object_or_404
+from django.urls import reverse
 from django.views.decorators.http import require_POST
 
+from apps.accounts.permissions import payment_access_required
 from apps.core.clock import staff_clock
 from apps.leads.models import Lead
 
 from .drafts import DraftError
-from .greeters import GreeterRefused, add_order_greeter, remove_greeter, update_greeter
-from .models import Greeter
+from .greeters import (
+    ERR_CANCEL_INSTEAD,
+    GreeterRefused,
+    add_order_greeter,
+    remove_greeter,
+    update_greeter,
+)
+from .models import Greeter, Reservation
 
 ZERO = Decimal("0")
 
@@ -130,8 +139,50 @@ def order_greeter_remove(request: HttpRequest, pk: int) -> JsonResponse:
     try:
         remove_greeter(greeter, user=request.user)
     except GreeterRefused as exc:
-        return _refused(str(exc))
+        message = str(exc)
+        if message == ERR_CANCEL_INSTEAD and not request.user.has_payments_access:
+            # Cancelling is a money action: say who can, as the money card does.
+            message = f"{message} Cancelling it needs payments access."
+        return _refused(message)
     return JsonResponse({"ok": True, "greeter": payload, "owing": None})
+
+
+@login_required
+@payment_access_required
+@require_POST
+def order_greeter_cancel(request: HttpRequest, lead_id: int, pk: int) -> JsonResponse:
+    """Cancel one order-level greeter: ``refund`` sends its share back to the card, else
+    its money is kept (a late cancel); ``reason`` is required
+    (`payments.services.cancel_order_greeter`). Answers as add and edit do."""
+    from apps.payments import services as payment_services
+
+    lead = get_object_or_404(Lead.objects.real(), pk=lead_id)
+    greeter = get_object_or_404(Greeter, lead=lead, reservation__isnull=True, pk=pk)
+    try:
+        data = _body(request)
+        payment_services.cancel_order_greeter(
+            lead,
+            greeter,
+            user=request.user,
+            refund=data.get("refund") in (True, "1", 1, "true", "on"),
+            reason=str(data.get("reason") or ""),
+        )
+    except (payment_services.PaymentError, DraftError) as exc:
+        return _refused(str(exc))
+    except stripe.error.StripeError as exc:
+        return _refused(
+            f"Stripe refused the refund, so the greeter was not cancelled: "
+            f"{exc.user_message or exc}"
+        )
+    greeter.refresh_from_db()
+    lead = Lead.objects.get(pk=lead.pk)
+    return JsonResponse(
+        {
+            "ok": True,
+            "greeter": _payload(greeter, request.user),
+            "owing": _owing(lead, request.user),
+        }
+    )
 
 
 def _when_label(greeter: Greeter) -> str:
@@ -154,12 +205,25 @@ def _when_label(greeter: Greeter) -> str:
     return f"{label} \u00b7 {staff_clock(greeter.start_time)}{zone}"
 
 
+def _cancel_note(greeter: Greeter) -> str:
+    """`Refunded $80.00` / `Kept $50.00` for a cancelled greeter (payments access only):
+    what its cancellation sent back, or the price it kept as a late cancel."""
+    if not greeter.cancelled_at and greeter.revenue_status != Reservation.RevenueStatus.REVERSED:
+        return ""
+    if greeter.revenue_status == Reservation.RevenueStatus.REVERSED:
+        return f"Refunded ${greeter.cancel_refund:,.2f}"
+    return f"Kept ${greeter.total:,.2f}"
+
+
 def order_greeter_context(lead: Lead, user) -> dict:
     """What `reservations/_order_greeters.html` reads, for the order page and the quote
     workspace: the order-level greeters (soonest first), whether one can be added, and the
     JSON the add / edit modal works from."""
     from apps.dispatch.selectors import CANCELLED_STATUSES
     from apps.leads.services import has_live_trip
+    from apps.payments import services as payment_services
+
+    from .groups import order_took_money
 
     rows = list(
         Greeter.objects.filter(lead=lead, reservation__isnull=True).order_by(
@@ -178,6 +242,16 @@ def order_greeter_context(lead: Lead, user) -> dict:
         .first()
     )
     zone = first.pickup_timezone if first else ""
+    # Once money has moved, or the order holds or has taken a deposit, a greeter is
+    # cancelled, never removed: kept or refunded by the trip cancel rule.
+    must_cancel = bool(rows) and (
+        lead.status in (Lead.Status.ENGAGED, Lead.Status.BOOKED) or order_took_money(lead)
+    )
+    payments = user.has_payments_access
+    cancel_options = {}
+    if must_cancel and payments and not lead.imported_history:
+        cancel_options = payment_services.greeter_cancel_options(lead, user)
+    reversed_ = Reservation.RevenueStatus.REVERSED
     items = []
     for greeter in rows:
         item = _payload(greeter, user)
@@ -186,9 +260,16 @@ def order_greeter_context(lead: Lead, user) -> dict:
             "assigned": greeter.is_assigned,
             "name": greeter.person_name or greeter.email or greeter.mobile,
             "cancelled": bool(greeter.cancelled_at),
-            "reversed": greeter.revenue_status == "reversed",
-            "editable": not greeter.cancelled_at and greeter.revenue_status != "reversed",
+            "reversed": greeter.revenue_status == reversed_,
+            "editable": not greeter.cancelled_at and greeter.revenue_status != reversed_,
+            "mustCancel": must_cancel,
+            "cancelNote": _cancel_note(greeter) if payments else "",
         }
+        if greeter.pk in cancel_options:
+            item["cancel"] = {
+                "url": reverse("order_greeter_cancel", args=[lead.pk, greeter.pk]),
+                **cancel_options[greeter.pk],
+            }
         if greeter.pricing == Greeter.Pricing.HOURLY:
             item["detail"] = f"{greeter.hours.normalize():f} h \u00d7 ${greeter.rate}"
         items.append(item)

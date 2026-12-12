@@ -1181,9 +1181,13 @@ window.tripImport = tripImport;
    its own trip, `preselect`): pick the trips to cancel; each shows what comes back to the
    card for it. A trip whose pickup has passed is greyed unless the row says this user may
    (an Admin). Every cancel says why (required) and whether it was COVID-19. Posts the
-   picks; the page reloads with the result. */
+   picks; the page reloads with the result. The order's own greeters (rows with kind
+   "greeter") are listed after the trips with their own share: they have no tick of their
+   own and go, refunded, only when every trip is ticked and the order is cancelled. */
 function cancelRefund(opts) {
-  const trips = opts.trips || [];
+  const rows = opts.trips || [];
+  const trips = rows.filter((t) => t.kind !== "greeter");
+  const greeters = rows.filter((t) => t.kind === "greeter");
   const pre = String(opts.preselect || "");
   const ticked = (t) => t.allowed && String(t.pk) === pre;
   const row = (t) => `
@@ -1198,17 +1202,33 @@ function cancelRefund(opts) {
         ${t.past ? `<span class="block text-[11px] text-amber-700">${t.allowed ? "Pickup has passed." : "Pickup has passed — an Admin can cancel it."}</span>` : ""}
       </span>
     </label>`;
+  const greeterRow = (g) => `
+    <div class="flex items-start gap-2.5 rounded-lg px-2.5 py-2 ring-1 ring-inset ring-line" data-cancel-greeter="${g.pk}">
+      <i class="ti ti-user-star mt-0.5 text-[14px] text-muted" aria-hidden="true"></i>
+      <span class="min-w-0 flex-1">
+        <span class="flex items-baseline justify-between gap-3">
+          <span class="text-[12.5px] font-semibold text-ink">${escapeHtml(g.reference)}</span>
+          <span class="num text-[12.5px] text-ink">$${escapeHtml(g.amount)}</span>
+        </span>
+        <span class="block text-[11.5px] text-muted">${escapeHtml(g.when)}</span>
+        <span class="block text-[11px] text-muted">Cancelled with the order, when every trip is ticked.</span>
+      </span>
+    </div>`;
   const picked = () =>
     Array.from(document.querySelectorAll('input[name="cancel-trip"]:checked')).map((el) => el.value);
-  const sum = (rows) => rows.reduce((total, t) => total + Number(t.amount), 0).toFixed(2);
-  const total = () => sum(trips.filter((t) => picked().includes(String(t.pk))));
+  const sum = (list) => list.reduce((total, t) => total + Number(t.amount), 0).toFixed(2);
+  // Every trip ticked cancels the order, and its greeters' shares go back with it.
+  const withGreeters = (chosen) => (trips.length && chosen.length === trips.length ? [...chosen, ...greeters] : chosen);
+  const total = () => sum(withGreeters(trips.filter((t) => picked().includes(String(t.pk)))));
   window.cancelRefundTotal = total;
+  const andGreeters = greeters.length ? ` and its greeter${greeters.length === 1 ? "" : "s"}` : "";
   Alpine.store("modal").show({
     title: "Cancel trips and refund?",
-    message: `${opts.quote}: tick the trips to cancel. Each one's money goes back to the card; cancelling every trip cancels the order. This cannot be undone.`,
+    message: `${opts.quote}: tick the trips to cancel. Each one's money goes back to the card; cancelling every trip cancels the order${andGreeters}. This cannot be undone.`,
     html: `<div class="mt-3 grid gap-2 text-left" onchange="this.querySelector('[data-total]').textContent = window.cancelRefundTotal()">
         ${trips.length ? trips.map(row).join("") : '<p class="text-[12.5px] text-muted">No live trips on this order.</p>'}
-        <p class="text-[12.5px] text-ink">Refund $<span class="num font-semibold" data-total>${sum(trips.filter(ticked))}</span> to the card.</p>
+        ${trips.length ? greeters.map(greeterRow).join("") : ""}
+        <p class="text-[12.5px] text-ink">Refund $<span class="num font-semibold" data-total>${sum(withGreeters(trips.filter(ticked)))}</span> to the card.</p>
         <label for="cancel-reason" class="mt-1 block text-[12.5px] font-medium text-ink">Reason</label>
         <input id="cancel-reason" type="text" maxlength="255" class="field" placeholder="e.g. Event postponed">
         <label class="flex items-center gap-2 text-[12.5px] text-ink cursor-pointer">
@@ -1570,6 +1590,63 @@ function orderGreeters(cfg) {
     },
     add() { this.form(null); },
     edit(id) { this.form(items.find((x) => x.id === id)); },
+    /* Cancel greeter: once the order holds or has taken money a greeter is cancelled, not
+     * removed. Like a trip, its share is refunded, or kept as a late cancel (the default
+     * once its service time has passed, when only an Admin may refund it). A reason is
+     * required. Refused or declined, the dialog stays open with the reason. */
+    cancel(id) {
+      const item = items.find((x) => x.id === id);
+      const c = item.cancel;
+      const share = Number(c.share) || 0;
+      const label = "Greeter" + (item.name ? " \u00b7 " + item.name : "");
+      const choice = (value, checked, disabled, title, detail) =>
+        `<label class="flex items-start gap-2.5 rounded-lg px-3 py-2.5 ring-1 ring-line ${disabled ? "opacity-60" : "hover:bg-surface2 cursor-pointer"}">
+           <input type="radio" name="greeter-cancel" value="${value}" class="mt-1 accent-amber-500" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}>
+           <span><span class="block text-[13px] font-semibold text-ink">${title}</span>
+           <span class="block text-[11.5px] ${disabled ? "text-amber-700" : "text-muted"}">${detail}</span></span></label>`;
+      const refundTitle = share > 0 ? `Refund ${money(share)} to the card` : "Take it off the order";
+      const refundDetail = !c.can_refund
+        ? "Its service time has passed — an Admin can refund it."
+        : share > 0 ? "It comes off what the order adds up to." : "Nothing paid is held for it, so nothing goes back.";
+      const keepTitle = share > 0 ? `Keep ${money(share)} (late cancel)` : "Keep it on the order (late cancel)";
+      const keepDetail = `Its ${money(item.total)} still counts toward what the order adds up to.`;
+      const refundFirst = c.can_refund && !c.keep;
+      modal().show({
+        title: "Cancel this greeter?",
+        message: `${label}${item.when ? ", " + item.when : ""}.${c.past ? " Its service time has passed." : ""} This cannot be undone.`,
+        html: `<div class="mt-3 grid gap-2 text-left">
+            ${choice("1", refundFirst, !c.can_refund, escapeHtml(refundTitle), refundDetail)}
+            ${choice("0", !refundFirst, false, escapeHtml(keepTitle), keepDetail)}
+            <label for="greeter-cancel-reason" class="mt-1 block text-[12.5px] font-medium text-ink">Reason</label>
+            <input id="greeter-cancel-reason" type="text" maxlength="255" class="field" placeholder="e.g. Guests no longer need meeting">
+            <p id="greeter-cancel-error" role="alert" class="hidden text-[12.5px] text-rose-600"></p>
+          </div>`,
+        variant: "danger",
+        confirmText: "Cancel greeter",
+        onConfirm: async () => {
+          const picked = document.querySelector('input[name="greeter-cancel"]:checked');
+          const reason = (document.getElementById("greeter-cancel-reason")?.value || "").trim();
+          const fail = (message) => {
+            const line = document.getElementById("greeter-cancel-error");
+            if (line) {
+              line.textContent = message;
+              line.classList.remove("hidden");
+            }
+            throw new Error(message);
+          };
+          if (!reason) fail("Give a reason.");
+          let result;
+          try {
+            result = await post(c.url, { refund: picked ? picked.value === "1" : false, reason });
+          } catch (e) {
+            result = { ok: false, data: { error: "Could not reach the server. Try again." } };
+          }
+          if (!result.ok) fail(result.data.error || "The greeter could not be cancelled.");
+          this.reload();
+          return new Promise(() => {});
+        },
+      });
+    },
     remove(id) {
       const item = items.find((x) => x.id === id);
       modal().confirm({

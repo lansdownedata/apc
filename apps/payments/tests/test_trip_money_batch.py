@@ -198,7 +198,7 @@ def test_overtime_then_a_pro_rata_cancel_leaves_the_overtime_owed():
     lead, a, b, c = paid_three_trip_order()
     add_overtime(a, hours=1)
     lead = Lead.objects.get(pk=lead.pk)
-    share = services.cancel_shares(lead)[c.pk]
+    share = services.cancel_shares(lead).trips[c.pk]
     assert Decimal("0.00") < share < Decimal("300.00")  # pro rata against $1,861.00 of trips
     lead = cancel_with_refund(lead, c, share)
     a.refresh_from_db()

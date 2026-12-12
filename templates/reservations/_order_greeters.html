@@ -21,19 +21,24 @@
     <div class="flex items-center gap-3 px-5 py-3" data-order-greeter="{{ g.id }}">
       <span class="w-8 h-8 rounded-lg grid place-items-center shrink-0 {% if g.assigned %}chip-ring{% else %}chip-warn{% endif %}"><i class="ti ti-user-star text-[16px]"></i></span>
       <div class="min-w-0 flex-1">
-        <div class="text-[13px] font-medium text-ink truncate">Greeter{% if g.assigned %} &middot; {{ g.name }}{% else %} unassigned{% endif %}{% if g.cancelled or g.reversed %} <span class="chip-warn text-[11px] font-medium px-2 py-0.5 rounded-full ml-1">Cancelled</span>{% endif %}</div>
+        <div class="text-[13px] font-medium text-ink truncate">Greeter{% if g.assigned %} &middot; {{ g.name }}{% else %} unassigned{% endif %}{% if g.cancelled or g.reversed %} <span class="font-normal text-muted">&middot; Cancelled</span>{% endif %}</div>
         <div class="text-[12px] text-muted num">{{ g.when }}{% if g.notes %} &middot; {{ g.notes }}{% endif %}</div>
       </div>
       <div class="text-right shrink-0">
-        <div class="text-[13px] font-medium num {% if g.cancelled or g.reversed %}text-muted line-through{% else %}text-ink{% endif %}">${{ g.total|floatformat:2|intcomma }}</div>
-        {% if g.detail %}<div class="text-[11px] text-muted num">{{ g.detail }}</div>{% endif %}
+        <div class="text-[13px] font-medium num {% if g.reversed %}text-muted line-through{% elif g.cancelled %}text-muted{% else %}text-ink{% endif %}">${{ g.total|floatformat:2|intcomma }}</div>
+        {% if g.cancelNote %}<div class="text-[11px] text-muted num" data-greeter-cancel-note>{{ g.cancelNote }}</div>{% elif g.detail %}<div class="text-[11px] text-muted num">{{ g.detail }}</div>{% endif %}
       </div>
       {% if g.editable and not lead.imported_history %}
       <div class="flex items-center shrink-0">
         <button type="button" @click="edit({{ g.id }})" aria-label="Edit greeter" title="Edit greeter"
                 class="rounded-lg p-1.5 text-muted transition-colors hover:text-ink hover:bg-black/5 focus-gold"><i class="ti ti-pencil text-[15px]"></i></button>
+        {% if g.cancel %}
+        <button type="button" @click="cancel({{ g.id }})" aria-label="Cancel greeter" title="Cancel greeter" data-cancel-order-greeter
+                class="rounded-lg p-1.5 text-muted transition-colors hover:text-rose-600 hover:bg-black/5 focus-gold"><i class="ti ti-circle-x text-[15px]"></i></button>
+        {% else %}
         <button type="button" @click="remove({{ g.id }})" aria-label="Remove greeter" title="Remove greeter"
                 class="rounded-lg p-1.5 text-muted transition-colors hover:text-rose-600 hover:bg-black/5 focus-gold"><i class="ti ti-trash text-[15px]"></i></button>
+        {% endif %}
       </div>
       {% endif %}
     </div>

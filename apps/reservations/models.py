@@ -1176,6 +1176,7 @@ class Greeter(TimeStampedModel):
         on_delete=models.SET_NULL,
     )
     cancel_refund = MoneyField()
+    cancel_reason = models.CharField(max_length=255, blank=True)
     # Its share of money paid in LimoAnywhere before the order came in (APC-146).
     paid_outside_amount = MoneyField()
     imported_run = models.ForeignKey(
@@ -1208,6 +1209,7 @@ class Greeter(TimeStampedModel):
                     revenue_status="deferred",
                     cancelled_at__isnull=True,
                     cancel_refund=0,
+                    cancel_reason="",
                     paid_outside_amount=0,
                     recognized_at__isnull=True,
                     recognized_amount=0,
@@ -1230,6 +1232,18 @@ class Greeter(TimeStampedModel):
     @property
     def is_order_level(self) -> bool:
         return self.reservation_id is None
+
+    @property
+    def service_passed_at(self) -> datetime | None:
+        """When an order-level greeter's service counts as passed, read as a trip's pickup
+        is (`Reservation.pickup_passed_at`): its start in its own zone, or with no start time
+        the midnight after its day. None without a date."""
+        if self.service_date is None:
+            return None
+        zone = ZoneInfo(self.timezone or settings.TIME_ZONE)
+        if self.start_time is not None:
+            return datetime.combine(self.service_date, self.start_time, tzinfo=zone)
+        return datetime.combine(self.service_date + timedelta(days=1), time(0, 0), tzinfo=zone)
 
     @property
     def person_name(self) -> str:

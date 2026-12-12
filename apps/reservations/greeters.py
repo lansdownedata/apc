@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import date, time
+from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Prefetch
+from django.utils import timezone
 
 from .models import Greeter, Reservation
 
@@ -18,6 +20,7 @@ ERR_HISTORY = "Greeters can't be added to an imported history order."
 ERR_FARM_IN = "Greeters can't be added to a GNet farm-in order."
 ERR_CANCEL_INSTEAD = "Cancel this greeter instead."
 ERR_CANCELLED = "A cancelled greeter can't be changed."
+ERR_ALREADY_CANCELLED = "This greeter is already cancelled."
 ERR_TRIP_LEVEL = "A trip's greeters are changed in the trip editor."
 
 
@@ -149,7 +152,8 @@ def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
 def remove_greeter(greeter: Greeter, *, user=None) -> None:
     """Take an order-level greeter off an order that has not booked and holds no money. An
     Engaged order has its deposit authorized against the plan, and a cancelled one may still
-    hold kept cash, so those, like a booked order, cancel it instead (Task 8 builds that)."""
+    hold kept cash, so those, like a booked order, cancel it instead
+    (`payments.services.cancel_order_greeter`)."""
     from apps.leads.models import Lead
 
     from .groups import order_took_money
@@ -161,3 +165,45 @@ def remove_greeter(greeter: Greeter, *, user=None) -> None:
         raise GreeterRefused(ERR_CANCEL_INSTEAD)
     greeter.delete()
     _refresh_deposit_basis(lead)
+
+
+@transaction.atomic
+def cancel_greeter(
+    greeter: Greeter,
+    *,
+    user,
+    refund: Decimal,
+    whole: bool,
+    keep: bool = False,
+    reason: str = "",
+) -> Greeter:
+    """Stamp an order-level greeter cancelled once its money is settled: who, when, why
+    and what went back to the card (`cancel_refund`). Refunded, or cancelled with the whole
+    order (``whole``), it is Reversed and leaves the order total; kept (``keep``, a late
+    cancel) its revenue status stands and it stays in the total. Moves no money: the
+    caller has refunded first (`payments.services`). The row is locked; a greeter already
+    cancelled is refused."""
+    from .models import Reservation
+
+    if not greeter.is_order_level:
+        raise GreeterRefused(ERR_TRIP_LEVEL)
+    if whole and keep:
+        raise ValueError("A greeter cancelled with its order keeps no money.")
+    locked = Greeter.objects.select_for_update().get(pk=greeter.pk)
+    reversed_ = locked.revenue_status == Reservation.RevenueStatus.REVERSED
+    if locked.cancelled_at is not None or reversed_:
+        raise GreeterRefused(ERR_ALREADY_CANCELLED)
+    locked.cancelled_at = timezone.now()
+    locked.cancelled_by = user
+    locked.cancel_reason = (reason or "").strip()[:255]
+    locked.cancel_refund = Decimal(refund)
+    fields = ["cancelled_at", "cancelled_by", "cancel_reason", "cancel_refund", "updated_at"]
+    if not keep:
+        locked.revenue_status = Reservation.RevenueStatus.REVERSED
+        fields.append("revenue_status")
+    locked.save(update_fields=fields)
+    for field in ("cancelled_at", "cancelled_by_id", "cancel_reason", "cancel_refund"):
+        setattr(greeter, field, getattr(locked, field))
+    greeter.revenue_status = locked.revenue_status
+    _refresh_deposit_basis(locked.lead)
+    return locked
