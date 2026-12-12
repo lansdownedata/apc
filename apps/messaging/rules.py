@@ -894,8 +894,10 @@ def _money(amount) -> str:
 
 def trip_payment_status(lead, trip) -> str:
     """What one cancelled trip's customer is told about its money: the refund its
-    cancellation made (`Reservation.cancel_refund`), else whether the order ever took any.
-    Never "not charged" on an order that holds their money."""
+    cancellation made (`Reservation.cancel_refund`), else whether the order still keeps
+    any of their money net of refunds (`money_back(...).kept`, as the order-level sentence
+    reads it). Never "not charged" on an order that holds their money, never "stays on
+    your booking" once it has all gone back; an order billed to an account says so."""
     from decimal import Decimal
 
     from apps.payments.services import money_back
@@ -903,9 +905,9 @@ def trip_payment_status(lead, trip) -> str:
     refunded = Decimal(trip.cancel_refund or 0)
     if refunded > 0:
         return _REFUNDED.format(amount=_money(refunded))
-    if money_back(getattr(lead, "payment", None)).collected <= 0:
-        return _TRIP_NOT_CHARGED
-    return _TRIP_KEPT
+    if money_back(getattr(lead, "payment", None)).kept > 0:
+        return _TRIP_KEPT
+    return _ON_ACCOUNT if lead.on_account else _TRIP_NOT_CHARGED
 
 
 def fill_trip_payment_status(tp: TouchPoint, row: MessageTemplate, ctx: dict) -> None:

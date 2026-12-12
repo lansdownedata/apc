@@ -166,6 +166,30 @@ def test_a_trip_whose_money_was_kept_never_says_not_charged():
     assert said == "No refund was made for this trip; what you have paid stays on your booking."
 
 
+def test_a_trip_on_an_order_refunded_in_full_never_says_its_money_stays():
+    """Money collected and all refunded since: nothing is kept on the booking."""
+    lead, trip = _booked(collected="600.00")
+    lead.payment.charges.create(
+        kind=Charge.Kind.REFUND,
+        amount=Decimal("600.00"),
+        status=Charge.Status.SUCCEEDED,
+        idempotency_key=f"seed-refund-{lead.pk}",
+    )
+    said = rules.trip_payment_status(lead, _cancelled(trip))
+    assert "stays on your booking" not in said
+    assert said == "You have not been charged for this trip."
+
+
+def test_a_trip_on_an_order_billed_to_an_account_says_so():
+    from apps.billing.factories import AccountGroupFactory
+
+    lead, trip = _booked()
+    lead.billing_group = AccountGroupFactory(account__contact=lead.contact)
+    lead.save(update_fields=["billing_group"])
+    said = rules.trip_payment_status(lead, _cancelled(trip))
+    assert said == "This order is billed to your account; no card was charged."
+
+
 # --- the customer's trip-cancelled notice's own rules --------------------------------------
 
 
