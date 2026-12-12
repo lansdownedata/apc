@@ -316,11 +316,11 @@ def send_quote(lead: Lead, *, base_url: str, channels: set[str] | None = None) -
         return SendQuoteResult(ok=False, http_status=400, error=HISTORY_CLOSED)
     if not outbound.enabled():
         return SendQuoteResult(ok=False, http_status=409, error=outbound.OFF_MESSAGE)
-    if lead.status == lead.Status.LOST:
+    if lead.is_closed:
         return SendQuoteResult(
             ok=False,
             http_status=400,
-            error="This quote is already lost.",
+            error=f"This quote is already {lead.get_status_display().lower()}.",
         )
     if lead.status == lead.Status.BOOKED:
         # A booked order asks for money with its payment link, never with quote wording.
@@ -733,13 +733,84 @@ def mark_lost(lead: Lead, reason: str) -> Lead:
             if lead.status == lead.Status.BOOKED
             else "Discard a draft instead."
             if lead.status == lead.Status.DRAFT
-            else "Already marked lost."
+            else f"Already marked {lead.get_status_display().lower()}."
         )
     lead.status = lead.Status.LOST
     lead.lost_reason = (reason or "").strip() or "Marked lost"
     lead.save(update_fields=["status", "lost_reason", "updated_at"])
     events.cancel(lead, triggers=events.EVERY)
     return lead
+
+
+def mark_duplicate(lead: Lead) -> Lead:
+    """Close a new or quoted lead that repeats another, and withdraw its queued sends."""
+    if not lead.can_transition(lead.Status.DUPLICATE):
+        raise LeadStateError("Only a new or quoted lead can be marked duplicate.")
+    lead.status = lead.Status.DUPLICATE
+    lead.save(update_fields=["status", "updated_at"])
+    events.cancel(lead, triggers=events.EVERY)
+    return lead
+
+
+def reopen(lead: Lead) -> Lead:
+    """Bring a closed lead back to New. Not `can_transition(NEW)`: a Draft may move to New
+    too, but only by gaining a trip."""
+    if not lead.is_closed:
+        raise LeadStateError("Only a lost, duplicate or expired lead can be reopened.")
+    lead.status = lead.Status.NEW
+    lead.lost_reason = ""
+    lead.reopened_at = timezone.now()
+    lead.save(update_fields=["status", "lost_reason", "reopened_at", "updated_at"])
+    return lead
+
+
+def _every_pickup_passed(lead: Lead, now: datetime) -> bool:
+    """Whether each trip still on the order has had its pickup (`pickup_passed_at`: its own
+    zone, and a trip with no time passes when its day ends), the last of them since the lead
+    was last reopened. A trip with no date hasn't; an order with no live trip says no."""
+    passed = [r.pickup_passed_at for r in lead.reservations.all() if not r.is_cancelled]
+    if not passed or None in passed:
+        return False
+    last = max(passed)
+    return last <= now and (lead.reopened_at is None or last > lead.reopened_at)
+
+
+def expire_quotes(now: datetime | None = None) -> int:
+    """The `expire-quotes` cron job: close as Expired every new or quoted lead whose trips'
+    pickups have all passed. Returns how many. An order that took money, or a GNet request
+    still waiting for an answer, is left for staff."""
+    from apps.dispatch.models import FarmInRequest
+    from apps.reservations.groups import order_took_money
+
+    from .models import Lead
+
+    now = now or timezone.now()
+    waiting = FarmInRequest.objects.filter(status=FarmInRequest.Status.PENDING)
+    candidates = (
+        Lead.objects.actionable()
+        .open()
+        .exclude(farm_in_requests__in=waiting)
+        .prefetch_related("reservations")
+    )
+    due = [lead.pk for lead in candidates if _every_pickup_passed(lead, now)]
+    count = 0
+    for pk in due:
+        try:
+            with transaction.atomic():
+                # Read again under the lock: a booking or new dates may just have landed.
+                lead = Lead.objects.select_for_update().get(pk=pk)
+                if not lead.can_transition(Lead.Status.EXPIRED) or order_took_money(lead):
+                    continue
+                if not _every_pickup_passed(lead, now):
+                    continue
+                lead.status = Lead.Status.EXPIRED
+                lead.save(update_fields=["status", "updated_at"])
+                events.cancel(lead, triggers=events.EVERY)
+        except Exception:
+            logger.exception("expiring lead %s failed", pk)
+            continue
+        count += 1
+    return count
 
 
 class BookLeadError(Exception):
@@ -769,8 +840,8 @@ def book_lead(lead: Lead) -> Lead:
     from apps.integrations import la_sync
     from apps.tasks import services as tasks
 
-    if lead.status == lead.Status.LOST:
-        raise BookLeadError("Lost leads cannot be booked.")
+    if lead.is_closed:
+        raise BookLeadError(f"{lead.get_status_display()} leads cannot be booked.")
 
     already_booked = lead.status == lead.Status.BOOKED
     if not already_booked:

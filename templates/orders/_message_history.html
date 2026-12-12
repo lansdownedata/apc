@@ -1,42 +1,42 @@
+{% load phone_filters %}
 {% comment %}
-  Message history (APC-119): every automated send on this order and why anything is waiting.
-  Shared by the quote workspace and the order page. Requires: message_history (list of HistoryRow).
+  Messages: every automated send on this order and why anything is waiting (APC-119), the
+  customer's Inbox messages, and a box to text or email them from here.
+  Shared by the quote workspace and the order page. Requires: lead, message_history.
 {% endcomment %}
-<div class="card overflow-hidden mb-4">
+<div class="card overflow-hidden mb-4" id="order-messages"
+     x-data="orderMessages('{% url 'lead_message_send' lead.pk %}', '{% if lead.contact.phone %}sms{% else %}email{% endif %}')">
   <div class="flex items-center px-5 py-3.5 border-b border-line">
-    <i class="ti ti-messages text-[17px] text-gold mr-2"></i>
-    <span class="font-display text-[15px] font-semibold text-ink">Message history</span>
+    <i class="ti ti-messages text-[17px] text-gold mr-2" aria-hidden="true"></i>
+    <span class="font-display text-[15px] font-semibold text-ink">Messages</span>
+    {% if lead.contact.conversation %}<a href="{% url 'inbox' %}?conversation={{ lead.contact.conversation.pk }}" class="ml-auto text-[12px] font-medium text-goldd rounded hover:underline focus-gold">Open in Inbox</a>{% endif %}
   </div>
-  {% if message_history %}
-  <div class="max-h-96 overflow-y-auto">
-    <table class="w-full text-left text-[13px]">
-      <thead class="sticky top-0 bg-surface2 text-[11px] uppercase tracking-wide text-muted">
-        <tr>
-          <th class="px-5 py-2 font-semibold">Message</th>
-          <th class="px-3 py-2 font-semibold">When</th>
-          <th class="px-3 py-2 font-semibold">To</th>
-          <th class="px-5 py-2 font-semibold">Status</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for row in message_history %}
-        <tr class="align-top border-t border-line/60">
-          <td class="px-5 py-2.5 text-ink">
-            <div class="font-medium">{{ row.name }}</div>
-            {% if row.trip_label %}<div class="text-[11.5px] text-muted">{{ row.trip_label }}</div>{% endif %}
-          </td>
-          <td class="px-3 py-2.5 text-muted num whitespace-nowrap">{{ row.when_display }}</td>
-          <td class="px-3 py-2.5 text-muted">{{ row.to|default:"—" }}</td>
-          <td class="px-5 py-2.5">
-            <div class="font-medium {% if row.group == 0 %}text-rose-600{% else %}text-ink{% endif %}">{{ row.status }}</div>
-            {% if row.reason %}<div class="text-[11.5px] text-muted">{{ row.reason }}</div>{% endif %}
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+  {% if lead.contact.phone or lead.contact.email %}
+  <form @submit.prevent="send()" class="px-5 py-4 border-b border-line space-y-2">
+    <div class="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Send as">
+      {% if lead.contact.phone %}
+      <button type="button" @click="channel = 'sms'" :aria-pressed="(channel === 'sms').toString()"
+              class="text-[11.5px] font-semibold px-2.5 py-1 rounded-full ring-1 ring-inset transition-colors focus-gold"
+              :class="channel === 'sms' ? 'bg-charcoal text-gold ring-charcoal' : 'text-muted ring-line hover:bg-surface2'">Text</button>
+      {% endif %}
+      {% if lead.contact.email %}
+      <button type="button" @click="channel = 'email'" :aria-pressed="(channel === 'email').toString()"
+              class="text-[11.5px] font-semibold px-2.5 py-1 rounded-full ring-1 ring-inset transition-colors focus-gold"
+              :class="channel === 'email' ? 'bg-charcoal text-gold ring-charcoal' : 'text-muted ring-line hover:bg-surface2'">Email</button>
+      {% endif %}
+      <span class="text-[12px] text-muted num">To {{ lead.contact.name }},
+        <span x-show="channel === 'sms'"{% if not lead.contact.phone %} x-cloak{% endif %}>{{ lead.contact.phone|phone_display }}</span><span x-show="channel === 'email'"{% if lead.contact.phone %} x-cloak{% endif %}>{{ lead.contact.email }}</span></span>
+    </div>
+    <div class="flex items-end gap-2">
+      <textarea x-model="body" rows="2" aria-label="Message to the customer" placeholder="Write to the customer" class="field flex-1 text-[13px]"></textarea>
+      <button type="submit" :disabled="sending || !body.trim()"
+              class="btn-gold inline-flex items-center gap-1.5 rounded-lg px-4 py-2.5 text-[12.5px] font-semibold shrink-0 disabled:opacity-60 focus-gold">
+        <i class="ti ti-send text-[14px]" aria-hidden="true"></i> <span x-text="sending ? 'Sending' : 'Send'">Send</span>
+      </button>
+    </div>
+  </form>
   {% else %}
-  <p class="px-5 py-4 text-[13px] text-muted">No messages sent or scheduled for this order yet.</p>
+  <p class="px-5 py-3.5 border-b border-line text-[13px] text-muted">Add a phone number or email to the customer to write to them here.</p>
   {% endif %}
+  <div x-ref="rows">{% include "orders/_message_rows.html" %}</div>
 </div>

@@ -53,6 +53,8 @@ def _result(run: ImportRun) -> str:
     pulled and through which filters — "Exported 1,204 contacts — Customers, search 'acme'"."""
     if run.kind == ImportRun.Kind.EXPORT:
         noun = SCREENS[run.screen].noun.removesuffix("s") if run.screen in SCREENS else "row"
+        if run.screen == ImportRun.Screen.PIPELINE:
+            noun = "lead"
         text = f"Exported {_plural(run.counts.get('rows', 0), noun)}"
         if run.screen == ImportRun.Screen.REPORTS:
             key = run.filters.get("report", "")
@@ -129,9 +131,11 @@ def _cell(row: dict, column: str) -> str:
 @owner_admin_required
 @require_GET
 def history(request: HttpRequest) -> HttpResponse:
-    # The import screens, plus Reports: report exports are logged here too (spec 2026-12-02).
+    # The import screens, plus the two that only export: Reports (spec 2026-12-02) and the
+    # pipeline's list.
     screens = [(slug, screen.noun.title()) for slug, screen in SCREENS.items()]
     screens.append((ImportRun.Screen.REPORTS.value, ImportRun.Screen.REPORTS.label))
+    screens.append((ImportRun.Screen.PIPELINE.value, ImportRun.Screen.PIPELINE.label))
     screens.append((ImportRun.Screen.TRIPS.value, ImportRun.Screen.TRIPS.label))
     screens.append((ImportRun.Screen.LA_TRIPS.value, ImportRun.Screen.LA_TRIPS.label))
     screen_filter = request.GET.get("screen", "")

@@ -138,7 +138,7 @@ def test_inbox_send_stamps_last_message_at(client, agent):
     MessageFactory(conversation=convo)
     client.force_login(agent)
 
-    with patch("apps.messaging.views.podium.send_message", return_value={"uid": "px1"}):
+    with patch("apps.messaging.services.podium.send_message", return_value={"uid": "px1"}):
         resp = client.post(
             reverse("inbox_send", args=[convo.pk]),
             data=json.dumps({"body": "On our way", "channel": "sms"}),
@@ -264,7 +264,9 @@ def test_inbox_send_sms_happy_path(client, agent):
     convo = ConversationFactory(contact=ContactFactory(phone="555-123-4567"))
     client.force_login(agent)
 
-    with patch("apps.messaging.views.podium.send_message", return_value={"uid": "msg-123"}) as send:
+    with patch(
+        "apps.messaging.services.podium.send_message", return_value={"uid": "msg-123"}
+    ) as send:
         resp = client.post(
             reverse("inbox_send", args=[convo.pk]),
             data=json.dumps({"body": "On our way!", "channel": "sms"}),
@@ -295,7 +297,7 @@ def test_inbox_send_records_the_sending_user_as_sender(client, agent):
     convo = ConversationFactory(contact=ContactFactory(phone="555-123-4567"))
     client.force_login(agent)
 
-    with patch("apps.messaging.views.podium.send_message", return_value={"uid": "m-own"}):
+    with patch("apps.messaging.services.podium.send_message", return_value={"uid": "m-own"}):
         client.post(
             reverse("inbox_send", args=[convo.pk]),
             data=json.dumps({"body": "hi", "channel": "sms"}),
@@ -311,7 +313,7 @@ def test_inbox_send_falls_back_to_username_when_no_full_name(client, agent):
     convo = ConversationFactory(contact=ContactFactory(phone="555-123-4567"))
     client.force_login(agent)
 
-    with patch("apps.messaging.views.podium.send_message", return_value={"uid": "m-own2"}):
+    with patch("apps.messaging.services.podium.send_message", return_value={"uid": "m-own2"}):
         client.post(
             reverse("inbox_send", args=[convo.pk]),
             data=json.dumps({"body": "hi", "channel": "sms"}),
@@ -326,7 +328,7 @@ def test_inbox_send_email_happy_path(client, agent):
     client.force_login(agent)
 
     with patch(
-        "apps.messaging.views.podium.send_message",
+        "apps.messaging.services.podium.send_message",
         return_value={"data": {"uid": "msg-456"}},
     ) as send:
         resp = client.post(
@@ -349,7 +351,7 @@ def test_inbox_send_missing_phone_returns_400(client, agent):
     convo = ConversationFactory(contact=ContactFactory(phone=""))
     client.force_login(agent)
 
-    with patch("apps.messaging.views.podium.send_message") as send:
+    with patch("apps.messaging.services.podium.send_message") as send:
         resp = client.post(
             reverse("inbox_send", args=[convo.pk]),
             data=json.dumps({"body": "Hi", "channel": "sms"}),
@@ -367,7 +369,7 @@ def test_inbox_send_missing_channel_returns_400(client, agent):
     convo = ConversationFactory(contact=ContactFactory(phone="555-123-4567"))
     client.force_login(agent)
 
-    with patch("apps.messaging.views.podium.send_message") as send:
+    with patch("apps.messaging.services.podium.send_message") as send:
         resp = client.post(
             reverse("inbox_send", args=[convo.pk]),
             data=json.dumps({"body": "Hi"}),
@@ -385,7 +387,7 @@ def test_inbox_send_null_channel_returns_400(client, agent):
     convo = ConversationFactory(contact=ContactFactory(phone="555-123-4567"))
     client.force_login(agent)
 
-    with patch("apps.messaging.views.podium.send_message") as send:
+    with patch("apps.messaging.services.podium.send_message") as send:
         resp = client.post(
             reverse("inbox_send", args=[convo.pk]),
             data=json.dumps({"body": "Hi", "channel": None}),
@@ -402,7 +404,7 @@ def test_inbox_send_invalid_channel_returns_400(client, agent):
     convo = ConversationFactory(contact=ContactFactory(phone="555-123-4567"))
     client.force_login(agent)
 
-    with patch("apps.messaging.views.podium.send_message") as send:
+    with patch("apps.messaging.services.podium.send_message") as send:
         resp = client.post(
             reverse("inbox_send", args=[convo.pk]),
             data=json.dumps({"body": "Hi", "channel": "telegram"}),
@@ -420,7 +422,7 @@ def test_inbox_send_podium_error_returns_502_with_message(client, agent):
     client.force_login(agent)
 
     with patch(
-        "apps.messaging.views.podium.send_message",
+        "apps.messaging.services.podium.send_message",
         side_effect=PodiumAPIError("502 boom"),
     ):
         resp = client.post(
@@ -445,7 +447,7 @@ def test_inbox_send_podium_refusal_reads_cleanly(client, agent):
         '"message":"Contact opted out"}'
     )
 
-    with patch("apps.messaging.views.podium.send_message", side_effect=PodiumAPIError(raw)):
+    with patch("apps.messaging.services.podium.send_message", side_effect=PodiumAPIError(raw)):
         resp = client.post(
             reverse("inbox_send", args=[convo.pk]),
             data=json.dumps({"body": "Hi", "channel": "sms"}),
@@ -460,7 +462,7 @@ def test_inbox_send_podium_not_connected_returns_502_with_message(client, agent)
     client.force_login(agent)
 
     with patch(
-        "apps.messaging.views.podium.send_message",
+        "apps.messaging.services.podium.send_message",
         side_effect=PodiumNotConnected("no credential"),
     ):
         resp = client.post(

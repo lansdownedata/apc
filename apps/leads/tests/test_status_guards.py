@@ -15,12 +15,14 @@ def test_transition_table_is_exactly_the_spec():
     S = Lead.Status
     assert ALLOWED_TRANSITIONS == {
         S.DRAFT: {S.NEW},
-        S.NEW: {S.QUOTED, S.LOST, S.BOOKED, S.ENGAGED},
+        S.NEW: {S.QUOTED, S.LOST, S.BOOKED, S.ENGAGED, S.DUPLICATE, S.EXPIRED},
         # QUOTED -> BOOKED stays legal alongside ENGAGED: staff "Book now" (direct
         # bookings) never involves a customer authorization (APC-26).
-        S.QUOTED: {S.ENGAGED, S.LOST, S.BOOKED},
+        S.QUOTED: {S.ENGAGED, S.LOST, S.BOOKED, S.DUPLICATE, S.EXPIRED},
         S.ENGAGED: {S.BOOKED, S.LOST},
         S.LOST: {S.NEW},
+        S.DUPLICATE: {S.NEW},
+        S.EXPIRED: {S.NEW},
         S.BOOKED: set(),
     }
 

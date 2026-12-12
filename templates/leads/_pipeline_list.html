@@ -1,0 +1,90 @@
+{% load humanize %}
+{% comment %}
+  The pipeline as a table: every status, the client's columns (leads.pipeline.COLUMNS) and the
+  export of what it shows. Headings with a url sort; the heading row and the Id stay put.
+{% endcomment %}
+<div class="px-4 sm:px-6 pb-3 flex items-center gap-2.5 flex-wrap">
+  <div class="flex items-center gap-0.5 bg-surface rounded-full p-1 ring-1 ring-line shadow-sm flex-wrap" role="group" aria-label="Status">
+    {% for tab in tabs %}
+    <a href="{{ tab.url }}"{% if tab.active %} aria-current="page"{% endif %}
+       class="px-3 py-1.5 rounded-full text-[12.5px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold {% if tab.active %}bg-charcoal text-white{% else %}text-muted hover:text-ink{% endif %}">{{ tab.label }} <span class="text-[10.5px] opacity-70 num">{{ tab.count|intcomma }}</span></a>
+    {% endfor %}
+  </div>
+  <form method="get" role="search" class="flex items-center gap-2 bg-surface ring-1 ring-line rounded-full px-3 py-2 w-full sm:w-64 focus-within:ring-gold transition">
+    <input type="hidden" name="view" value="list">
+    {% for name, value in came_in.params.items %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    {% if query.status != "all" %}<input type="hidden" name="status" value="{{ query.status }}">{% endif %}
+    {% if query.archive %}<input type="hidden" name="archive" value="show">{% endif %}
+    <i class="ti ti-search text-[15px] text-muted" aria-hidden="true"></i>
+    <input type="search" name="q" value="{{ query.q }}" placeholder="Name, email, phone, number" aria-label="Search the pipeline" class="bg-transparent text-[12.5px] outline-none w-full placeholder:text-muted/70">
+  </form>
+  <div class="ml-auto flex items-center gap-3">
+    {% if archived_count %}
+    <a href="{{ archive_url }}" class="text-[12px] text-muted num rounded hover:text-ink hover:underline focus-gold">{% if query.archive %}Hide archived orders{% else %}Include {{ archived_count|intcomma }} archived{% endif %}</a>
+    {% endif %}
+    {% if request.user.is_owner_admin %}
+    <div data-export class="relative" x-data="{ open: false }" @click.outside="open = false"
+         @keydown.escape.window="if (open) { open = false; $refs.exportButton.focus() }">
+      <button type="button" x-ref="exportButton" @click="open = !open" :aria-expanded="open.toString()" aria-controls="export-pipeline"
+              class="inline-flex items-center gap-2 min-h-9 px-3.5 rounded-lg ring-1 ring-line bg-surface text-[12.5px] font-medium text-ink hover:bg-surface2 focus-gold">
+        <i class="ti ti-download text-[15px]" aria-hidden="true"></i> Export
+        <i class="ti ti-chevron-down text-[13px] text-muted" aria-hidden="true"></i>
+      </button>
+      <div x-show="open" x-cloak x-transition id="export-pipeline"
+           class="absolute right-0 mt-2 z-40 w-48 bg-surface rounded-xl shadow-2xl ring-1 ring-line py-1.5">
+        <a href="{{ export_links.xlsx }}" @click="open = false" class="block px-3.5 py-2 text-[13px] text-ink hover:bg-surface2 focus-visible:bg-surface2 focus-visible:outline-none">Excel (.xlsx)</a>
+        <a href="{{ export_links.csv }}" @click="open = false" class="block px-3.5 py-2 text-[13px] text-ink hover:bg-surface2 focus-visible:bg-surface2 focus-visible:outline-none">CSV</a>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+<div class="flex-1 min-h-80 px-4 sm:px-6 pb-6 flex flex-col">
+  <div class="card overflow-hidden flex flex-col min-h-0">
+    <div class="overflow-auto min-h-0">
+      <table class="w-full text-[12.5px] whitespace-nowrap">
+        <thead class="sticky top-0 z-20 bg-surface2">
+          <tr>
+            {% for h in headers %}
+            <th scope="col" aria-sort="{{ h.aria_sort }}" class="text-left font-medium text-muted px-3 py-2.5{% if forloop.first %} sticky left-0 z-10 bg-surface2 pl-5{% endif %}">
+              {% if h.url %}<a href="{{ h.url }}" class="inline-flex items-center gap-1 rounded hover:text-ink focus-gold">{{ h.label }}{% if h.aria_sort == "ascending" %} <i class="ti ti-arrow-up text-[12px]" aria-hidden="true"></i>{% elif h.aria_sort == "descending" %} <i class="ti ti-arrow-down text-[12px]" aria-hidden="true"></i>{% endif %}</a>{% else %}{{ h.label }}{% endif %}
+            </th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+          {% with lead=row.lead f=row.facts %}
+          <tr onclick="window.location='{% url 'lead_detail' lead.pk %}'" class="group border-t border-line/60 hover:bg-surface2 cursor-pointer">
+            <td class="sticky left-0 z-10 bg-surface group-hover:bg-surface2 pl-5 pr-3 py-3 font-mono2"><a href="{% url 'lead_detail' lead.pk %}" class="font-semibold text-ink rounded hover:text-goldd focus-gold">{{ lead.quote_no }}</a></td>
+            <td class="px-3 py-3">{% include "components/status_badge.html" with status=lead.status label=lead.get_status_display %}</td>
+            <td class="px-3 py-3 text-muted">{{ f.quote_status }}</td>
+            <td class="px-3 py-3 text-muted num">{{ f.lead_date }}</td>
+            <td class="px-3 py-3 font-medium text-ink">{{ f.first_name }}</td>
+            <td class="px-3 py-3 font-medium text-ink">{{ f.last_name }}</td>
+            <td class="px-3 py-3 text-muted">{{ lead.contact.email|default:"" }}</td>
+            <td class="px-3 py-3 text-muted num">{{ f.phone }}</td>
+            <td class="px-3 py-3 text-ink">{{ f.occasion }}</td>
+            <td class="px-3 py-3 text-muted">{{ f.service_type }}</td>
+            <td class="px-3 py-3 text-ink max-w-xs truncate" title="{{ f.vehicles }}">{{ f.vehicles }}</td>
+            <td class="px-3 py-3 text-ink num">{{ f.pickup }}{% if f.more_trips %} <span class="text-muted">+{{ f.more_trips }} more</span>{% endif %}</td>
+            <td class="px-3 pr-5 py-3 text-muted">{{ f.owner|default:"Unassigned" }}</td>
+          </tr>
+          {% endwith %}
+          {% empty %}
+          <tr><td colspan="{{ headers|length }}" class="px-5 py-16 text-center text-[13px] text-muted">No leads match these filters.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if page_obj.has_other_pages %}
+    <nav aria-label="Pages" class="flex flex-wrap items-center gap-3 px-5 py-3 border-t border-line text-[12.5px] text-muted">
+      <span class="num">Showing {{ page_obj.start_index|intcomma }} to {{ page_obj.end_index|intcomma }} of {{ page_obj.paginator.count|intcomma }}</span>
+      <span class="flex-1"></span>
+      {% if previous_link %}<a href="{{ previous_link }}" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg ring-1 ring-line bg-surface font-medium text-ink hover:bg-surface2 focus-gold"><i class="ti ti-chevron-left text-[14px]" aria-hidden="true"></i> Previous</a>{% endif %}
+      {% if next_link %}<a href="{{ next_link }}" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg ring-1 ring-line bg-surface font-medium text-ink hover:bg-surface2 focus-gold">Next <i class="ti ti-chevron-right text-[14px]" aria-hidden="true"></i></a>{% endif %}
+    </nav>
+    {% endif %}
+  </div>
+</div>

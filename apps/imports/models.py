@@ -20,6 +20,7 @@ class ImportRun(TimeStampedModel):
         TRIPS = "trips", "Trips"
         # APC-146: LimoAnywhere's trip history, two CSV exports joined on Conf#.
         LA_TRIPS = "la_trips", "LimoAnywhere trips"
+        PIPELINE = "pipeline", "Pipeline"
 
     class Status(models.TextChoices):
         PREVIEWED = "previewed", "Preview"

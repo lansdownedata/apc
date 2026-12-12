@@ -740,7 +740,7 @@ def pay_state(lead) -> tuple[str | None, Decimal]:
     and so the answer of every page that links to it (the customer portal's "Pay now")."""
     from apps.leads.models import Lead
 
-    if lead.status in (Lead.Status.DRAFT, Lead.Status.LOST):
+    if lead.status == Lead.Status.DRAFT or lead.is_closed:
         return None, ZERO
     if lead.status == Lead.Status.QUOTED and lead.quote_expired:
         return None, ZERO
@@ -1101,9 +1101,9 @@ def record_authorization(plan: PaymentPlan, payment_intent_id: str) -> Charge:
     Deliberately posts **no ledger entry**: an authorization is not revenue, not cash, and
     may never become either. The books only learn about it at capture.
 
-    A hold that lands on an order already marked Lost (a pay page left open, or the
+    A hold that lands on an order already closed (a pay page left open, or the
     reconcile sweep finding it late) is cancelled at Stripe instead of recorded: Confirm
-    and Cancel both refuse a Lost order, so a recorded hold would sit on the card with
+    and Cancel both refuse a closed order, so a recorded hold would sit on the card with
     nothing able to let it go. That raises `PaymentError` for the page to show.
     """
     from apps.leads.models import Lead
@@ -1113,7 +1113,7 @@ def record_authorization(plan: PaymentPlan, payment_intent_id: str) -> Charge:
         raise PaymentError(f"Payment has not been authorized ({intent.status}).")
     if intent.status == "requires_capture" and (
         Lead.objects.filter(pk=plan.lead_id).values_list("status", flat=True).first()
-        == Lead.Status.LOST
+        in Lead.CLOSED_STATUSES
     ):
         _release_lost_hold(plan, payment_intent_id)
         raise PaymentError("This booking is closed, so the hold on the card was released.")
@@ -1982,9 +1982,10 @@ def _restorable(lead, trip, user) -> None:
         raise PaymentError(
             "A no-show or late cancel is chargeable and keeps its money: it can't be restored."
         )
-    if lead.status == lead.Status.LOST and not _cancelled_whole(lead):
+    if lead.is_closed and not _cancelled_whole(lead):
         raise PaymentError(
-            "This order is lost, not cancelled. Reopen it first, then restore the trip."
+            f"This order is {lead.get_status_display().lower()}, not cancelled. "
+            "Reopen it first, then restore the trip."
         )
     if lead.status in (lead.Status.DRAFT, lead.Status.ENGAGED):
         raise PaymentError(
@@ -2863,8 +2864,8 @@ def _claim_pay_link(lead) -> tuple[PaymentPlan, datetime | None]:
             raise PaymentError("This order no longer exists.")
         if locked.status == Lead.Status.DRAFT:
             raise PaymentError("Add a trip before sending a payment link.")
-        if locked.status == Lead.Status.LOST:
-            raise PaymentError("A lost order can't take a payment.")
+        if locked.is_closed:
+            raise PaymentError("A closed order can't take a payment. Reopen it first.")
         _card_order_only(locked)  # again under the lock: a bill-to-account may just have won
         plan = PaymentPlan.objects.filter(lead=locked).first()
         if plan is None:

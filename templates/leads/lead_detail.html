@@ -327,10 +327,22 @@
               })">
         <i class="ti ti-circle-x text-[15px]"></i> Mark lost
       </button>
+      <form id="form-mark-duplicate" method="post" action="{% url 'lead_mark_duplicate' lead.pk %}" class="hidden">{% csrf_token %}</form>
+      <button type="button"
+              class="btn-ghost flex items-center gap-1.5 text-[12.5px] font-medium text-ink rounded-lg px-3.5 py-2 ring-1 ring-line bg-surface hover:bg-black/5 focus-gold"
+              @click="$store.modal.confirm({
+                title: 'Mark as a duplicate?',
+                variant: 'gold',
+                confirmText: 'Mark duplicate',
+                message: 'It leaves the pipeline board and its queued messages are withdrawn. You can find it in the list view and reopen it any time.',
+                onConfirm: () => document.getElementById('form-mark-duplicate').submit()
+              })">
+        <i class="ti ti-copy-x text-[15px]"></i> Mark duplicate
+      </button>
       {% endif %}
 
-      <!-- Re-open lead — shown only when status is lost; a GNet lead's fate is the request's -->
-      {% if lead.status == 'lost' and not farm_in %}
+      <!-- Re-open lead — shown only on a closed lead; a GNet lead's fate is the request's -->
+      {% if lead.is_closed and not farm_in %}
       <form method="post" action="{% url 'lead_reopen' lead.pk %}" class="ml-auto">
         {% csrf_token %}
         <button type="submit"
@@ -361,7 +373,7 @@
               class="ml-auto btn-gold flex items-center gap-1.5 text-[12px] font-semibold rounded-lg px-3 py-1.5">
         <i class="ti ti-plus text-[14px]"></i> Add reservation
       </button>
-      {% if lead.status != 'lost' %}{% include "imports/_trip_import_menu.html" with lead=lead %}{% endif %}
+      {% if not lead.is_closed %}{% include "imports/_trip_import_menu.html" with lead=lead %}{% endif %}
       {% endif %}
       {% if greeter_can_add %}
       <button type="button" @click="$dispatch('greeter-add')" data-add-order-greeter

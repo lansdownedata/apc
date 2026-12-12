@@ -67,7 +67,7 @@ def order_detail(request, lead_id):
     """
     lead = get_object_or_404(
         Lead.objects.select_related(
-            "contact", "payment", "billing_group__account"
+            "contact__conversation", "payment", "billing_group__account"
         ).prefetch_related(
             "reservations__vehicle",
             "reservations__service_type",

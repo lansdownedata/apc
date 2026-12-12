@@ -170,12 +170,15 @@ _BEFORE_BOOKING = {
 
 
 def label_key(trip: Reservation) -> str:
-    """Which `LABELS` entry the customer sees (spec §5). A lost order that never booked is
-    closed whatever its trips say; otherwise a cancelled trip is cancelled at any stage.
-    Before booking the order's stage speaks; once booked, the trip's own status does.
-    `_label_case` is this, clause for clause, for the database."""
+    """Which `LABELS` entry the customer sees (spec §5). A closed order that never booked is
+    closed whatever its trips say (a quote that went out and ran out of days says expired);
+    otherwise a cancelled trip is cancelled at any stage. Before booking the order's stage
+    speaks; once booked, the trip's own status does. `_label_case` is this, clause for
+    clause, for the database."""
     lead, status = trip.lead, trip.trip_status
-    if lead.status == Lead.Status.LOST:
+    if lead.status == Lead.Status.EXPIRED and lead.quote_sent_at is not None:
+        return "quote_expired"
+    if lead.is_closed:
         # A booked order is lost only by cancelling it (`payments.services._cancel`).
         # Booking freezes `booked_total` on every trip (`leads.services.book_lead`) and a
         # trip added after booking gets 0, so a blank one means the order never booked.
@@ -201,11 +204,13 @@ def label_key(trip: Reservation) -> str:
 
 def _label_case() -> Case:
     """`label_key` for the database, in the same order: the first clause that holds wins."""
-    lost = Q(lead__status=Lead.Status.LOST)
+    ran_out = Q(lead__status=Lead.Status.EXPIRED, lead__quote_sent_at__isnull=False)
+    lost = Q(lead__status__in=Lead.CLOSED_STATUSES)
     quoted = Q(lead__status=Lead.Status.QUOTED)
     # `Lead.quote_expired` for a Quoted order; a blank expiry never matches.
     expired = Q(lead__quote_expires_at__lte=timezone.now())
     return Case(
+        When(ran_out, then=Value("quote_expired")),
         When(lost & Q(booked_total__isnull=True), then=Value("closed")),
         When(lost & Q(trip_status=_S.DONE), then=Value("completed")),
         When(lost & Q(trip_status=_S.NO_SHOW), then=Value("no_show")),

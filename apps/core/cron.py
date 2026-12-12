@@ -51,6 +51,8 @@ JOBS: dict[str, Callable[[], int]] = {
     "purge-driver-pings": driver_link.purge_driver_pings,
     # Delete empty drafts left for over 24 hours (daily; needs a cron-job.org entry).
     "discard-stale-drafts": lead_services.discard_stale_drafts,
+    # Close unbooked quotes whose every pickup has passed (hourly; needs a cron-job.org entry).
+    "expire-quotes": lead_services.expire_quotes,
 }
 
 

@@ -82,13 +82,20 @@ def resolve(params: Mapping[str, str], today: date) -> CameIn:
     return CameIn()
 
 
-def chips(current: CameIn, path: str) -> list[dict]:
-    """The quick filters as plain links to `path`, All first."""
+def chips(current: CameIn, path: str, keep: Mapping[str, str] | None = None) -> list[dict]:
+    """The quick filters as plain links to `path`, All first. `keep` is the rest of the
+    page's query string, carried by each."""
+    keep = dict(keep or {})
+
+    def url(key: str) -> str:
+        params = {**({"range": key} if key != ALL else {}), **keep}
+        return f"{path}?{urlencode(params)}" if params else path
+
     return [
         {
             "key": key,
             "label": label,
-            "url": f"{path}?{urlencode({'range': key})}" if key != ALL else path,
+            "url": url(key),
             "active": current.key == key,
         }
         for key, label in ((ALL, "All"), *QUICK.items())
