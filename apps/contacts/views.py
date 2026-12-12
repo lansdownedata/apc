@@ -81,19 +81,41 @@ def _imported_trips(**lead_filter):
     )
 
 
+def _imported_greeters(**lead_filter):
+    """The order-level greeters of those same orders, refunded ones left out: their booked
+    totals count beside the trips'. A trip-level greeter is inside its trip's booked total
+    already. (A plan order's greeters are in its plan's `quote_total`.)"""
+    from apps.reservations.models import Greeter, Reservation
+
+    return Greeter.objects.filter(
+        reservation__isnull=True,
+        lead__status=Lead.Status.BOOKED,
+        lead__imported_run__isnull=False,
+        lead__payment__isnull=True,
+        **lead_filter,
+    ).exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
+
+
 def _imported_ltv(**lead_filter):
-    """`_imported_trips` summed per contact, as a correlated subquery."""
-    return (
-        _imported_trips(**lead_filter)
-        .values("lead__contact")
-        .annotate(total=Sum("booked_total"))
-        .values("total")
+    """`_imported_trips` and `_imported_greeters` summed per contact, as a correlated
+    subquery each, added together."""
+
+    def per_contact(rows):
+        sums = rows.values("lead__contact").annotate(total=Sum("booked_total")).values("total")
+        return Coalesce(
+            Subquery(sums, output_field=_LTV_FIELD), Value(Decimal("0.00"), output_field=_LTV_FIELD)
+        )
+
+    return per_contact(_imported_trips(**lead_filter)) + per_contact(
+        _imported_greeters(**lead_filter)
     )
 
 
 def _imported_ltv_total(**lead_filter) -> Decimal:
-    total = _imported_trips(**lead_filter).aggregate(total=Sum("booked_total"))["total"]
-    return total or Decimal("0.00")
+    """Two aggregates: the trips', then the order greeters'."""
+    trips = _imported_trips(**lead_filter).aggregate(total=Sum("booked_total"))["total"]
+    greeters = _imported_greeters(**lead_filter).aggregate(total=Sum("booked_total"))["total"]
+    return (trips or Decimal("0.00")) + (greeters or Decimal("0.00"))
 
 
 @login_required
@@ -121,10 +143,7 @@ def contact_list(request: HttpRequest) -> HttpResponse:
             Subquery(booked_ltv, output_field=_LTV_FIELD),
             Value(Decimal("0.00"), output_field=_LTV_FIELD),
         )
-        + Coalesce(
-            Subquery(_imported_ltv(lead__contact=OuterRef("pk")), output_field=_LTV_FIELD),
-            Value(Decimal("0.00"), output_field=_LTV_FIELD),
-        ),
+        + _imported_ltv(lead__contact=OuterRef("pk")),
         last_lead_at=Max("leads__updated_at", filter=_REAL_LEAD),
         last_message_at=Max("conversation__messages__created_at"),
         latest_lead_id=Max("leads__id", filter=_REAL_LEAD),

@@ -206,11 +206,11 @@ def test_query_count_does_not_grow_with_trips(django_assert_max_num_queries):
 
     make(3)
     # The sales, then the kept money (`kept_amounts`: five reads, the orders' own greeters
-    # among them), however many trips.
-    with django_assert_max_num_queries(6):
+    # among them), then the order-level greeters sold, however many trips.
+    with django_assert_max_num_queries(7):
         assert len(sale_lines(JAN1, DEC31)) == 6
     make(9)
-    with django_assert_max_num_queries(6):
+    with django_assert_max_num_queries(7):
         assert len(sale_lines(JAN1, DEC31)) == 24
 
 
@@ -238,11 +238,12 @@ def test_one_pass_reads_the_sales_once_for_every_range(django_assert_num_queries
     b = booked_trip(date(2026, 3, 1))
     c = booked_trip(date(2026, 12, 31))
     with one_pass():
-        with django_assert_num_queries(1):
+        # The trips, then the order-level greeters.
+        with django_assert_num_queries(2):
             assert [x.trip_id for x in sale_lines(JAN1, DEC31)] == [b.pk, c.pk]
         with django_assert_num_queries(0):
             assert [x.trip_id for x in sale_lines(date(2024, 1, 1), date(2024, 12, 31))] == [a.pk]
             assert [x.trip_id for x in sale_lines(date(2026, 12, 31), date(2026, 12, 31))] == [c.pk]
             assert sale_lines(date(2025, 1, 1), date(2025, 12, 31)) == []
-    with django_assert_num_queries(1):
+    with django_assert_num_queries(2):
         sale_lines(JAN1, DEC31)  # outside the pass, each call reads again

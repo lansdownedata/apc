@@ -32,8 +32,10 @@ YTD = resolve({"preset": "ytd"}, "ytd", TODAY)
 S = Reservation.TripStatus
 P = AffiliatePayable.Status
 # The whole Reports dashboard, eight cards, however many trips: the four operational
-# cards' own queries plus one read of the sales and one of the affiliate payables.
-DASHBOARD_CEILING = 26
+# cards' own queries plus one read of the sales and one of the affiliate payables, the
+# order-level greeters sold (once for the sales cards, once for the affiliates' pay), and
+# the Billing badge's greeter read.
+DASHBOARD_CEILING = 29
 
 
 @pytest.fixture

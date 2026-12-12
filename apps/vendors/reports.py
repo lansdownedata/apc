@@ -5,7 +5,12 @@ Charged is the trip's sale (`reports.sales`, so it matches Sales to date), $0 on
 trip that kept nothing (the affiliate may still have been paid). Paid out is the
 payable marked Paid, at its invoice amount when one is on file, else the expected amount.
 Still owed is every other payable at the same figure, and the agreed payout for a trip not
-in review yet (no payable; a plain cancellation never gets one, so it owes nothing)."""
+in review yet (no payable; a plain cancellation never gets one, so it owes nothing).
+
+An order-level greeter paid to a vendor (spec 2026-12-11) counts on that vendor's row: its
+sale is charged (`sales.sold_greeters`, the same figure Sales to date has), its payable is
+paid or owed at the same figure, and before it has one its pay is owed. It is not a trip, so
+Trips counts only the farm-outs. A trip-level greeter's price is inside its trip's charge."""
 
 from __future__ import annotations
 
@@ -23,7 +28,7 @@ from apps.reports.format import money
 from apps.reports.ranges import DateRange
 from apps.reports.registry import Card, Column, Row
 from apps.reports.revenue import TOP, percent, share
-from apps.reports.sales import ZERO, sale_lines, sold_trips
+from apps.reports.sales import ZERO, sale_lines, sold_greeters, sold_trips
 from apps.reservations.models import Reservation
 
 AFFILIATE_COLUMNS = (
@@ -52,6 +57,16 @@ def _bill(payable: AffiliatePayable) -> Decimal:
     """What the affiliate is paid for the trip: its invoice, else what we expected."""
     amount = payable.invoice_amount
     return Decimal(payable.expected_amount if amount is None else amount)
+
+
+def _cost(tally: _Tally, payable: AffiliatePayable | None, agreed: Decimal) -> None:
+    """Add one job's pay: its payable's bill, paid or owed; else the `agreed` pay, owed."""
+    if payable is None:
+        tally.owed += agreed
+    elif payable.status == AffiliatePayable.Status.PAID:
+        tally.paid += _bill(payable)
+    else:
+        tally.owed += _bill(payable)
 
 
 def _row(t: _Tally) -> Row:
@@ -91,9 +106,10 @@ def _row(t: _Tally) -> Row:
 
 
 def affiliate_rows(rng: DateRange, now: datetime) -> list[Row]:
-    """One row per affiliate whose confirmed farm-outs were sold in the range, highest
-    charged first."""
-    charged = {line.trip_id: line.amount for line in sale_lines(rng.start, rng.end)}
+    """One row per affiliate whose confirmed farm-outs, or paid order-level greeters, were
+    sold in the range, highest charged first."""
+    lines = sale_lines(rng.start, rng.end)
+    charged = {line.trip_id: line.amount for line in lines if line.trip_id is not None}
     # Every sold trip, $0 ones too: a late cancel that kept nothing still cost the fee.
     assignments = Assignment.objects.filter(
         reservation__in=sold_trips(rng.start, rng.end).values("pk"),
@@ -107,14 +123,18 @@ def affiliate_rows(rng: DateRange, now: datetime) -> list[Row]:
         tally.charged += charged.get(a.reservation_id, ZERO)
         tally.days.append(a.reservation.pickup_date)
         payable = getattr(a, "payable", None)
-        if payable is None:
-            # A plain cancellation gets no payable (`payables.ensure_payable`): owes nothing.
-            if a.reservation.trip_status != Reservation.TripStatus.CANCELLED:
-                tally.owed += Decimal(a.payout or 0)
-        elif payable.status == AffiliatePayable.Status.PAID:
-            tally.paid += _bill(payable)
-        else:
-            tally.owed += _bill(payable)
+        # A plain cancellation gets no payable (`payables.ensure_payable`): owes nothing.
+        cancelled = a.reservation.trip_status == Reservation.TripStatus.CANCELLED
+        _cost(tally, payable, ZERO if cancelled else Decimal(a.payout or 0))
+    greeters = sold_greeters(rng.start, rng.end).filter(vendor__isnull=False)
+    for g in greeters.select_related("vendor", "payable"):
+        payable = getattr(g, "payable", None)
+        if payable is None and not g.pay_amount:
+            continue  # nobody is paid for it
+        tally = tallies.setdefault(g.vendor_id, _Tally(g.vendor))
+        tally.charged += g.total
+        tally.days.append(g.service_date)
+        _cost(tally, payable, Decimal(g.pay_amount))
     rows = [_row(t) for t in tallies.values()]
     rows.sort(key=lambda r: (-r.sort["charged"], r.sort["affiliate"]))
     return rows
