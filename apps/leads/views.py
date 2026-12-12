@@ -338,6 +338,7 @@ def lead_detail(request, pk):
             "reservations__vehicle",
             "reservations__service_type",
             "reservations__extras",  # the editor's drafts list them; one query, not one per trip
+            "reservations__greeters",
             "reservations__named_passengers",
             "reservations__cancelled_by",  # the trip line's cancel line names who
             Prefetch(
@@ -774,6 +775,7 @@ def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
         "reservations": lead.reservations.select_related("vehicle").prefetch_related(
             Prefetch("stops", queryset=Stop.objects.select_related("airline").order_by("sequence")),
             "extras",
+            "greeters",
             "named_passengers",
         ),
         "billing_contact": lead.effective_billing_contact,

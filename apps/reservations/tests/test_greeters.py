@@ -177,3 +177,76 @@ def test_refresh_extras_total_returns_the_signed_sum_with_greeters():
     GreeterFactory(reservation=trip, lead=trip.lead, amount=Decimal("12"))
     assert trip.refresh_extras_total() == Decimal("12.00")
     assert Greeter.objects.filter(reservation=trip).count() == 1
+
+
+# --- the trip's itemiser and the editor payload ------------------------------
+def _trip_with_greeter(**greeter_kwargs):
+    res = ReservationFactory(rate=Decimal("100.00"), hours=Decimal("1"), min_hours=0)
+    greeter = GreeterFactory(
+        lead=res.lead, reservation=res, pricing="fixed", amount=Decimal("50.00"), **greeter_kwargs
+    )
+    res.refresh_extras_total()
+    return res, greeter
+
+
+def test_price_lines_list_a_greeter_and_still_sum_to_the_total():
+    res, _ = _trip_with_greeter()
+    lines = res.price_lines()
+    assert [(line.label, line.amount) for line in lines] == [
+        ("Base fare", Decimal("100.00")),
+        ("Greeter", Decimal("50.00")),
+    ]
+    assert sum(line.amount for line in lines) == res.line_total == Decimal("150.00")
+
+
+def test_zero_greeter_left_off_customer_lines():
+    res = ReservationFactory(rate=Decimal("100.00"), hours=Decimal("1"), min_hours=0)
+    GreeterFactory(lead=res.lead, reservation=res, pricing="fixed", amount=Decimal("0"))
+    res.refresh_extras_total()
+    assert res.price_lines() == []
+
+
+def test_order_level_greeter_never_appears_in_a_trips_lines():
+    res, _ = _trip_with_greeter()
+    GreeterFactory(lead=res.lead, order_level=True, pricing="fixed", amount=Decimal("80.00"))
+    assert [line.label for line in res.price_lines()] == ["Base fare", "Greeter"]
+
+
+def test_big_credit_clips_the_credit_not_the_greeter():
+    res, _ = _trip_with_greeter()
+    TripExtraFactory(reservation=res, kind="credit", label="Goodwill", amount=Decimal("300.00"))
+    res.refresh_extras_total()
+    lines = res.price_lines()
+    assert res.line_total == Decimal("0.00")
+    assert sum(line.amount for line in lines) == Decimal("0.00")
+    assert next(line for line in lines if line.label == "Greeter").amount == Decimal("50.00")
+
+
+def test_has_extras_true_with_only_a_greeter():
+    res, _ = _trip_with_greeter()
+    assert res.has_extras is True
+
+
+def test_has_extras_true_when_a_greeter_is_cancelled_out_by_a_credit():
+    res, _ = _trip_with_greeter()
+    TripExtraFactory(reservation=res, kind="credit", label="Goodwill", amount=Decimal("50.00"))
+    res.refresh_extras_total()
+    assert res.extras_total == Decimal("0.00")
+    assert res.has_extras is True
+
+
+def test_editor_payload_carries_greeters_zero_dollar_included():
+    from apps.reservations.editor import reservation_draft
+
+    res, greeter = _trip_with_greeter(
+        first_name="Ana", last_name="Ruiz", email="a@example.com", mobile="+12025550143"
+    )
+    zero = GreeterFactory(lead=res.lead, reservation=res, pricing="fixed", amount=Decimal("0"))
+    payload = reservation_draft(res)["greeters"]
+    assert {g["id"] for g in payload} == {greeter.pk, zero.pk}
+    row = next(g for g in payload if g["id"] == greeter.pk)
+    assert row["pricing"] == "fixed"
+    assert row["amount"] == 50.0
+    assert (row["firstName"], row["lastName"], row["email"]) == ("Ana", "Ruiz", "a@example.com")
+    assert row["mobile"] == "(202) 555-0143"
+    assert {"rate", "hours", "notes"} <= row.keys()

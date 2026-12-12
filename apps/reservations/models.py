@@ -504,6 +504,9 @@ class Reservation(TimeStampedModel):
             or self.gratuity > 0
             or Decimal(self.overtime_hours or 0) > 0
             or Decimal(self.extras_total or 0) != 0
+            # A greeter a credit exactly cancels leaves `extras_total` at zero but is still
+            # a line the customer is charged and credited for.
+            or self.greeter_total > 0
         )
 
     @property
@@ -553,6 +556,10 @@ class Reservation(TimeStampedModel):
             label = "Gratuity" if flat > 0 or pct <= 0 else f"Gratuity ({_trim_pct(pct)}%)"
             lines.append(PriceLine(label, self.gratuity))
         lines.extend(PriceLine(e.label, e.signed_amount) for e in self.extras.all())
+        # Always the bare label (a price line never names the person), and always positive,
+        # so the clipping below lands on a credit and never on the greeter. A $0 greeter is
+        # staff-only.
+        lines.extend(PriceLine("Greeter", g.total) for g in self.greeters.all() if g.total > 0)
         # `line_total` floors at zero; a credit bigger than the trip is shown clipped so the
         # lines still sum to the total the customer is actually asked for.
         overshoot = sum((line.amount for line in lines), Decimal("0.00")) - self.line_total

@@ -41,6 +41,21 @@ def reservation_draft(r, *, quantity: int = 1) -> dict:
             {"id": e.pk, "kind": e.kind, "label": e.label, "amount": float(e.amount)}
             for e in r.extras.all()
         ],
+        "greeters": [
+            {
+                "id": g.pk,
+                "pricing": g.pricing,
+                "amount": float(g.amount),
+                "rate": float(g.rate),
+                "hours": float(g.hours),
+                "firstName": g.first_name,
+                "lastName": g.last_name,
+                "email": g.email,
+                "mobile": phone_display(g.mobile),
+                "notes": g.notes,
+            }
+            for g in r.greeters.all()
+        ],
         "affiliateCost": float(r.affiliate_cost),
         "costRatioPct": float(r.cost_ratio_pct),
         "dropoffDate": r.dropoff_date.isoformat() if r.dropoff_date else "",
