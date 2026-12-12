@@ -158,6 +158,23 @@ def allocations(leads: Iterable, *, as_live: Collection[int] = ()) -> dict[int, 
         # An undated trip (a quote still being built) sorts last; it has no booked total.
         trips.sort(key=lambda t: (t.pickup_date or date.max, t.pickup_time or time.max, t.pk))
         pool = pools.get(lead_id, ZERO)
+        # A refund against a trip sits on that trip (`own_money`), where a live trip's
+        # total reads it as a hole to fill. A plainly cancelled trip takes nothing from the
+        # pool, so what was refunded against it has left the order and must leave the pool
+        # too, or it pays a sibling's overtime. A settled trip's frozen share already took
+        # its money out; a trip read as live (a restore) still owes its refund itself.
+        pool = max(
+            pool
+            - sum(
+                (
+                    max(-own_money.get(t.pk, ZERO), ZERO)
+                    for t in trips
+                    if t.trip_status in nothing and t.pk not in as_live and t.pk not in frozen
+                ),
+                ZERO,
+            ),
+            ZERO,
+        )
         shares: dict[int, Decimal] = {}
         for trip in trips:
             if trip.pk in frozen:
@@ -202,10 +219,11 @@ def allocations(leads: Iterable, *, as_live: Collection[int] = ()) -> dict[int, 
 def allocation(lead, *, as_live: Collection[int] = ()) -> dict[int, Decimal]:
     """The prepaid share of each trip, by reservation pk: trips in pickup order, each taking
     up to its `booked_total` (0 when it was added after booking or never frozen), then what
-    is left topping each up to its live total. A plain cancellation takes nothing — its
-    money is the next trip's, or a refund's. A no-show, a late cancel or a trip the
-    affiliate dropped keeps its share: that is exactly the money processing settles (spec
-    §4.1)."""
+    is left filling the live trips in three rounds, each in pickup order: base prices, then
+    the holes refunds made against a trip, then overtime (`allocations`). A plain
+    cancellation takes nothing: its money is the next trip's, less whatever was refunded
+    against it, which has left the order. A no-show, a late cancel or a trip the affiliate
+    dropped keeps its share: that is exactly the money processing settles (spec §4.1)."""
     return allocations([lead], as_live=as_live)[lead.pk]
 
 

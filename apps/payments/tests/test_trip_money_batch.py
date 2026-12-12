@@ -178,3 +178,42 @@ def test_fully_covered_order_allocates_as_before():
     }
     for trip in (a, b, c):
         assert trip_money.money_for(trip).difference == Decimal("0.00")
+
+
+# --- money refunded against a cancelled trip has left the order -----------------------------
+
+
+def test_a_cancelled_trips_refund_does_not_pay_a_siblings_overtime():
+    lead, a, b, c = paid_three_trip_order()
+    lead = cancel_with_refund(lead, c, Decimal("300.00"))
+    add_overtime(a, hours=1)
+    assert trip_money.money_for(a).difference == Decimal("300.00")
+    assert trip_money.money_for(b).difference == Decimal("0.00")
+
+
+def test_overtime_then_a_pro_rata_cancel_leaves_the_overtime_owed():
+    from apps.payments import services
+
+    lead, a, b, c = paid_three_trip_order()
+    add_overtime(a, hours=1)
+    lead = Lead.objects.get(pk=lead.pk)
+    share = services.cancel_shares(lead)[c.pk]
+    assert Decimal("0.00") < share < Decimal("300.00")  # pro rata against $1,861.00 of trips
+    lead = cancel_with_refund(lead, c, share)
+    a.refresh_from_db()
+    assert trip_money.money_for(a).difference == services.remaining_balance(lead)
+    assert trip_money.money_for(a).difference > Decimal("0.00")
+
+
+def test_a_settled_cancelled_trips_refund_is_not_taken_twice():
+    """A processed trip keeps its frozen share; a refund against it after it is cancelled
+    comes out of that share, never out of its siblings' money as well."""
+    lead, a, b, c = paid_three_trip_order()
+    TripReview.objects.create(
+        reservation=c, processed_at=timezone.now(), prepaid_share=Decimal("300.00")
+    )
+    _succeeded(lead, Charge.Kind.REFUND, "300.00", trip=c)
+    c.trip_status = S.CANCELLED
+    c.save(update_fields=["trip_status", "updated_at"])
+    assert trip_money.money_for(a).difference == Decimal("0.00")
+    assert trip_money.money_for(b).difference == Decimal("0.00")
