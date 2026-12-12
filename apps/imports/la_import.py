@@ -1012,6 +1012,10 @@ UNDO_PROCESSED = "A trip from this import has been processed, so it can't be und
 UNDO_MESSAGED = "A message went out for an order from this import, so it can't be undone."
 UNDO_CHANGED = "An order from this import was changed since, so it can't be undone."
 UNDO_ATTACHED_PAID = "An order this import added a greeter to has a payment, so it can't be undone."
+UNDO_ADDED_SINCE = (
+    "A greeter was added to this order after this import. "
+    "Remove it, or undo that later import, first."
+)
 UNDO_GREETER_CHANGED = "A greeter from this import was changed since, so it can't be undone."
 UNDO_GREETER_BOOKED = "A greeter from this import has its revenue booked, so it can't be undone."
 UNDO_GREETER_BILLED = "A greeter from this import is on a vendor bill, so it can't be undone."
@@ -1031,9 +1035,11 @@ def _attached(run: ImportRun, lead_ids: list[int]):
 
 def _attach_refusal(run: ImportRun, lead_ids: list[int]) -> str:
     """Why the greeters `run` attached to other orders can't come off again: their order
-    took a payment (it may have paid for them), they or the order's LimoAnywhere figure
-    changed since, their revenue was booked, or one has a vendor bill of its own beyond the
-    one the import closed as paid."""
+    took a payment (it may have paid for them); a greeter joined the order since (by hand or
+    a later import), so its LimoAnywhere shares can't go back exactly; they or the order's
+    figure changed since; their revenue was booked; or one has a vendor bill of its own
+    beyond the one the import closed as paid. The orders are locked first, so the checks
+    and the detach that follows read the same rows."""
     from django.contrib.contenttypes.models import ContentType
 
     from apps.audit.models import AuditEntry
@@ -1044,11 +1050,19 @@ def _attach_refusal(run: ImportRun, lead_ids: list[int]) -> str:
     if not greeter_ids:
         return ""
     order_ids = set(greeters.values_list("lead_id", flat=True))
+    orders = list(Lead.objects.select_for_update().filter(pk__in=order_ids).order_by("pk"))
     if (
         PaymentPlan.objects.filter(lead_id__in=order_ids).exists()
         or Charge.objects.filter(reservation__lead_id__in=order_ids).exists()
     ):
         return UNDO_ATTACHED_PAID
+    snapshots = run.lookups.get("attached", {}).get("orders", {})
+    ours = {f"g{pk}" for pk in greeter_ids}
+    for lead in orders:
+        then = set(snapshots.get(str(lead.pk), {}).get("shares", {}))
+        now = {_claimant_key(r) for r in _claimants(lead)}
+        if now != then | (now & ours):
+            return UNDO_ADDED_SINCE
     others = AuditEntry.objects.exclude(cid__in=_la_cids())
     if (
         others.filter(
@@ -1135,16 +1149,12 @@ def _delete_orders(lead_ids: list[int]) -> None:
     Lead.objects.filter(pk__in=lead_ids).delete()
 
 
-def _put_back(lead: Lead, snapshot: dict, added: Decimal) -> None:
-    """The order's LimoAnywhere money as it stood before the run attached to it: the exact
-    figure and shares, while its trips and greeters are the ones it had then; otherwise (a
-    later run's greeter is still on it, or a trip was added) the figure less what the run
-    added, spread again."""
+def _put_back(lead: Lead, snapshot: dict) -> None:
+    """The order's LimoAnywhere money exactly as it stood before the run attached to it: its
+    figure and each trip's and greeter's share. `_attach_refusal` has made sure its trips
+    and greeters are the ones it had then."""
     rows = _claimants(lead)
-    shares = snapshot.get("shares", {})
-    if {_claimant_key(r) for r in rows} != set(shares):
-        set_paid_outside(lead, max(lead.paid_outside_amount - added, ZERO))
-        return
+    shares = snapshot["shares"]
     figure = Decimal(snapshot["figure"])
     lead.paid_outside_amount = figure
     lead.paid_outside_source = SOURCE if figure else ""
@@ -1167,7 +1177,10 @@ def _put_back(lead: Lead, snapshot: dict, added: Decimal) -> None:
 def _billing_flags(lead: Lead, base: dict) -> None:
     """Waiting on a billing account, and the LimoAnywhere invoice numbers, from what still
     owes on the order: its flags before any run attached to it, and each greeter an
-    attaching run left on it that was still owed in LimoAnywhere."""
+    attaching run left on it that was still owed in LimoAnywhere. An order billed to an
+    account since keeps its flags: they are the account's now."""
+    if lead.on_account:
+        return
     awaiting = base["awaiting"]
     invoices = [i for i in base["invoice"].split(", ") if i]
     greeters = (
@@ -1197,17 +1210,14 @@ def _detach_greeters(run: ImportRun, lead_ids: list[int]) -> None:
     if not greeters:
         return
     attached = run.lookups.get("attached", {"greeters": {}, "orders": {}})
-    added: dict[int, Decimal] = {}
+    order_ids = sorted({greeter.lead_id for greeter in greeters})
     for greeter in greeters:
-        paid = Decimal(attached["greeters"].get(str(greeter.pk), {}).get("paid", "0"))
-        added[greeter.lead_id] = added.get(greeter.lead_id, ZERO) + paid
         AffiliatePayable.objects.filter(greeter=greeter).delete()
         greeter.delete()
-    for lead in Lead.objects.select_for_update().filter(pk__in=added).order_by("pk"):
-        snapshot = attached["orders"].get(str(lead.pk), {})
-        _put_back(lead, snapshot, added[lead.pk])
-        if snapshot.get("base"):
-            _billing_flags(lead, snapshot["base"])
+    for lead in Lead.objects.select_for_update().filter(pk__in=order_ids).order_by("pk"):
+        snapshot = attached["orders"][str(lead.pk)]
+        _put_back(lead, snapshot)
+        _billing_flags(lead, snapshot["base"])
 
 
 def _delete_created(run: ImportRun) -> None:

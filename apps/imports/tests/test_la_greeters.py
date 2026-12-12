@@ -294,20 +294,79 @@ def test_undoing_the_original_run_takes_the_attached_greeters_with_its_orders(us
     assert attach.status == ImportRun.Status.UNDONE
 
 
-def test_runs_attaching_to_one_order_undo_in_any_order(user):
-    original = run_of([trip_pair("50001", -30)], user)
-    first = run_of([greeter_pair("50008", -30)], user)
-    second = run_of([greeter_pair("50009", -30, **{"Trip Total": "100.00"})], user)
-    lead = Lead.objects.get()
-    la_import.undo(first.pk, user=user)
+UNPAID = {"Payment Status": "UNPAID", "Total Payments": "0"}
+
+
+def _shares(lead) -> tuple:
+    """The order's LimoAnywhere figure and each trip's and order greeter's share of it."""
     lead.refresh_from_db()
-    assert list(Greeter.objects.values_list("la_confirmation", flat=True)) == ["50009"]
-    assert lead.paid_outside_amount == TRIP + Decimal("100.00")
+    rows = la_import._claimants(lead)
+    return lead.paid_outside_amount, {
+        la_import._claimant_key(r): r.paid_outside_amount for r in rows
+    }
+
+
+def _out_of_order(user):
+    """A live order whose LimoAnywhere money sits on its later trip, not its earlier one."""
+    run_of([trip_pair("50001", 10, **UNPAID), trip_pair("50002", 11)], user)
+    return Lead.objects.get()
+
+
+def test_an_earlier_attaching_run_waits_for_the_later_one(user):
+    lead = _out_of_order(user)
+    original = _shares(lead)
+    first = run_of([greeter_pair("50008", 10, **UNPAID)], user)
+    after_first = _shares(lead)
+    second = run_of([greeter_pair("50009", 10, **UNPAID)], user)
+    with pytest.raises(ApplyRefused) as refused:
+        la_import.undo(first.pk, user=user)
+    assert (
+        str(refused.value)
+        == la_import.UNDO_ADDED_SINCE
+        == (
+            "A greeter was added to this order after this import. "
+            "Remove it, or undo that later import, first."
+        )
+    )
+    assert Greeter.objects.count() == 2
     la_import.undo(second.pk, user=user)
+    assert _shares(lead) == after_first
+    la_import.undo(first.pk, user=user)
+    assert _shares(lead) == original
+    assert original[1][f"r{Reservation.objects.get(la_confirmation='50002').pk}"] == TRIP
+
+
+def test_a_greeter_added_by_hand_blocks_undo_until_it_is_removed(user):
+    lead = _out_of_order(user)
+    original = _shares(lead)
+    attach = run_of([greeter_pair("50008", 10)], user)
+    by_hand = GreeterFactory(order_level=True, lead=lead, booked_total=Decimal("500.00"))
+    with pytest.raises(ApplyRefused, match="added to this order after this import"):
+        la_import.undo(attach.pk, user=user)
+    by_hand.delete()
+    la_import.undo(attach.pk, user=user)
+    assert _shares(lead) == original
+
+
+def test_undo_leaves_the_billing_flags_of_an_order_since_billed_to_an_account(user):
+    from apps.billing import services as billing
+    from apps.billing.factories import AccountGroupFactory, BillingAccountFactory
+
+    run_of([trip_pair("50001", 10, **UNPAID, **{"Invoice #": "77"})], user)
+    lead = Lead.objects.get()
+    attach = run_of([greeter_pair("50008", 10)], user)
+    group = AccountGroupFactory(account=BillingAccountFactory(contact=lead.contact))
+    billing.bill_to_account(lead, group, po_number="", user=user)
     lead.refresh_from_db()
-    assert lead.paid_outside_amount == TRIP and not Greeter.objects.exists()
-    la_import.undo(original.pk, user=user)
-    assert not Lead.objects.exists()
+    billed = (lead.awaiting_billing_account, lead.outside_invoice_number, lead.billing_group_id)
+    assert billed[0] is False and billed[2] == group.pk
+    la_import.undo(attach.pk, user=user)
+    lead.refresh_from_db()
+    assert (
+        lead.awaiting_billing_account,
+        lead.outside_invoice_number,
+        lead.billing_group_id,
+    ) == billed
 
 
 def test_undoing_an_attaching_run_is_refused_after_its_greeter_changed(user):
@@ -460,10 +519,10 @@ def test_billing_flags_follow_the_greeters_still_on_the_order(user):
     second = run_of([greeter_pair("50009", 10, **unpaid, **{"Invoice #": "92"})], user)
     lead = Lead.objects.get()
     assert (lead.awaiting_billing_account, lead.outside_invoice_number) == (True, "91, 92")
-    la_import.undo(first.pk, user=user)
-    lead.refresh_from_db()
-    assert (lead.awaiting_billing_account, lead.outside_invoice_number) == (True, "92")
     la_import.undo(second.pk, user=user)
+    lead.refresh_from_db()
+    assert (lead.awaiting_billing_account, lead.outside_invoice_number) == (True, "91")
+    la_import.undo(first.pk, user=user)
     lead.refresh_from_db()
     assert (lead.awaiting_billing_account, lead.outside_invoice_number) == (False, "")
 
