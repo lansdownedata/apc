@@ -1134,10 +1134,12 @@ def _qbo_customer_docs_context() -> dict:
 
     config = QboAccountMapping.load()
     item = config.trip_item_id if qbo_invoices.trip_item_ref() else ""
+    greeter_item = config.greeter_item_id if qbo_invoices.greeter_item_ref() else ""
     deposit = config.sales_deposit_account_id if qbo_bills.deposit_account_ref() else ""
     return {
         "item_choices": qbo_invoices.item_choices(),
         "trip_item_selected": item,
+        "greeter_item_selected": greeter_item,
         "deposit_choices": qbo_bills.deposit_choices(),
         "deposit_selected": deposit,
         "customer_docs_from": config.customer_docs_from,
@@ -1147,6 +1149,8 @@ def _qbo_customer_docs_context() -> dict:
         # those and the deposit account, so their own chip names only the account.
         "invoices_unset": not (item and config.customer_docs_from),
         "receipts_unset": not deposit,
+        # Invoices carrying a greeter wait on its own item (spec 2026-12-11).
+        "greeter_item_unset": not greeter_item,
     }
 
 
@@ -1209,10 +1213,10 @@ def quickbooks_refresh_accounts(request: HttpRequest) -> HttpResponse:
 @owner_admin_required
 @require_POST
 def quickbooks_customer_docs(request: HttpRequest) -> HttpResponse:
-    """Save the Product/Service trip lines post to, the account card payments are deposited
-    into and the date customer documents start from. Only an active item or deposit account of
-    the connected company is accepted; anything else (or a date that doesn't parse) is left
-    unset."""
+    """Save the Products/Services trip and greeter lines post to, the account card payments
+    are deposited into and the date customer documents start from. Only an active item or
+    deposit account of the connected company is accepted; anything else (or a date that
+    doesn't parse) is left unset."""
     from django.utils.dateparse import parse_date
 
     from apps.billing import qbo_invoices
@@ -1224,6 +1228,8 @@ def quickbooks_customer_docs(request: HttpRequest) -> HttpResponse:
     allowed = {str(pk) for pk, _ in qbo_invoices.item_choices()}
     config = QboAccountMapping.load()
     config.trip_item = QboItem.objects.get(pk=raw) if raw in allowed else None
+    raw_greeter = request.POST.get("greeter_item", "")
+    config.greeter_item = QboItem.objects.get(pk=raw_greeter) if raw_greeter in allowed else None
     raw_deposit = request.POST.get("sales_deposit_account", "")
     deposits = {str(pk) for pk, _ in qbo_bills.deposit_choices()}
     config.sales_deposit_account = (

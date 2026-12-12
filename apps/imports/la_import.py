@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import DatabaseError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.addresses.models import Airline, Airport
@@ -707,7 +708,9 @@ def _undo_refusal(run: ImportRun, lead_ids: list[int], trip_ids: list[int]) -> s
         or Charge.objects.filter(reservation_id__in=trip_ids).exists()
     ):
         return UNDO_PAID
-    if InvoiceLine.objects.filter(reservation_id__in=trip_ids).exists():
+    if InvoiceLine.objects.filter(
+        Q(reservation_id__in=trip_ids) | Q(greeter__lead_id__in=lead_ids)
+    ).exists():
         return UNDO_INVOICED
     if TripReview.objects.filter(reservation_id__in=trip_ids, processed_at__isnull=False).exists():
         return UNDO_PROCESSED

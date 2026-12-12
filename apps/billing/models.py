@@ -196,19 +196,57 @@ class Invoice(QboSyncedModel, TimeStampedModel):
     def label(self) -> str:
         return f"Invoice {self.number}" if self.number else f"Invoice (draft #{self.pk})"
 
+    @property
+    def lines_label(self) -> str:
+        """ "2 trips" or "1 trip, 2 greeters": what its lines bill. Reads prefetched `lines`."""
+        lines = list(self.lines.all())
+        greeters = sum(1 for line in lines if line.greeter_id)
+        trips = len(lines) - greeters
+        parts = [
+            f"{trips} trip{'' if trips == 1 else 's'}" if trips or not greeters else "",
+            f"{greeters} greeter{'' if greeters == 1 else 's'}" if greeters else "",
+        ]
+        return ", ".join(part for part in parts if part)
+
 
 class InvoiceLine(TimeStampedModel):
-    """One trip on an invoice. The OneToOne is the rule that a trip is billed once."""
+    """One trip or one greeter on an invoice (spec 2026-12-11): exactly one of `reservation` /
+    `greeter` is set. Each OneToOne is the rule that a trip, or a greeter, is billed once. A
+    trip's own greeter is its own line beside the trip's, so it can post to the greeter item in
+    QuickBooks; read the order through `lead`."""
 
     invoice = models.ForeignKey(Invoice, on_delete=models.CASCADE, related_name="lines")
     reservation = models.OneToOneField(
-        "reservations.Reservation", on_delete=models.PROTECT, related_name="invoice_line"
+        "reservations.Reservation",
+        on_delete=models.PROTECT,
+        related_name="invoice_line",
+        null=True,
+        blank=True,
+    )
+    greeter = models.OneToOneField(
+        "reservations.Greeter",
+        on_delete=models.PROTECT,
+        related_name="invoice_line",
+        null=True,
+        blank=True,
     )
     description = models.TextField()
     amount = MoneyField()
 
     class Meta(TimeStampedModel.Meta):
         ordering = ["pk"]
+        constraints = [
+            models.CheckConstraint(
+                name="invoiceline_trip_or_greeter",
+                condition=models.Q(reservation__isnull=False, greeter__isnull=True)
+                | models.Q(reservation__isnull=True, greeter__isnull=False),
+            ),
+        ]
+
+    @property
+    def lead(self):
+        """The order the line bills: its trip's, or its greeter's."""
+        return self.greeter.lead if self.greeter_id else self.reservation.lead
 
 
 class CustomerLink(QboSyncedModel, TimeStampedModel):
@@ -333,9 +371,14 @@ class QboAccountMapping(models.Model):
     # never do, so the first sync doesn't back-date every past affiliate bill into the books.
     # Blank = no bills or payments go at all.
     bills_from = models.DateField("push affiliate bills from", null=True, blank=True)
-    # The item every invoice line posts under, and the date (trip-local) from which customer
+    # The item every trip line posts under, and the date (trip-local) from which customer
     # invoices go to QuickBooks; earlier ones never do. Blank = no customer documents go at all.
     trip_item = models.ForeignKey(
+        QboItem, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    # A greeter's invoice line posts here, never to the trip item (spec 2026-12-11). Blank =
+    # invoices carrying a greeter wait; the others still go.
+    greeter_item = models.ForeignKey(
         QboItem, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
     customer_docs_from = models.DateField("push customer documents from", null=True, blank=True)

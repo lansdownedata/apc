@@ -114,8 +114,8 @@
     </div>
     <p class="text-[12.5px] text-muted mb-3">
       Invoices for billing accounts and card receipts go to QuickBooks as customer documents.
-      Every trip is one line on this product or service. Only documents dated on or after the start
-      date go, so past billing isn't back-dated into the books.
+      Every trip is one line on this product or service. A greeter is a line of its own on the greeter
+      one. Only documents dated on or after the start date go, so past billing isn't back-dated into the books.
     </p>
     <form method="post" action="{% url 'quickbooks_refresh_preferences' %}" class="flex items-center gap-2 mb-3 text-[12.5px]">{% csrf_token %}
       <span class="text-ink">{% if book_close_date %}Books closed through {{ book_close_date|date:"M j, Y" }}{% else %}No closing date set in QuickBooks{% endif %}</span>
@@ -124,12 +124,17 @@
     {% if invoices_unset %}
       <p class="text-[12.5px] rounded-lg px-3 py-2 mb-3 chip-warn">Invoices won't go to QuickBooks until a product/service and a start date are chosen.</p>
     {% endif %}
+    {% if greeter_item_unset %}
+      <p class="text-[12.5px] rounded-lg px-3 py-2 mb-3 chip-warn">Invoices with a greeter won't go to QuickBooks until a product/service for greeters is chosen.</p>
+    {% endif %}
     {% if receipts_unset %}
       <p class="text-[12.5px] rounded-lg px-3 py-2 mb-3 chip-warn">Card receipts won't go to QuickBooks until a deposit account is chosen.</p>
     {% endif %}
     <form method="post" action="{% url 'quickbooks_customer_docs' %}" class="grid gap-3">{% csrf_token %}
       <label class="block"><span class="block text-[12px] font-medium text-ink mb-1">Product/Service for trip charges</span>
         {% include "components/searchable_select.html" with name="trip_item" field_id="qbo-trip-item" options=item_choices selected=trip_item_selected empty_label="Choose a product or service" %}</label>
+      <label class="block"><span class="block text-[12px] font-medium text-ink mb-1">Product/Service for greeters</span>
+        {% include "components/searchable_select.html" with name="greeter_item" field_id="qbo-greeter-item" options=item_choices selected=greeter_item_selected empty_label="Choose a product or service" %}</label>
       <label class="block"><span class="block text-[12px] font-medium text-ink mb-1">Deposit account for card payments</span>
         {% include "components/searchable_select.html" with name="sales_deposit_account" field_id="qbo-deposit-account" options=deposit_choices selected=deposit_selected empty_label="Choose an account" %}</label>
       <label class="block"><span class="block text-[12px] font-medium text-ink mb-1">Send customer documents dated from</span>

@@ -188,11 +188,20 @@ def _invoice_contact(invoice: Model) -> str | None:
 
 
 def _invoice_line_parents(line: Model) -> dict:
-    return {
-        "trip_id": line.reservation_id,
-        "order_id": _through(line, "reservation__lead_id"),
-        "profile": _profile("contact", _through(line, "invoice__group__account__contact_id")),
-    }
+    """A trip's line files on its trip; a greeter's on its order, and its trip when it has
+    one (spec 2026-12-11)."""
+    profile = _profile("contact", _through(line, "invoice__group__account__contact_id"))
+    if line.greeter_id is None:
+        return {
+            "trip_id": line.reservation_id,
+            "order_id": _through(line, "reservation__lead_id"),
+            "profile": profile,
+        }
+    parents = {"order_id": _through(line, "greeter__lead_id"), "profile": profile}
+    trip_id = _through(line, "greeter__reservation_id")
+    if trip_id is not None:
+        parents["trip_id"] = trip_id
+    return parents
 
 
 SPECS: list[ModelSpec] = [
