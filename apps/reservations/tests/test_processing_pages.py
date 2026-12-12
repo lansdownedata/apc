@@ -755,3 +755,18 @@ def test_review_fragment_hides_paid_money_without_payments_access(client):
 
     assert "Already paid" in paying
     assert "Payment details need payments access." in html and "Already paid" not in html
+
+
+def test_saving_a_review_answers_without_paid_money_for_a_user_without_payments_access(client):
+    staff, accountant = _two_clients(client)
+    trip = _trip()
+    _paid(trip)
+    url = reverse("trip_review_save", args=[trip.pk])
+
+    decision = {"billable_minutes": "0", "waived": "0"}
+
+    money = staff.post(url, decision).json()["money"]
+    paying = accountant.post(url, decision).json()["money"]
+
+    assert money == {"line_total": paying["line_total"]}
+    assert {"allocated", "difference"} <= paying.keys()
