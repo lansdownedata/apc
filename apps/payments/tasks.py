@@ -13,8 +13,8 @@ from .models import Charge, PaymentPlan
 
 logger = logging.getLogger(__name__)
 
-# The zone furthest ahead (UTC+14): no greeter's own "today" is later than its date.
-_EARLIEST_ZONE = ZoneInfo("Pacific/Kiritimati")
+# The zone whose date is furthest ahead (UTC+14): no greeter's own "today" is later.
+_FURTHEST_AHEAD_ZONE = ZoneInfo("Pacific/Kiritimati")
 
 # Old enough never to race the customer's own `complete` POST or a just-in-time webhook.
 RECONCILE_MIN_AGE = timedelta(minutes=10)
@@ -233,7 +233,7 @@ def _recognize_due_greeters() -> int:
     due = (
         Greeter.objects.filter(
             reservation__isnull=True,
-            service_date__lt=timezone.localdate(timezone=_EARLIEST_ZONE),
+            service_date__lt=timezone.localdate(timezone=_FURTHEST_AHEAD_ZONE),
             revenue_status=Reservation.RevenueStatus.DEFERRED,
             lead__status=Lead.Status.BOOKED,
         )

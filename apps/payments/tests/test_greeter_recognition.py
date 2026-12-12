@@ -284,6 +284,93 @@ def test_a_bad_zone_reads_as_the_default_zone():
     Greeter.objects.filter(pk=g.pk).update(timezone="Not/AZone")
 
     assert recognize_due_revenue() == 1
+    g.refresh_from_db()
+    assert g.revenue_status == Reservation.RevenueStatus.RECOGNIZED
+    assert _recognitions(g).get().idempotency_key == f"recognize-greeter-{g.pk}"
+
+
+# --- a run that stops halfway, and a greeter that changes under the job --------------------
+
+
+def _bare_recognition(g, amount="100.00"):
+    """The entry alone, as a run that died before stamping the greeter left it."""
+    return ledger.post_entry(
+        lead=g.lead,
+        greeter=g,
+        kind=JournalEntry.Kind.REVENUE_RECOGNIZED,
+        lines=[
+            (Account.RECOGNIZED_REVENUE, ZERO, Decimal(amount)),
+            (Account.CUSTOMER_DEPOSITS, Decimal(amount), ZERO),
+        ],
+        idempotency_key=f"recognize-greeter-{g.pk}",
+    )
+
+
+def test_a_half_done_recognition_heals_on_the_next_run():
+    plan = _plan("400.00")
+    _trip(plan.lead)
+    g = _greeter(plan.lead)
+    entry = _bare_recognition(g)
+
+    assert recognize_due_revenue() == 1
+
+    g.refresh_from_db()
+    assert g.revenue_status == Reservation.RevenueStatus.RECOGNIZED
+    assert g.recognized_at is not None
+    assert g.recognized_amount == Decimal("100.00")
+    assert list(_recognitions(g)) == [entry]
+    assert ledger.order_balances(plan.lead)["recognized"] == Decimal("100.00")
+
+
+def test_a_failed_stamp_posts_no_entry():
+    plan = _plan("400.00")
+    _trip(plan.lead)
+    g = _greeter(plan.lead)
+
+    with (
+        patch.object(Greeter, "save", side_effect=RuntimeError("db gone")),
+        pytest.raises(RuntimeError),
+    ):
+        ledger.recognize_greeter(g)
+
+    assert not _recognitions(g).exists()
+    g.refresh_from_db()
+    assert g.revenue_status == Reservation.RevenueStatus.DEFERRED
+
+
+def test_a_greeter_reversed_after_the_job_read_it_is_not_recognised():
+    plan = _plan("400.00")
+    _trip(plan.lead)
+    g = _greeter(plan.lead)
+    stale = Greeter.objects.get(pk=g.pk)
+    Greeter.objects.filter(pk=g.pk).update(
+        cancelled_at=timezone.now(), revenue_status=Reservation.RevenueStatus.REVERSED
+    )
+
+    assert ledger.recognize_greeter(stale) is None
+
+    assert not _recognitions(g).exists()
+    g.refresh_from_db()
+    assert g.revenue_status == Reservation.RevenueStatus.REVERSED
+    assert ledger.order_balances(plan.lead)["recognized"] == ZERO
+
+
+def test_a_kept_unpaid_greeter_is_owed_once_recognised():
+    plan = _plan("0.00")
+    trip = _trip(plan.lead, "300.00", days=-2)
+    Reservation.objects.filter(pk=trip.pk).update(trip_status=Reservation.TripStatus.DONE)
+    g = _greeter(
+        plan.lead, cancelled_at=timezone.now() - timedelta(days=2), cancel_reason="Called off"
+    )
+
+    assert recognize_due_revenue() == 2
+
+    g.refresh_from_db()
+    assert g.revenue_status == Reservation.RevenueStatus.RECOGNIZED
+    lead = Lead.objects.get(pk=plan.lead.pk)
+    balances = ledger.order_balances(lead)
+    assert balances["ar"] == services.remaining_balance(lead) == Decimal("400.00")
+    assert balances["deferred"] == ZERO
 
 
 # --- refunding a greeter already recognised ------------------------------------------------
@@ -333,6 +420,36 @@ def test_a_deferred_greeters_refund_still_comes_out_of_deposits_and_names_the_gr
         Account.CASH: (ZERO, Decimal("100.00")),
         Account.CUSTOMER_DEPOSITS: (Decimal("100.00"), ZERO),
     }
+
+
+def test_a_greeter_refund_off_a_final_bill_names_the_greeter_on_every_entry():
+    plan = _plan("0.00")
+    _trip(plan.lead)
+    g = _greeter(plan.lead, day_offset=3)
+    plan.charges.create(
+        kind=Charge.Kind.FINAL,
+        amount=Decimal("150.00"),
+        overtime_amount=Decimal("50.00"),
+        overtime_gratuity=Decimal("10.00"),
+        status=Charge.Status.SUCCEEDED,
+        stripe_payment_intent_id="pi_fin",
+        idempotency_key="seed-fin",
+    )
+    ledger.post_capture(
+        lead=plan.lead,
+        amount=Decimal("150.00"),
+        kind=JournalEntry.Kind.BALANCE_CAPTURED,
+        idempotency_key="cap-fin",
+    )
+
+    with _refunds():
+        services.refund_payment(
+            plan, Decimal("100.00"), memo="Refund: Greeter", order_only=True, greeter=g
+        )
+
+    entries = JournalEntry.objects.filter(kind=JournalEntry.Kind.REFUND_ISSUED)
+    assert entries.count() == 2  # the overtime part, then the balance part
+    assert {e.greeter_id for e in entries} == {g.pk}
 
 
 def test_cancelling_the_last_trip_refunds_a_recognised_greeter_against_refunds():

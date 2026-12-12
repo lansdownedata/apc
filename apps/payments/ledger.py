@@ -209,11 +209,14 @@ def post_trip_refund(
     )
 
 
-def post_overtime_refund(*, lead, base, gratuity, idempotency_key, charge=None, created_by=None):
+def post_overtime_refund(
+    *, lead, base, gratuity, idempotency_key, charge=None, created_by=None, greeter=None
+):
     """Cash out against a final bill's overtime (APC-75). Books to Refunds, the contra
     account every refund of earned money uses (Moe, 2026-10-24), base and gratuity as two
     lines — so "total refunded" includes it and Recognized keeps what was earned. Deferred
-    revenue is untouched: the overtime was never deferred."""
+    revenue is untouched: the overtime was never deferred. ``greeter`` names the
+    order-level greeter the refund is for."""
     base, gratuity = Decimal(base), Decimal(gratuity)
     lines = [(Account.CASH, ZERO, base + gratuity)]
     if base > ZERO:
@@ -229,6 +232,7 @@ def post_overtime_refund(*, lead, base, gratuity, idempotency_key, charge=None, 
         created_by=created_by,
         source=JournalEntry.Source.MANUAL,
         memo="Refund (overtime)",
+        greeter=greeter,
     )
 
 
@@ -293,22 +297,48 @@ def recognize_reservation(reservation):
 def recognize_greeter(greeter):
     """Recognize an order-level greeter's revenue, as `recognize_reservation` does a trip's:
     its price less what was paid for it in LimoAnywhere, deferred first, overflow to A/R.
-    Idempotent on `recognize-greeter-<pk>`: once that entry exists it is returned and the
-    greeter is left as it stands, so one restored as Recognized, or refunded since, is never
-    booked twice. A trip-level greeter is part of its trip's `line_total` and is recognised
-    with it, never on its own."""
-    from apps.reservations.models import Reservation
+
+    The entry and the greeter's stamp are one transaction, under a lock on the greeter's
+    row read afresh: a greeter no longer Deferred (refunded and Reversed, or recognised
+    since it was read) is left alone. Idempotent on `recognize-greeter-<pk>`: an entry
+    already there is never posted again, and a Deferred greeter beside it (a run that
+    stopped before stamping it) is stamped from it. A trip-level greeter is part of its
+    trip's `line_total` and is recognised with it, never on its own."""
+    from apps.reservations.models import Greeter, Reservation
 
     if not greeter.is_order_level:
         return None
     key = f"recognize-greeter-{greeter.pk}"
-    existing = JournalEntry.objects.filter(idempotency_key=key).first()
-    if existing is not None:
-        return existing
+    with transaction.atomic():
+        locked = Greeter.objects.select_for_update().select_related("lead").get(pk=greeter.pk)
+        entry = JournalEntry.objects.filter(idempotency_key=key).first()
+        if locked.revenue_status != Reservation.RevenueStatus.DEFERRED:
+            return entry
+        if entry is not None:
+            revenue = entry.lines.filter(account=Account.RECOGNIZED_REVENUE)
+            amount = revenue.aggregate(c=Sum("credit"))["c"] or ZERO
+        else:
+            entry, amount = _post_greeter_recognition(locked, key)
+            if entry is None:
+                return None
+        locked.revenue_status = Reservation.RevenueStatus.RECOGNIZED
+        locked.recognized_at = timezone.now()
+        locked.recognized_amount = amount
+        locked.save(
+            update_fields=["revenue_status", "recognized_at", "recognized_amount", "updated_at"]
+        )
+    for field in ("revenue_status", "recognized_at", "recognized_amount"):
+        setattr(greeter, field, getattr(locked, field))
+    return entry
+
+
+def _post_greeter_recognition(greeter, key: str):
+    """(the recognition entry, its amount) for `greeter`, or (None, 0) when the portal is
+    owed nothing for it."""
     lead = greeter.lead
     amount = greeter.total - Decimal(greeter.paid_outside_amount or 0)
     if amount <= ZERO:
-        return None  # nothing the portal is owed for it — post no entry
+        return None, ZERO  # nothing the portal is owed for it — post no entry
     deferred = order_balances(lead)["deferred"]
     from_deferred = min(amount, deferred) if deferred > ZERO else ZERO
     to_ar = amount - from_deferred
@@ -318,7 +348,6 @@ def recognize_greeter(greeter):
         lines.append((Account.CUSTOMER_DEPOSITS, from_deferred, ZERO))
     if to_ar > ZERO:
         lines.append((Account.ACCOUNTS_RECEIVABLE, to_ar, ZERO))
-
     entry = post_entry(
         lead=lead,
         greeter=greeter,
@@ -327,13 +356,7 @@ def recognize_greeter(greeter):
         idempotency_key=key,
         memo=f"Recognize greeter on {lead.quote_no}",
     )
-    greeter.revenue_status = Reservation.RevenueStatus.RECOGNIZED
-    greeter.recognized_at = timezone.now()
-    greeter.recognized_amount = amount
-    greeter.save(
-        update_fields=["revenue_status", "recognized_at", "recognized_amount", "updated_at"]
-    )
-    return entry
+    return entry, amount
 
 
 def _final_overtime_booked_for(reservation) -> Decimal:

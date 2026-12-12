@@ -642,6 +642,7 @@ def _refund_sources(
                             gratuity=gratuity,
                             charge=charge,
                             idempotency_key=f"refund-{refund.id}-overtime",
+                            greeter=greeter,
                         )
                 if balance_part > Decimal("0.00"):
                     ledger.post_refund(
