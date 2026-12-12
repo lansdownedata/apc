@@ -3351,6 +3351,7 @@ function reservationEditor(opts = {}) {
     /* What the trip was when it was opened, for the server's transfer grandfathering:
      * a saved transfer keeps extra stops it already had until one is added. */
     openedType: "",
+    cardAtOpen: null,
     stopsAtOpen: 0,
     groupSizeAtOpen: 1,
     applyToGroup: false,
@@ -3423,6 +3424,7 @@ function reservationEditor(opts = {}) {
       this.dropoffTimePinned = false;
       this.draftIsNew = true;
       this.openedType = "";
+      this.cardAtOpen = null;
       this.stopsAtOpen = 0;
       this.resetRoute();
       this.resetSteps(1);
@@ -3486,6 +3488,10 @@ function reservationEditor(opts = {}) {
       this.dropoffTimePinned =
         !!this.draft.dropoffTime && this.draft.dropoffTime !== this.derivedDropoffTime();
       this.openedType = this.draft.tripType;
+      this.cardAtOpen = {
+        tripType: this.draft.tripType, vehicle: String(this.draft.vehicle || ""),
+        minHours: this.draft.minHours,
+      };
       this.stopsAtOpen = this.draft.stops.length;
       this.resetRoute();
       this.resetSteps(Number(step) >= 1 && Number(step) <= this.steps.length ? Number(step) : 2);
@@ -3775,6 +3781,7 @@ function reservationEditor(opts = {}) {
       this.draft.travelHours = v ? v.travelHours : 0;
       this.draft.garageHours = v ? v.garageHours : 0;
       if (v) this.draft.rate = v.rate;
+      this.cardAtOpen = null;  // the trip is on today's card now, see applyTypeMinimum
       this.onHoursChanged();   // the minimum is what's billed until overridden → end time moves
       this.clearFilledError();
     },
@@ -3854,7 +3861,25 @@ function reservationEditor(opts = {}) {
         return;
       }
       this.draft.tripType = t;
-      this.applyVehicleRateCard();
+      this.applyTypeMinimum();
+    },
+    /* Flipping the type swaps the minimum hours and nothing else: the trip keeps the rate,
+     * travel and garage time it was quoted at, whatever the vehicle costs today. Back on the
+     * type it opened with, it gets its own minimum back. A retired vehicle is not in the
+     * list, so its trip keeps the minimum it has: 0 would price the trip at nothing. */
+    applyTypeMinimum() {
+      const was = this.cardAtOpen;
+      const vehicle = String(this.draft.vehicle || "");
+      const v = this.vehicles.find((x) => String(x.id) === vehicle);
+      if (was && was.tripType === this.draft.tripType && was.vehicle === vehicle) {
+        this.draft.minHours = was.minHours;
+      } else if (v) {
+        this.draft.minHours = this.draft.tripType === "hourly" ? v.hourlyMin : v.transferMin;
+      } else if (!vehicle) {
+        this.draft.minHours = 0;
+      }
+      this.onHoursChanged();
+      this.clearFilledError();
     },
     /* Add a stop at any gap: `at` is the index the new row takes, between the Pickup and
      * the Drop-off. A transfer allows one extra stop; past that, offer Hourly first. */
