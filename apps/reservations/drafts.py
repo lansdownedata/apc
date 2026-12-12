@@ -87,6 +87,16 @@ def _extras(raw) -> list[dict]:
     return rows
 
 
+GREETER_MAX = Decimal("99999999.99")  # the money column: 10 digits, 2 decimals
+
+
+def _greeter_money(value) -> Decimal:
+    amount = _money(value)
+    if amount > GREETER_MAX:
+        raise DraftError("greeter prices are too large")
+    return amount
+
+
 def _greeters(raw) -> list[dict] | None:
     """The editor posts the full list of a trip's greeters. None (key absent: the wedding
     builder has no greeter block) means leave the saved ones alone. A fixed greeter carries
@@ -108,14 +118,14 @@ def _greeters(raw) -> list[dict] | None:
             raise DraftError("unknown greeter pricing")
         amount = rate = hours = Decimal("0")
         if pricing == Greeter.Pricing.HOURLY:
-            rate = _money(item.get("rate"))
+            rate = _greeter_money(item.get("rate"))
             hours = _money(item.get("hours"))
             if hours <= 0:
                 raise DraftError("an hourly greeter needs hours above zero")
             if hours > Decimal("999.99"):
                 raise DraftError("greeter hours are too large")
         else:
-            amount = _money(item.get("amount"))
+            amount = _greeter_money(item.get("amount"))
         email = str(item.get("email") or "").strip()
         if email:
             try:

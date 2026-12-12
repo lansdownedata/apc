@@ -3472,6 +3472,7 @@ function reservationEditor(opts = {}) {
       this.draftIsNew = false;
       if (!Array.isArray(this.draft.extras)) this.draft.extras = [];
       if (!Array.isArray(this.draft.greeters)) this.draft.greeters = [];
+      this.draft.greeters.forEach((g) => { g.uid = ++this.greeterUid; });
       if (!(Number(this.draft.overtimeHours) > 0)) this.draft.overtimeHours = 0;
       // The $/% toggle has no column of its own — infer it from which field carries a
       // value, the same precedence the model applies (flat wins).
@@ -3632,7 +3633,7 @@ function reservationEditor(opts = {}) {
         ["drop-off must be after pickup", 2], ["invalid date", 2], ["invalid time", 2],
         ["invalid passenger count", 2], ["invalid trip type", 1], ["name the custom extra", 4],
         ["travel and garage time", 4],
-        ["an hourly greeter", 4], ["unknown greeter", 4], ["greeter hours", 4],
+        ["an hourly greeter", 4], ["unknown greeter", 4], ["greeter hours", 4], ["greeter prices", 4],
         ["Greeter ", 4], ["invalid greeter", 4],
       ];
       const hit = owners.find(([text]) => message.startsWith(text));
@@ -4342,7 +4343,10 @@ function reservationEditor(opts = {}) {
     /* One greeter's price, cent-rounded like `Greeter.total`: fixed is the amount, hourly is
      * rate × hours. A greeter is a flat line on the trip: no gratuity, no discount. */
     greeterTotal(g) {
-      return g.pricing === "hourly" ? this.atRate(g.rate, g.hours) : this.cents(g.amount);
+      if (g.pricing !== "hourly") return this.cents(g.amount);
+      // Half UP on integer cents x hundredths of an hour, as `Greeter.total` (not atRate's half-even).
+      const units = Math.round((Number(g.rate) || 0) * 100) * Math.round((Number(g.hours) || 0) * 100);
+      return Math.floor((units + 50) / 100) / 100;
     },
     resGreeters(r) {
       return (r.greeters || []).reduce((sum, g) => sum + this.greeterTotal(g), 0);
@@ -4366,8 +4370,10 @@ function reservationEditor(opts = {}) {
       }
     },
     removeExtra(i) { this.draft.extras.splice(i, 1); },
+    greeterUid: 0,
     addGreeter() {
       this.draft.greeters.push({
+        uid: ++this.greeterUid,
         pricing: "fixed", amount: 0, rate: 0, hours: 0,
         firstName: "", lastName: "", email: "", mobile: "", notes: "",
       });
@@ -4487,6 +4493,7 @@ function reservationEditor(opts = {}) {
       });
       // A "+ Tolls" row left blank is not an extra; the server refuses a zero amount.
       d.extras = (d.extras || []).filter((x) => Number(x.amount) > 0);
+      (d.greeters || []).forEach((g) => { delete g.uid; });  // client-only row key
       d.lead_id = this.draftLeadId ?? this.leadId;
       d.quantity = Math.max(1, Math.floor(Number(this.draft.quantity)) || 1);
       d.applyToGroup = this.groupSizeAtOpen > 1 && this.applyToGroup;

@@ -446,3 +446,24 @@ def test_apply_to_group_leaves_each_trips_greeters_alone():
         assert s.greeters.count() == 0
     trip.refresh_from_db()
     assert trip.extras_total == Decimal("60.00")
+
+
+def test_an_hourly_tie_rounds_half_up_like_the_editor_preview():
+    g = GreeterFactory.build(pricing="hourly", rate=Decimal("92.50"), hours=Decimal("0.25"))
+    assert g.total == Decimal("23.13")  # 23.125
+
+
+@pytest.mark.parametrize(
+    "row",
+    [_row(amount="100000000"), _row(pricing="hourly", rate="100000000", hours=1)],
+    ids=["amount", "rate"],
+)
+def test_a_price_beyond_the_column_is_refused(row):
+    from apps.reservations.drafts import DraftError
+
+    with pytest.raises(DraftError, match="too large"):
+        _parse(row)
+
+
+def test_the_largest_price_the_column_holds_is_accepted():
+    assert _parse(_row(amount="99999999.99"))[0]["amount"] == Decimal("99999999.99")

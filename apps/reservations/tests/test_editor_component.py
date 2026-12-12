@@ -351,3 +351,12 @@ def test_the_editor_context_carries_greeters(rf):
     ctx = editor_context(rf.get("/"), trip.lead, [trip])
 
     assert ctx["reservations_json"][0]["greeters"][0]["firstName"] == "Ana"
+
+
+def test_the_greeter_preview_rounds_half_up_and_rows_key_on_a_uid():
+    body = APP_JS[APP_JS.index("greeterTotal(g) {") :][:500]
+    assert "Math.floor((units + 50) / 100) / 100" in body
+    assert "atRate" not in body
+    assert ':key="g.uid"' in EDITOR
+    assert "delete g.uid" in APP_JS
+    assert "greeter prices" in APP_JS
