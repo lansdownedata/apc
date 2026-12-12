@@ -2237,3 +2237,13 @@ def test_price_box_shows_gratuity_and_extras_between_vendor_pay_and_you_keep():
     assert 'x-text="money2(resGreeterPay(draft))"' in src[greeter:label]
     assert 'x-show="resGratuity(draft) + resExtras(draft) > 0"' in src[greeter:label]
     assert 'x-text="money2(resGratuity(draft) + resExtras(draft))"' in src[label:keep]
+
+
+def test_the_price_summary_writes_every_amount_in_cents():
+    """One money format in the summary (E2E U2): "$380.00" beside "$95.00", never a whole
+    dollar figure next to cents."""
+    src = EDITOR.read_text()
+    step = src[src.index('data-step="4"') :]
+    summary = step[step.index(">Subtotal<") - 2000 : step.index("You keep")]
+    figures = re.findall(r'x-text="[^"]*?\b(money2?)\(', summary)
+    assert figures and set(figures) == {"money2"}
