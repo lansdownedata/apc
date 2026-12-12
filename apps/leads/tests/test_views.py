@@ -93,7 +93,7 @@ def test_lead_list_status_tabs_are_links_that_keep_the_other_filters(client, age
     resp = client.get(reverse("lead_list"), {"status": "quoted", "q": "wanda", "channel": "phone"})
     html = resp.content.decode()
     tabs = _status_tabs(html)
-    assert list(tabs) == ["all", "new", "quoted", "booked", "lost", "draft"]
+    assert list(tabs) == ["all", "new", "quoted", "engaged", "booked", "lost", "draft"]
     for status, attrs in tabs.items():
         query = parse_qs(urlsplit(attrs["href"]).query)
         assert query.get("status", [""]) == ["" if status == "all" else status], status

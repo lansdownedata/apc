@@ -97,11 +97,11 @@ def test_lead_list_query_count(staff_client, draft, new_lead, django_assert_num_
     """Hiding drafts adds no query per row: the one Drafts-tab count only. (20 since the list
     paginates and stopped reading each row's company and service one by one; 21 with the
     Archived tab's count; 20 now that the Billing badge's count is skipped for a user
-    without payments access, which this staff user is.)"""
+    without payments access, which this staff user is; 21 with the Engaged tab's count.)"""
     for _ in range(3):
         ReservationFactory(lead=LeadFactory(status=Lead.Status.QUOTED))
     LeadFactory(status=Lead.Status.DRAFT)
-    with django_assert_num_queries(20):
+    with django_assert_num_queries(21):
         staff_client.get(reverse("lead_list"))
 
 

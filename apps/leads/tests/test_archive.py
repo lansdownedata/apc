@@ -190,3 +190,16 @@ def test_the_list_ignores_unusable_dates(logged_in_client):
     resp = logged_in_client.get(reverse("lead_list"), {"from": "soon", "to": "2026-99-99"})
     assert resp.status_code == 200
     assert list(resp.context["leads"]) == [lead]
+
+
+def test_engaged_order_has_its_own_tab_between_quoted_and_booked(logged_in_client):
+    engaged = LeadFactory(status=Lead.Status.ENGAGED)
+    LeadFactory(status=Lead.Status.BOOKED)
+    LeadFactory(status=Lead.Status.DRAFT)
+    resp = logged_in_client.get(reverse("lead_list"))
+    tabs = [(t["value"], t["label"]) for t in resp.context["status_tabs"]]
+    assert tabs.index(("engaged", "Engaged")) == tabs.index(("quoted", "Quoted")) + 1
+    assert tabs.index(("booked", "Booked")) == tabs.index(("engaged", "Engaged")) + 1
+    assert _tabs(resp)["engaged"]["count"] == 1
+    filtered = logged_in_client.get(reverse("lead_list"), {"status": "engaged"})
+    assert list(filtered.context["leads"]) == [engaged]

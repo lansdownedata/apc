@@ -142,6 +142,7 @@ def lead_list(request):
         "all": everything.count(),
         "new": everything.filter(status=Lead.Status.NEW).count(),
         "quoted": everything.filter(status=Lead.Status.QUOTED).count(),
+        "engaged": everything.filter(status=Lead.Status.ENGAGED).count(),
         "booked": everything.filter(status=Lead.Status.BOOKED).count(),
         "lost": everything.filter(status=Lead.Status.LOST).count(),
         "draft": drafts.count(),
@@ -191,7 +192,8 @@ def _without(request: HttpRequest, *names: str) -> str:
 def _status_tabs(request: HttpRequest, current: str, counts: dict[str, int]) -> list[dict]:
     """The Leads list's status tabs as plain links, each keeping the search and channel (and
     starting again at page one). The Drafts and Archived tabs show only while there are any."""
-    tabs = [("all", "All"), ("new", "New"), ("quoted", "Quoted"), ("booked", "Booked")]
+    tabs = [("all", "All"), ("new", "New"), ("quoted", "Quoted")]
+    tabs += [("engaged", "Engaged"), ("booked", "Booked")]
     tabs += [("lost", "Lost")] + ([("draft", "Drafts")] if counts["draft"] else [])
     tabs += [(ARCHIVED, "Archived")] if counts[ARCHIVED] else []
     rows = []
