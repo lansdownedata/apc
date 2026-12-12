@@ -1014,3 +1014,78 @@ def test_a_decline_keeps_the_dialog_open_with_the_reason():
     assert out["reloads"] == 0
     assert out["error"] == "Your card was declined. The trip was not restored."
     assert out["errorHidden"] is False
+
+
+# --- an order that grew after booking ------------------------------------------------------
+
+
+def test_restore_charges_back_the_refund_when_a_later_trip_was_added_after_booking():
+    from apps.payments.tests.three_trip_order import cancel_with_refund, paid_three_trip_order
+
+    lead, a, b, c = paid_three_trip_order()
+    lead = cancel_with_refund(lead, a, Decimal("300.00"))
+    a.refresh_from_db()
+    assert (a.revenue_status, a.cancel_refund_whole) == ("reversed", False)
+
+    quote = services.restore_quote(lead, a)
+
+    assert quote.refunded == Decimal("300.00")
+    assert quote.order_owes == Decimal("300.00")
+    assert quote.amount == Decimal("300.00")
+    assert quote.can_charge is True
+
+
+def test_restore_never_charges_more_than_the_order_owes():
+    from apps.payments.tests.three_trip_order import cancel_with_refund, paid_three_trip_order
+
+    lead, a, b, c = paid_three_trip_order()
+    lead = cancel_with_refund(lead, a, Decimal("300.00"))
+    a.refresh_from_db()
+    a.rate = Decimal("200.00")  # repriced while cancelled
+    a.save(update_fields=["rate"])
+
+    assert services.restore_quote(_fresh(lead), a).amount == Decimal("200.00")
+
+
+def test_two_restores_at_once_charge_once_on_the_three_trip_order():
+    from apps.payments.tests.three_trip_order import cancel_with_refund, paid_three_trip_order
+
+    lead, a, b, c = paid_three_trip_order()
+    lead = cancel_with_refund(lead, a, Decimal("300.00"))
+    keys, inner = [], {}
+
+    def create(**kw):
+        keys.append(kw["idempotency_key"])
+        if len(keys) == 1:
+            inner["result"] = services.restore_trip(_fresh(lead), a, user=_admin(), charge=True)
+        return MagicMock(id="pi_once", status="succeeded", amount=kw["amount"])
+
+    with patch.object(stripe.PaymentIntent, "create", side_effect=create):
+        with pytest.raises(services.TripNotCancelled):
+            services.restore_trip(_fresh(lead), a, user=_admin(), charge=True)
+
+    assert len(keys) == 2 and keys[0] == keys[1]
+    assert inner["result"].charged == Decimal("300.00")
+    assert lead.payment.charges.filter(kind=Charge.Kind.TRIP).count() == 1
+    assert ledger.order_balances(lead)["collected"] == Decimal("1561.00")
+
+
+def test_restoring_without_the_charge_leaves_the_three_trip_order_owing_the_refund():
+    from apps.payments.tests.three_trip_order import cancel_with_refund, paid_three_trip_order
+    from apps.tasks import services as tasks
+    from apps.tasks.models import Task
+
+    lead, a, b, c = paid_three_trip_order()
+    lead = cancel_with_refund(lead, a, Decimal("300.00"))
+    tasks.ensure_tasks(lead)
+    final = Task.objects.get(lead=lead, kind="final_balance_paid")
+
+    with patch.object(stripe.PaymentIntent, "create") as create:
+        services.restore_trip(_fresh(lead), a, user=_admin(), charge=False)
+
+    create.assert_not_called()
+    plan = PaymentPlan.objects.get(pk=lead.payment.pk)
+    assert plan.balance_status != PaymentPlan.BalanceStatus.PAID
+    assert services.remaining_balance(_fresh(lead)) == Decimal("300.00")
+    final.refresh_from_db()
+    assert final.status in Task.UNRESOLVED

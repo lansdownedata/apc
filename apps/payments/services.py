@@ -1609,16 +1609,17 @@ def restore_quote(lead, trip) -> RestoreQuote:
 
     What was refunded at its cancellation is what `cancel_trips` stamped on it
     (`cancel_refund`): the refunds made against the trip, or its share of the one refund
-    of a whole-order cancellation. It is capped at what the trip would owe once live again
-    (`trip_money`, read as if restored) and at what the order would then owe in all, so a
-    repriced trip, or money that has come in since, is never charged a second time.
+    of a whole-order cancellation. It is capped at what the order would then owe in all, so a
+    repriced trip, or money that has come in since, is never charged a second time. The
+    order's own total is the cap, not the trip's share of it: money the order holds beyond
+    the booked totals can sit against this trip's hole, and the refund is still owed.
 
     The charge-back goes in where the refund came out, which is what keeps the allocation
     as it was: refunds against the trip left its own money short, so a trip charge fills
     it; an order-level refund emptied the order's prepaid money, so order money (a
     balance charge) refills it. Only a booked (or wholly cancelled) card order with a
     saved card can be charged."""
-    from . import receipts, trip_money
+    from . import receipts
 
     plan = getattr(lead, "payment", None)
     refunded = Decimal(trip.cancel_refund or 0)
@@ -1630,8 +1631,7 @@ def restore_quote(lead, trip) -> RestoreQuote:
             total += trip.line_total  # `quote_total` leaves a reversed trip out
         paid = ledger.order_balances(lead)["collected"] + lead.paid_outside_amount
         order_owes = max(total - paid, ZERO)
-        trip_owes = trip_money.money_for(trip, restored=True).difference
-        amount = max(min(refunded, trip_owes, order_owes), ZERO)
+        amount = max(min(refunded, order_owes), ZERO)
     booked = lead.status == lead.Status.BOOKED or _cancelled_whole(lead)
     card = ""
     if _saved_card(plan):
