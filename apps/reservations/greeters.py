@@ -116,7 +116,9 @@ def announce(greeter: Greeter, before: tuple[str, str] | None) -> None:
         zone = ZoneInfo(greeter.reservation.pickup_timezone or settings.TIME_ZONE)
     if day is None or day < timezone.now().astimezone(zone).date():
         return
-    events.emit("greeter_assigned", lead, values={"greeter_info": info})
+    events.emit(
+        "greeter_assigned", lead, values={"greeter_info": info, "greeter_id": str(greeter.pk)}
+    )
 
 
 class GreeterRefused(ValueError):
@@ -203,7 +205,14 @@ def replace_trip_greeters(trip: Reservation, rows: list[dict], *, user=None) -> 
     stored `extras_total` once."""
     from .drafts import DraftError
 
-    existing = {g.pk: g for g in Greeter.objects.filter(reservation=trip).select_related("payable")}
+    # Locked, so two saves of the same trip tell the customer once (`announce`).
+    existing = {
+        g.pk: g
+        for g in Greeter.objects.filter(reservation=trip)
+        .select_related("payable")
+        .select_for_update(of=("self",))
+    }
+    known = {_told(g) for g in existing.values()}
     posted = {row["id"] for row in rows if row.get("id") is not None}
     leaving = [pk for pk in existing if pk not in posted]
     if leaving and any(bill_of(existing[pk]) is not None for pk in leaving):
@@ -213,6 +222,7 @@ def replace_trip_greeters(trip: Reservation, rows: list[dict], *, user=None) -> 
     for number, row in enumerate(rows, start=1):
         greeter = existing.pop(row["id"], None) if row.get("id") is not None else None
         before = _told(greeter) if greeter is not None else None
+        new = greeter is None
         if greeter is None:
             greeter = Greeter(reservation=trip, lead_id=trip.lead_id, created_by=user)
         refused = pay_refusal(greeter, row, who=f"Greeter {number}")
@@ -236,6 +246,8 @@ def replace_trip_greeters(trip: Reservation, rows: list[dict], *, user=None) -> 
         refused = payee_refusal(greeter, who=f"Greeter {number}")
         if refused:
             raise DraftError(refused)
+        if new and _told(greeter) in known:
+            before = _told(greeter)  # the same person removed and re-added: not news
         greeter.save(skip_refresh=True)
         _settle_bill(greeter)
         kept.append(greeter)
@@ -337,7 +349,8 @@ def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
     refused = pay_refusal(greeter, row, who="This greeter")
     if refused:
         raise GreeterRefused(refused)
-    before = _told(greeter)
+    # Read from the locked row, so a stale copy never makes an old change look new.
+    before = _told(Greeter.objects.select_for_update().get(pk=greeter.pk))
     for field, value in row.items():
         setattr(greeter, field, value)
     refused = payee_refusal(greeter, who="This greeter")

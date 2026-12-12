@@ -202,6 +202,20 @@ def _moment(trigger_key: str, lead, now: datetime) -> datetime:
     return now
 
 
+def _greeter_already_told(lead, values: dict) -> bool:
+    """The greeter's newest live message already names this person: a second save of the
+    same change (two requests at once) is not news. A later change of person, and back, is."""
+    newest = (
+        TouchPoint.objects.filter(
+            lead=lead, kind="greeter_assigned", values__greeter_id=values["greeter_id"]
+        )
+        .exclude(status=_S.CANCELLED)
+        .order_by("-pk")
+        .first()
+    )
+    return newest is not None and newest.values.get("greeter_info") == values["greeter_info"]
+
+
 def emit(
     trigger_key: str, lead, reservation=None, *, values: dict[str, str] | None = None
 ) -> list[TouchPoint]:
@@ -234,6 +248,8 @@ def emit(
         # The balance due date runs from the earliest pickup: the pre-charge notice follows.
         retimed = _retime_balance_due(lead)
     if not _master_on():
+        return []
+    if trigger_key == "greeter_assigned" and _greeter_already_told(lead, values or {}):
         return []
     trip = reservation if trigger.level == "trip" else None
     rule = _REPEATS.get(trigger_key, ONCE)

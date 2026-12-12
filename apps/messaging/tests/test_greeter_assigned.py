@@ -15,6 +15,7 @@ from apps.messaging import defaults, fields, recipients, rules, sender
 from apps.messaging.models import MessageTemplate, TouchPoint
 from apps.reservations import greeters
 from apps.reservations.factories import GreeterFactory, ReservationFactory
+from apps.reservations.models import Greeter
 
 pytestmark = pytest.mark.django_db
 
@@ -99,10 +100,21 @@ def test_the_seed_migration_runs_backwards_and_forwards():
     assert MessageTemplate.objects.get(key=KEY).enabled is False
 
 
+# The seeded driver-details wording as it stood before the greeter add-on (sha256 of the
+# subject, email body and text body joined by NUL): the field is not added to it unasked.
+BASE_WORDING = {
+    "driver_released": "7a5e28e6ff49ac063052fb7b155c0c56f4d8334fd0133b084b02c71bfabe7feb",
+    "driver_updated": "2fa1da2c9b71a42d48d4770cedaf54dfe8d23dec6713494f9ed8a49cef982c7e",
+}
+
+
 def test_existing_driver_wording_is_untouched():
-    for key in ("driver_released", "driver_updated"):
+    import hashlib
+
+    for key, digest in BASE_WORDING.items():
         row = MessageTemplate.objects.get(key=key)
-        assert "greeter" not in (row.subject + row.email_body + row.sms_body).lower()
+        text = "\x00".join([row.subject, row.email_body, row.sms_body])
+        assert hashlib.sha256(text.encode()).hexdigest() == digest, key
 
 
 # --- the field ---------------------------------------------------------------------------
@@ -303,3 +315,115 @@ def test_the_row_switched_off_queues_nothing():
     greeters.replace_trip_greeters(trip, [_trip_row(mobile="+12025550142")])
 
     assert not _sent(lead).exists()
+
+
+# --- fix round 1 -------------------------------------------------------------------------
+
+
+def test_a_stale_instance_second_save_sends_nothing():
+    _row()
+    lead, trip = _order()
+    g = greeters.add_order_greeter(lead, _data(firstName="", lastName=""))
+    stale = Greeter.objects.get(pk=g.pk)
+    greeters.update_greeter(g, _data(mobile="+12025550142"))
+
+    greeters.update_greeter(stale, _data(mobile="+12025550142"))
+
+    assert _sent(lead).count() == 1
+
+
+def test_an_identical_announce_twice_creates_one_touchpoint():
+    _row()
+    lead, trip = _order()
+    g = GreeterFactory(reservation=trip, mobile="+12025550142")
+
+    greeters.announce(g, None)
+    greeters.announce(g, None)
+
+    assert _sent(lead).count() == 1
+
+
+def test_a_change_and_back_is_told_each_time():
+    _row()
+    lead, trip = _order()
+    g = greeters.add_order_greeter(lead, _data(mobile="+12025550142"))
+    greeters.update_greeter(g, _data(mobile="+12025550199"))
+    greeters.update_greeter(g, _data(mobile="+12025550142"))
+
+    assert _sent(lead).count() == 3
+
+
+def test_removing_and_re_adding_the_same_person_in_one_save_is_not_news():
+    _row()
+    lead, trip = _order()
+    greeters.replace_trip_greeters(trip, [_trip_row(mobile="+12025550142")])
+
+    greeters.replace_trip_greeters(trip, [_trip_row(mobile="+12025550142")])
+
+    assert _sent(lead).count() == 1
+    assert Greeter.objects.filter(reservation=trip).count() == 1
+
+
+def test_a_different_person_in_a_row_without_an_id_is_news():
+    _row()
+    lead, trip = _order()
+    greeters.replace_trip_greeters(trip, [_trip_row(mobile="+12025550142")])
+
+    greeters.replace_trip_greeters(trip, [_trip_row(first_name="Bea", mobile="+12025550142")])
+
+    assert _sent(lead).count() == 2
+
+
+def test_a_gnet_farm_in_order_never_sends():
+    from apps.dispatch.factories import FarmInRequestFactory
+
+    _row()
+    req = FarmInRequestFactory()
+    lead = req.lead
+    lead.status = Lead.Status.BOOKED
+    lead.save()
+    trip = ReservationFactory(lead=lead, pickup_date=_tomorrow(), hours=1, min_hours=0, rate=100)
+
+    greeters.replace_trip_greeters(trip, [_trip_row(mobile="+12025550142")])
+
+    assert not _sent(lead).exists()
+
+
+def _render(tp, row):
+    from apps.messaging.touchpoint_templates import render
+
+    person = recipients.resolve(row, tp.lead, tp.reservation)[0]
+    ctx = sender.context(tp, row, person)
+    return {
+        "subject": render(row.subject, ctx),
+        "email": render(row.email_body, ctx),
+        "sms": render(row.sms_body, ctx),
+    }
+
+
+def test_the_greeter_message_renders_with_the_person_in_both_channels():
+    row = _row()
+    lead, trip = _order()
+    greeters.replace_trip_greeters(trip, [_trip_row(mobile="+12025550142")])
+    (tp,) = _sent(lead)
+
+    out = _render(tp, row)
+
+    assert "Ana Diaz · (202) 555-0142" in out["email"]
+    assert "Ana Diaz · (202) 555-0142" in out["sms"]
+    assert "{" not in out["email"] + out["sms"] + out["subject"]
+
+
+def test_a_driver_details_message_on_the_same_order_names_the_greeter_when_worded_to():
+    _row()
+    lead, trip = _order()
+    greeters.replace_trip_greeters(trip, [_trip_row(mobile="+12025550142")])
+    driver = MessageTemplate.objects.get(key="driver_released")
+    driver.sms_body += " Your greeter: {greeter_info}"
+    tp = TouchPoint.objects.create(
+        lead=lead, reservation=trip, message=driver, kind=driver.key, scheduled_for=timezone.now()
+    )
+
+    out = _render(tp, driver)
+
+    assert out["sms"].endswith("Your greeter: Ana Diaz · (202) 555-0142")
