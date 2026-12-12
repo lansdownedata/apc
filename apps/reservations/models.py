@@ -100,6 +100,8 @@ class PriceLine(NamedTuple):
 
     label: str
     amount: Decimal
+    # The trip's greeter a "Greeter" line is for, so a page that may name the person can.
+    greeter: "Greeter | None" = None
 
     @property
     def is_credit(self) -> bool:
@@ -567,7 +569,7 @@ class Reservation(TimeStampedModel):
         # Always the bare label (a price line never names the person), and always positive,
         # so the clipping below lands on a credit and never on the greeter. A $0 greeter is
         # staff-only.
-        lines.extend(PriceLine("Greeter", g.total) for g in self.greeters.all() if g.total > 0)
+        lines.extend(PriceLine("Greeter", g.total, g) for g in self.greeters.all() if g.total > 0)
         # `line_total` floors at zero; a credit bigger than the trip is shown clipped so the
         # lines still sum to the total the customer is actually asked for.
         overshoot = sum((line.amount for line in lines), Decimal("0.00")) - self.line_total
@@ -1278,6 +1280,20 @@ class Greeter(TimeStampedModel):
         if self.start_time is not None:
             return datetime.combine(self.service_date, self.start_time, tzinfo=zone)
         return datetime.combine(self.service_date + timedelta(days=1), time(0, 0), tzinfo=zone)
+
+    @property
+    def zone_label(self) -> str:
+        """Its zone's abbreviation on its own day, for customer and planner text, where it
+        is always named (`Reservation.pickup_tz_label`)."""
+        day = self.service_date or dj_timezone.localdate()
+        return datetime.combine(day, self.start_time or time(12, 0), tzinfo=self.zone).tzname()
+
+    @property
+    def customer_clock(self) -> str:
+        """ "2:00 PM PDT", or blank with no start time."""
+        if self.start_time is None:
+            return ""
+        return f"{dateformat.format(self.start_time, 'g:i A')} {self.zone_label}"
 
     @property
     def person_name(self) -> str:

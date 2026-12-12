@@ -16,7 +16,7 @@ from django.utils import timezone
 from apps.leads.models import Lead
 from apps.payments.models import Charge
 from apps.public.wedding import format_clock
-from apps.reservations.greeters import ORDER_GREETERS
+from apps.reservations.greeters import ORDER_GREETERS, order_greeters_shown
 from apps.reservations.models import FlightDirection, Reservation, Stop
 
 from . import requests, selectors
@@ -89,7 +89,15 @@ def _waiting_row(
         }
     stops = selectors.stops_of(trips[0])
     note = ""
-    if len(trips) > 1:
+    # The amount is the order's whole quote: its own greeters (spec 2026-12-11) are in it,
+    # so the row says so rather than reading as one trip's price.
+    greeters = len(order_greeters_shown(lead))
+    if greeters:
+        note = (
+            f"{len(trips)} trip{'s' if len(trips) != 1 else ''} and {greeters} "
+            f"greeter{'s' if greeters != 1 else ''} on this quote"
+        )
+    elif len(trips) > 1:
         note = f"{len(trips)} trips on this quote"
     elif trips[0].trip_type == Reservation.TripType.HOURLY and stops:
         note = f"Starts at {selectors.place(stops[0])}"

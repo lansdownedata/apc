@@ -1,5 +1,5 @@
 {# templates/public/quote.html #}
-{% load static humanize time_filters %}
+{% load static humanize time_filters phone_filters %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -81,9 +81,17 @@
   .trip-lines{padding:8px 0 0;font-size:13px;color:rgb(var(--muted))}
   .trip-lines .line{display:flex;justify-content:space-between;padding:3px 0}
   .trip-lines .line.total{margin-top:5px;padding-top:7px;border-top:1px solid rgb(var(--border));color:rgb(var(--text))}
+  .trip-lines .who{display:block;font-size:12px;overflow-wrap:anywhere}
+  .who a, .greeter-card a{color:inherit;text-decoration:underline;text-underline-offset:2px}
+  .who a:focus-visible, .greeter-card a:focus-visible{outline:2px solid rgb(var(--gold));outline-offset:2px;border-radius:2px}
+  .greeter-card .trip-detail h3{margin-bottom:4px}
+  .greeter-card .when{font-size:13px;color:rgb(var(--muted));overflow-wrap:anywhere}
+  .greeter-card .when strong{color:rgb(var(--text));font-weight:600}
+  .greeter-card .cancelled{font-family:'Inter',system-ui,sans-serif;font-weight:400;font-size:13px;color:rgb(var(--muted))}
   @media (max-width:640px){
     .trip-card{flex-direction:column}
     .trip-vehicle{width:100%;flex:0 0 auto}
+    .greeter-gutter{display:none}
   }
 </style>
 </head>
@@ -157,7 +165,7 @@
           <div class="trip-lines">
             {% for line in r.price_lines %}
             <div class="line">
-              <span>{{ line.label }}</span>
+              <span>{{ line.label }}{% if is_booking and line.greeter %}{% with p=line.greeter %}{% if p.person_name or p.mobile %}<span class="who">{{ p.person_name }}{% if p.person_name and p.mobile %} &middot; {% endif %}{% if p.mobile %}<a href="tel:{{ p.mobile }}">{{ p.mobile|phone_display }}</a>{% endif %}</span>{% endif %}{% endwith %}{% endif %}</span>
               <span class="num">{% if line.is_credit %}&minus;{% endif %}${{ line.abs_amount|floatformat:2|intcomma }}</span>
             </div>
             {% endfor %}
@@ -172,6 +180,27 @@
             <strong style="color:rgb(var(--text));">${{ r.line_total|floatformat:2|intcomma }}</strong>
           </div>
           {% endif %}
+        </div>
+      </div>
+      {% endfor %}
+
+      {% comment %} Spec 2026-12-11: an order's own greeters, each its own line after the trips
+      so the lines add up to the quote total. Its date and time are in its own zone. The
+      person shows on a booked order only; a kept late cancel still counts, so it stays,
+      marked. {% endcomment %}
+      {% for g in order_greeters %}
+      <div class="trip-card greeter-card">
+        <div class="trip-vehicle greeter-gutter" aria-hidden="true"></div>
+        <div class="trip-detail">
+          <h3>Greeter{% if g.service_date %} &mdash; {{ g.service_date|date:"M j, Y" }}{% endif %}{% if g.cancelled_at %} <span class="cancelled">&middot; Cancelled</span>{% endif %}</h3>
+          {% if g.customer_clock %}<div class="when">{{ g.customer_clock }}</div>{% endif %}
+          {% if is_booking %}{% if g.person_name or g.mobile %}
+          <div class="when"><strong>Your greeter</strong> {{ g.person_name }}{% if g.person_name and g.mobile %} &middot; {% endif %}{% if g.mobile %}<a href="tel:{{ g.mobile }}">{{ g.mobile|phone_display }}</a>{% endif %}</div>
+          {% endif %}{% endif %}
+          <div class="trip-subtotal">
+            Total
+            <strong style="color:rgb(var(--text));">${{ g.total|floatformat:2|intcomma }}</strong>
+          </div>
         </div>
       </div>
       {% endfor %}

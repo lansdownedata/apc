@@ -16,7 +16,16 @@ from django.core.paginator import Paginator
 from django.core.signing import BadSignature
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
-from django.db.models import CharField, Count, F, Prefetch, Q, Value, Window
+from django.db.models import (
+    CharField,
+    Count,
+    F,
+    Prefetch,
+    Q,
+    Value,
+    Window,
+    prefetch_related_objects,
+)
 from django.db.models.functions import Cast, Concat, RowNumber
 from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -49,7 +58,7 @@ from apps.reservations import editor as reservation_editor
 from apps.reservations import groups
 from apps.reservations import services as reservation_services
 from apps.reservations.greeter_views import order_greeter_context
-from apps.reservations.greeters import ORDER_GREETERS, TRIP_GREETERS
+from apps.reservations.greeters import ORDER_GREETERS, TRIP_GREETERS, order_greeters_shown
 from apps.reservations.models import Greeter, Reservation, Stop
 from apps.tasks import schedule as task_schedule
 from apps.tasks import selectors as task_selectors
@@ -783,6 +792,8 @@ def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
     is_active = (lead.status == Lead.Status.QUOTED and not lead.quote_expired) or owes_on_booking
     # LimoAnywhere history (APC-146): paid and closed there, so no Book, Pay or terms here.
     closed = HISTORY_CLOSED_CUSTOMER if lead.imported_history else ""
+    # The order's own greeters: their lines below, and `quote_total`, read this one fetch.
+    prefetch_related_objects([lead], ORDER_GREETERS)
     return {
         "lead": lead,
         "token": token,
@@ -805,6 +816,8 @@ def _quote_page_context(lead: Lead, token: str, *, error: str = "") -> dict:
         # Live, so the per-trip lines on the page always sum to it (spec 2026-10-25 §3); the
         # plan's snapshot stays the deposit basis (`deposit_amount` above).
         "quote_total": lead.quote_total,
+        # Each its own line after the trips, so the lines add up to `quote_total`.
+        "order_greeters": order_greeters_shown(lead),
         "is_active": is_active and not closed,
         "is_expired": is_expired,
         "is_booked": lead.status == Lead.Status.BOOKED and not owes_on_booking,

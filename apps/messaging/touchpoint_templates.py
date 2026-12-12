@@ -753,7 +753,23 @@ def build_context(lead, reservation=None) -> dict[str, str]:
         )
         return f"{head}\n{extras}"
 
-    breakdown = "\n".join(format_breakdown(r) for r in reservations)
+    def format_greeter(g) -> str:
+        """An order's own greeter after the trips, in its own zone, so the lines add up to
+        the quote total. Never the person: that is `{greeter_info}`."""
+        when = [f"{g.service_date:%b %-d}"] if g.service_date else []
+        if g.customer_clock:
+            when.append(g.customer_clock)
+        label = "Greeter (cancelled)" if g.cancelled_at else "Greeter"
+        return " · ".join([*when, label, f"${g.total:,.2f}"])
+
+    from apps.reservations.greeters import order_greeters_shown
+
+    breakdown = "\n".join(
+        [
+            *(format_breakdown(r) for r in reservations),
+            *(format_greeter(g) for g in order_greeters_shown(lead)),
+        ]
+    )
     pickup_date = (
         f"{first_res.pickup_date:%b %-d, %Y}" if first_res and first_res.pickup_date else ""
     )

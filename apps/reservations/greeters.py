@@ -37,6 +37,36 @@ ERR_NO_PAYEE = "Pick who {whom} is paid to, or set the pay to 0."
 PAY_FIELDS = ("vendor_id", "pay_amount")
 
 
+def shown_to_customer(greeters) -> list[Greeter]:
+    """The greeters a customer or planner page lists, soonest first: priced above $0 (a
+    free one is staff-only) and not refunded. A late cancel whose money was kept still
+    counts in the order's total, so it stays, and the page says it was cancelled."""
+    reversed_ = Reservation.RevenueStatus.REVERSED
+    rows = [g for g in greeters if g.total > 0 and g.revenue_status != reversed_]
+    return sorted(rows, key=lambda g: (g.service_date or date.max, g.start_time or time.min, g.pk))
+
+
+def order_greeters_shown(lead) -> list[Greeter]:
+    """`shown_to_customer` over the order's own greeters. Reads a prefetched `greeters`
+    (`ORDER_GREETERS`, or every greeter on the order) without a query."""
+    return shown_to_customer(g for g in lead.greeters.all() if g.reservation_id is None)
+
+
+def person_of(greeter: Greeter) -> dict | None:
+    """`{"name", "cell": {"tel", "display"} | None}` for a page that may name the greeter,
+    or None while neither a name nor a mobile is set. The caller decides whether the page
+    may: a booked order only, and on the planner portal a trip's greeter waits for its
+    trip to be Dispatched, as the driver does."""
+    from apps.core.phone import to_e164
+    from apps.core.templatetags.phone_filters import phone_display
+
+    tel = to_e164(greeter.mobile) or ""
+    if not greeter.person_name and not tel:
+        return None
+    cell = {"tel": tel, "display": phone_display(tel)} if tel else None
+    return {"name": greeter.person_name, "cell": cell}
+
+
 class GreeterRefused(ValueError):
     """The change is not allowed; the message is a sentence for the person who asked."""
 

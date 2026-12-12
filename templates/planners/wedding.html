@@ -4,6 +4,8 @@
   `planners.selectors.dashboard` — no model reaches this template, so there is no price,
   cost, affiliate or internal note to leak. Phone first: the numbers, what's waiting on the
   planner, the places, then the schedule. On a laptop the places and dispatch move to a rail.
+  Greeters (spec 2026-12-11) are schedule lines, never prices: a trip's under its trip, its
+  person once the trip is dispatched; the order's own after that day's runs.
 {% endcomment %}
 {% block title %}{{ w.title }}{% endblock %}
 {% block content %}
@@ -176,12 +178,51 @@
                 {% elif trip.dispatched and not w.archived %}
                 <p class="mt-2 text-[12px] text-muted">Driver details are on the way for this trip.</p>
                 {% endif %}
+                {% for g in trip.greeters %}
+                {% if g %}
+                <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-surface2 px-3 py-2 text-[12.5px]" data-trip-greeter>
+                  <span class="inline-flex items-center gap-1.5 font-semibold text-ink">{% icon "user" class="h-4 w-4 text-goldd" %}{{ g.name|default:"Greeter" }}</span>
+                  {% if g.cell %}<a href="tel:{{ g.cell.tel }}" class="rounded font-semibold text-goldd focus-gold hover:underline num">{{ g.cell.display }}</a>{% endif %}
+                  {% if g.name %}<span class="text-muted">Greeter</span>{% endif %}
+                </div>
+                {% else %}
+                <div class="mt-1 flex items-center gap-1.5 text-[12px] text-muted" data-trip-greeter>
+                  {% icon "user" class="h-4 w-4 shrink-0" %}<span>Greeter</span>
+                </div>
+                {% endif %}
+                {% endfor %}
               </div>
             </li>
             {% endfor %}
           </ul>
         </article>
         {% endfor %}
+        {% if day.greeters %}
+        <article class="overflow-hidden rounded-2xl bg-surface shadow-sm ring-1 ring-line" data-order-greeters>
+          <header class="px-5 pb-3 pt-4 sm:px-6">
+            <h4 class="font-display text-[17px] font-semibold text-ink">Greeter{{ day.greeters|pluralize }}</h4>
+          </header>
+          <ul class="divide-y divide-line/70 border-t border-line">
+            {% for g in day.greeters %}
+            <li class="flex gap-4 px-5 py-3.5 sm:px-6">
+              <div class="w-20 shrink-0">
+                <div class="text-[15px] font-semibold leading-tight text-ink num">{{ g.time }}</div>
+                <span class="mt-1 inline-block font-mono2 text-[10.5px] font-semibold uppercase tracking-wide {% if g.away %}chip-gold rounded px-1.5 py-px{% else %}text-muted{% endif %}">{{ g.abbr }}</span>
+              </div>
+              <div class="min-w-0 flex-1">
+                {% if g.person %}
+                {% if g.person.name %}<div class="text-[13.5px] font-semibold text-ink [overflow-wrap:anywhere]">{{ g.person.name }}</div>{% endif %}
+                {% if g.person.cell %}<a href="tel:{{ g.person.cell.tel }}" class="rounded text-[12.5px] font-semibold text-goldd focus-gold hover:underline num">{{ g.person.cell.display }}</a>{% endif %}
+                {% else %}
+                <p class="text-[12.5px] text-muted">Your greeter&rsquo;s name and cell appear here once assigned.</p>
+                {% endif %}
+                {% if g.away %}<p class="mt-1 text-[12px] text-goldd">This greeter&rsquo;s time is on {{ g.abbr }}, not the wedding&rsquo;s own time zone.</p>{% endif %}
+              </div>
+            </li>
+            {% endfor %}
+          </ul>
+        </article>
+        {% endif %}
       </div>
       {% endfor %}
       {% endif %}
