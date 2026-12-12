@@ -1154,6 +1154,16 @@ class Greeter(TimeStampedModel):
     email = models.EmailField(blank=True)
     mobile = models.CharField(max_length=32, blank=True)  # E.164
     notes = models.CharField(max_length=255, blank=True)
+    # Who is paid for the greeter and how much (an expense, like vendor pay on a farm-out):
+    # with both set it gets a payable when its job is done (`payments.payables`).
+    vendor = models.ForeignKey(
+        "vendors.Vendor",
+        related_name="greeters",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+    )
+    pay_amount = MoneyField()
     # Order-level only (blank on a trip greeter): when and where they meet, and the money
     # state a trip carries on its own row.
     service_date = models.DateField(null=True, blank=True)

@@ -694,7 +694,9 @@ def order_bill_to_card(request, lead_id):
 
 def _payable(pk: int) -> AffiliatePayable:
     return get_object_or_404(
-        AffiliatePayable.objects.select_related("assignment__reservation", "assignment__vendor"),
+        AffiliatePayable.objects.select_related(
+            "assignment__reservation", "assignment__vendor", "greeter__vendor"
+        ),
         pk=pk,
     )
 

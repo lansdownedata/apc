@@ -681,8 +681,9 @@ def _take_cleaning_from_hold(trip, money, record) -> bool:
 
 
 def _after_lock(trip, user, *, keep_overtime_open: bool) -> None:
-    """Outside the lock: the books follow the trip, the payable exists, the review tasks
-    close. Each step is idempotent; a failure here never undoes the lock."""
+    """Outside the lock: the books follow the trip, the payables (the farm-out's and its
+    greeters') exist, the review tasks close. Each step is idempotent; a failure here never
+    undoes the lock."""
     import logging
 
     from apps.payments import holds, ledger, payables
@@ -699,6 +700,11 @@ def _after_lock(trip, user, *, keep_overtime_open: bool) -> None:
         payables.ensure_payable(trip)
     except Exception:  # noqa: BLE001
         log.exception("payable for processed trip %s failed", trip.pk)
+    try:
+        # Its greeters are paid whoever covered the trip (spec 2026-12-11, "Greeter pay").
+        payables.ensure_greeter_payables(trip.lead)
+    except Exception:  # noqa: BLE001 - the nightly revenue pass makes any this misses
+        log.exception("greeter payables for processed trip %s failed", trip.pk)
     try:
         # The last held trip processed lets the cleaning hold go (APC-95); the sweep
         # releases any this misses.

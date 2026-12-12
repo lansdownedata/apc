@@ -751,6 +751,7 @@ def _delete_orders(lead_ids: list[int]) -> None:
     trip_ids = list(Reservation.objects.filter(lead_id__in=lead_ids).values_list("pk", flat=True))
     # Queryset deletes send each row's delete signal, so every one is logged.
     AffiliatePayable.objects.filter(assignment__reservation_id__in=trip_ids).delete()
+    AffiliatePayable.objects.filter(greeter__lead_id__in=lead_ids).delete()
     Assignment.objects.filter(reservation_id__in=trip_ids).delete()
     Lead.objects.filter(pk__in=lead_ids).delete()
 

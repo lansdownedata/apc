@@ -325,6 +325,10 @@ class QboAccountMapping(models.Model):
     payment_account = models.ForeignKey(
         QboAccount, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
+    # A greeter's bill posts here, never to the affiliate account (spec 2026-12-11).
+    greeter_expense_account = models.ForeignKey(
+        QboAccount, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
     # Payables approved on or after this date (trip-local) go to QuickBooks; earlier ones
     # never do, so the first sync doesn't back-date every past affiliate bill into the books.
     # Blank = no bills or payments go at all.

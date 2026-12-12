@@ -22,6 +22,7 @@ ERR_CANCEL_INSTEAD = "Cancel this greeter instead."
 ERR_CANCELLED = "A cancelled greeter can't be changed."
 ERR_ALREADY_CANCELLED = "This greeter is already cancelled."
 ERR_TRIP_LEVEL = "A trip's greeters are changed in the trip editor."
+ERR_HAS_BILL = "A greeter with a vendor bill can't be removed."
 
 
 class GreeterRefused(ValueError):
@@ -36,6 +37,12 @@ def replace_trip_greeters(trip: Reservation, rows: list[dict], *, user=None) -> 
     `created_at` keep saying who first added it), a row without one is new, and a greeter
     left out is removed. Refreshes the trip's stored `extras_total` once."""
     existing = {g.pk: g for g in Greeter.objects.filter(reservation=trip)}
+    posted = {row["id"] for row in rows if row.get("id") is not None}
+    leaving = [pk for pk in existing if pk not in posted]
+    if leaving and Greeter.objects.filter(pk__in=leaving, payable__isnull=False).exists():
+        from .drafts import DraftError
+
+        raise DraftError(ERR_HAS_BILL)
     kept: list[Greeter] = []
     for row in rows:
         greeter = existing.pop(row["id"], None) if row.get("id") is not None else None
@@ -163,6 +170,8 @@ def remove_greeter(greeter: Greeter, *, user=None) -> None:
     lead = greeter.lead
     if lead.status in (Lead.Status.ENGAGED, Lead.Status.BOOKED) or order_took_money(lead):
         raise GreeterRefused(ERR_CANCEL_INSTEAD)
+    if Greeter.objects.filter(pk=greeter.pk, payable__isnull=False).exists():
+        raise GreeterRefused(ERR_HAS_BILL)
     greeter.delete()
     _refresh_deposit_basis(lead)
 

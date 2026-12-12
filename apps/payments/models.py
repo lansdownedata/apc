@@ -354,13 +354,16 @@ class JournalLine(TimeStampedModel):
 
 
 class AffiliatePayable(QboSyncedModel, TimeStampedModel):
-    """What we owe an affiliate for one farmed-out trip (APC-61). Record only — no money
-    moves from here, and paying it in LimoAnywhere stays manual.
+    """What we owe a vendor for one farmed-out trip (APC-61) or one greeter (spec
+    2026-12-11, "Greeter pay"). Record only — no money moves from here.
 
-    One per confirmed farmed-out assignment, created when the order enters review
-    (`payables.ensure_payables`). `expected_amount` tracks the trip review until the
-    payable is approved, then stays as it was. Approving accrues the *invoice* amount;
-    marking it paid clears that accrual (see `payables`).
+    Exactly one of `assignment` / `greeter` is set. One per confirmed farmed-out assignment,
+    created when the order enters review (`payables.ensure_payables`), or per paid greeter
+    once its job is done (`payables.ensure_greeter_payables`). Read the vendor, trip and
+    order through `vendor` / `trip` / `lead`, never through `assignment`. `expected_amount`
+    tracks the trip review (a greeter's pay) until the payable is approved, then stays as
+    it was. Approving accrues the *invoice* amount; marking it paid clears that accrual
+    (see `payables`).
     """
 
     class Status(models.TextChoices):
@@ -382,7 +385,18 @@ class AffiliatePayable(QboSyncedModel, TimeStampedModel):
     }
 
     assignment = models.OneToOneField(
-        "dispatch.Assignment", related_name="payable", on_delete=models.PROTECT
+        "dispatch.Assignment",
+        related_name="payable",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+    )
+    greeter = models.OneToOneField(
+        "reservations.Greeter",
+        related_name="payable",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
     )
     expected_amount = MoneyField()
     invoice_number = models.CharField(max_length=64, blank=True)
@@ -433,9 +447,30 @@ class AffiliatePayable(QboSyncedModel, TimeStampedModel):
 
     class Meta(TimeStampedModel.Meta):
         indexes = [models.Index(fields=["status"])]
+        constraints = [
+            models.CheckConstraint(
+                name="payable_assignment_or_greeter",
+                condition=models.Q(assignment__isnull=False, greeter__isnull=True)
+                | models.Q(assignment__isnull=True, greeter__isnull=False),
+            ),
+        ]
 
     def __str__(self) -> str:
-        return f"Payable · {self.assignment}"
+        return f"Payable · {self.assignment or self.greeter}"
+
+    @property
+    def vendor(self):
+        """Who is owed: the greeter's vendor, or the farm-out's."""
+        return self.greeter.vendor if self.greeter_id else self.assignment.vendor
+
+    @property
+    def trip(self):
+        """The trip it is for; None for an order-level greeter."""
+        return self.greeter.reservation if self.greeter_id else self.assignment.reservation
+
+    @property
+    def lead(self):
+        return self.greeter.lead if self.greeter_id else self.assignment.reservation.lead
 
     @property
     def variance(self) -> Decimal | None:

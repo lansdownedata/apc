@@ -1102,21 +1102,25 @@ def quickbooks_settings(request: HttpRequest) -> HttpResponse:
 
 
 def _qbo_accounts_context() -> dict:
-    """APC-74: the two account choices for affiliate bills, offered from the cached chart of
-    accounts. A choice that's no longer an active account of this company reads as unset."""
+    """APC-74: the account choices for affiliate and greeter bills, offered from the cached
+    chart of accounts. A choice that's no longer an active account of this company reads as
+    unset."""
     from apps.billing.models import QboAccountMapping
     from apps.payments import qbo_bills
 
     config = QboAccountMapping.load()
     expense = config.expense_account_id if qbo_bills.expense_account_ref() else ""
     payment = config.payment_account_id if qbo_bills.payment_account_ref() else ""
+    greeter = config.greeter_expense_account_id if qbo_bills.greeter_expense_account_ref() else ""
     return {
         "expense_choices": qbo_bills.expense_choices(),
         "payment_choices": qbo_bills.payment_choices(),
         "expense_selected": expense,
         "payment_selected": payment,
+        "greeter_expense_selected": greeter,
         "bills_from": config.bills_from,
         "accounts_unset": not (expense and payment and config.bills_from),
+        "greeter_account_unset": not greeter,
     }
 
 
@@ -1150,9 +1154,9 @@ def _qbo_customer_docs_context() -> dict:
 @owner_admin_required
 @require_POST
 def quickbooks_accounts(request: HttpRequest) -> HttpResponse:
-    """Save which accounts affiliate bills post to and pay from, and the approval date they
-    start from. Only an active account of the right kind in the connected company is accepted;
-    anything else (or a date that doesn't parse) is left unset."""
+    """Save which accounts affiliate and greeter bills post to and pay from, and the approval
+    date they start from. Only an active account of the right kind in the connected company
+    is accepted; anything else (or a date that doesn't parse) is left unset."""
     from django.utils.dateparse import parse_date
 
     from apps.billing.models import QboAccount, QboAccountMapping
@@ -1166,7 +1170,9 @@ def quickbooks_accounts(request: HttpRequest) -> HttpResponse:
         return QboAccount.objects.get(pk=raw) if raw in allowed else None
 
     config = QboAccountMapping.load()
-    config.expense_account = pick("expense_account", qbo_bills.expense_choices())
+    expense_choices = qbo_bills.expense_choices()
+    config.expense_account = pick("expense_account", expense_choices)
+    config.greeter_expense_account = pick("greeter_expense_account", expense_choices)
     config.payment_account = pick("payment_account", qbo_bills.payment_choices())
     config.bills_from = parse_date(request.POST.get("bills_from", "").strip() or "") or None
     config.save()

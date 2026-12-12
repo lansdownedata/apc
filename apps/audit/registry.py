@@ -155,30 +155,32 @@ def _lead_contact_label(row: Model) -> str:
 
 
 def _payable_parents(payable: Model) -> dict:
-    """Trip, order and vendor through the assignment: one query when it is not loaded."""
-    field = payable._meta.get_field("assignment")
+    """Trip, order and vendor through the greeter or the assignment, whichever is set: one
+    query when it is not loaded. An order-level greeter's has no trip."""
+    greeter = payable.greeter_id is not None
+    field = payable._meta.get_field("greeter" if greeter else "assignment")
+    lead_path = "lead_id" if greeter else "reservation__lead_id"
     if field.is_cached(payable):
-        assignment = field.get_cached_value(payable)
-        if assignment is None:
+        source = field.get_cached_value(payable)
+        if source is None:
             return {}
-        reservation_id, vendor_id = assignment.reservation_id, assignment.vendor_id
-        lead_id = _through(assignment, "reservation__lead_id")
-    elif payable.assignment_id is None:
+        reservation_id, vendor_id = source.reservation_id, source.vendor_id
+        lead_id = _through(source, lead_path)
+    elif getattr(payable, field.attname) is None:
         return {}
     else:
         row = (
-            field.related_model._base_manager.filter(pk=payable.assignment_id)
-            .values_list("reservation_id", "vendor_id", "reservation__lead_id")
+            field.related_model._base_manager.filter(pk=getattr(payable, field.attname))
+            .values_list("reservation_id", "vendor_id", lead_path)
             .first()
         )
         if row is None:
             return {}
         reservation_id, vendor_id, lead_id = row
-    return {
-        "trip_id": reservation_id,
-        "order_id": lead_id,
-        "profile": _profile("vendor", vendor_id),
-    }
+    parents = {"order_id": lead_id, "profile": _profile("vendor", vendor_id)}
+    if reservation_id is not None:
+        parents["trip_id"] = reservation_id
+    return parents
 
 
 def _invoice_contact(invoice: Model) -> str | None:

@@ -205,7 +205,8 @@ def charge_due_balances() -> int:
 
 def recognize_due_revenue() -> int:
     """Recognize each earned, past-pickup, still-deferred trip's revenue (spec §5), then
-    each order-level greeter's whose date has passed (`_recognize_due_greeters`)."""
+    each order-level greeter's whose date has passed (`_recognize_due_greeters`), and make
+    those greeters' payables (`_ensure_greeter_payables`). Returns how many were recognised."""
     today = timezone.localdate()
     due = Reservation.objects.filter(
         pickup_date__lt=today,
@@ -219,7 +220,9 @@ def recognize_due_revenue() -> int:
     for reservation in due:
         ledger.recognize_reservation(reservation)
         count += 1
-    return count + _recognize_due_greeters()
+    count += _recognize_due_greeters()
+    _ensure_greeter_payables()
+    return count
 
 
 def _recognize_due_greeters() -> int:
@@ -246,6 +249,37 @@ def _recognize_due_greeters() -> int:
             ledger.recognize_greeter(greeter)
             count += 1
     return count
+
+
+def _ensure_greeter_payables() -> None:
+    """Make the payable of each booked order's own greeter whose date has passed, in the
+    same pass that recognises its revenue (spec 2026-12-11, "Greeter pay"), whether or not
+    recognition posted anything: a free greeter or one paid outside still has a vendor to
+    pay. `payables.ensure_greeter_payables` decides each greeter; this only finds the
+    orders, and one failing never stops the rest."""
+    from apps.leads.models import Lead
+
+    from . import payables
+
+    lead_ids = (
+        Greeter.objects.filter(
+            reservation__isnull=True,
+            service_date__lt=timezone.localdate(timezone=_FURTHEST_AHEAD_ZONE),
+            vendor__isnull=False,
+            pay_amount__gt=0,
+            payable__isnull=True,
+            lead__status=Lead.Status.BOOKED,
+        )
+        .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
+        .exclude(lead__imported_history=True)
+        .values_list("lead_id", flat=True)
+        .distinct()
+    )
+    for lead in Lead.objects.filter(pk__in=list(lead_ids)).order_by("pk"):
+        try:
+            payables.ensure_greeter_payables(lead)
+        except Exception:  # noqa: BLE001 - one bad order must not stop the run
+            logger.exception("greeter payables for order %s failed", lead.pk)
 
 
 def reconcile_open_charges(now=None) -> int:

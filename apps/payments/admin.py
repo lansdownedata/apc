@@ -107,12 +107,20 @@ class AffiliatePayableAdmin(admin.ModelAdmin):
     trip review (`payables`), never by editing a status here."""
 
     form = AffiliatePayableAdminForm
-    list_display = ("assignment", "status", "expected_amount", "invoice_amount", "paid_at")
+    list_display = (
+        "assignment",
+        "greeter",
+        "status",
+        "expected_amount",
+        "invoice_amount",
+        "paid_at",
+    )
     list_filter = ("status", "paid_method")
-    search_fields = ("invoice_number", "assignment__vendor__name")
-    list_select_related = ("assignment__vendor", "assignment__reservation")
+    search_fields = ("invoice_number", "assignment__vendor__name", "greeter__vendor__name")
+    list_select_related = ("assignment__vendor", "assignment__reservation", "greeter")
     readonly_fields = (
         "assignment",
+        "greeter",
         "status",
         "expected_amount",
         "approved_by",
