@@ -2230,7 +2230,13 @@ def test_price_box_shows_gratuity_and_extras_between_vendor_pay_and_you_keep():
     src = EDITOR.read_text()
     vendor = src.index("Vendor pay")
     keep = src.index("You keep")
-    label = src.index("Gratuity and extras (passed through)")
+    label = src.index("Gratuity, extras and greeters (passed through)")
     assert vendor < label < keep
-    assert 'x-show="resGratuity(draft) + resExtras(draft) > 0"' in src[vendor:label]
-    assert 'x-text="money2(resGratuity(draft) + resExtras(draft))"' in src[label:keep]
+    assert (
+        'x-show="resGratuity(draft) + resExtras(draft) + resGreeters(draft) > 0"'
+        in src[vendor:label]
+    )
+    assert (
+        'x-text="money2(resGratuity(draft) + resExtras(draft) + resGreeters(draft))"'
+        in src[label:keep]
+    )
