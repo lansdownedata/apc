@@ -1202,6 +1202,8 @@ class Greeter(TimeStampedModel):
                     cancelled_at__isnull=True,
                     cancel_refund=0,
                     paid_outside_amount=0,
+                    recognized_at__isnull=True,
+                    recognized_amount=0,
                 ),
             ),
         ]

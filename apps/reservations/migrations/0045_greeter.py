@@ -50,7 +50,7 @@ class Migration(migrations.Migration):
             ],
             options={
                 'ordering': ('pk',),
-                'constraints': [models.CheckConstraint(condition=models.Q(('reservation__isnull', True), models.Q(('booked_total', 0), ('cancel_refund', 0), ('cancelled_at__isnull', True), ('paid_outside_amount', 0), ('revenue_status', 'deferred'), ('service_date__isnull', True), ('start_time__isnull', True), ('timezone', '')), _connector='OR'), name='greeter_order_fields_only_on_order')],
+                'constraints': [models.CheckConstraint(condition=models.Q(('reservation__isnull', True), models.Q(('booked_total', 0), ('cancel_refund', 0), ('cancelled_at__isnull', True), ('paid_outside_amount', 0), ('recognized_amount', 0), ('recognized_at__isnull', True), ('revenue_status', 'deferred'), ('service_date__isnull', True), ('start_time__isnull', True), ('timezone', '')), _connector='OR'), name='greeter_order_fields_only_on_order')],
             },
         ),
     ]

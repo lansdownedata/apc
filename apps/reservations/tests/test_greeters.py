@@ -1,5 +1,6 @@
 """The Greeter add-on's model and what it does to a trip's total."""
 
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 
 import pytest
@@ -72,7 +73,7 @@ def test_skip_refresh_leaves_the_stored_total_alone():
     assert trip.extras_total == Decimal("0.00")
 
 
-def test_a_credit_beyond_the_trip_does_not_hide_the_greeter_in_extras():
+def test_extras_total_is_the_signed_sum_of_a_credit_and_a_greeter():
     trip = ReservationFactory()
     TripExtraFactory(reservation=trip, kind="credit", amount=Decimal("30"))
     GreeterFactory(reservation=trip, lead=trip.lead, amount=Decimal("50"))
@@ -80,10 +81,25 @@ def test_a_credit_beyond_the_trip_does_not_hide_the_greeter_in_extras():
     assert trip.extras_total == Decimal("20.00")
 
 
-def test_order_level_only_fields_must_be_blank_on_a_trip_greeter():
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("service_date", date(2026, 12, 20)),
+        ("start_time", time(9, 30)),
+        ("timezone", "America/New_York"),
+        ("booked_total", Decimal("10.00")),
+        ("revenue_status", "recognized"),
+        ("recognized_at", datetime(2026, 12, 20, tzinfo=UTC)),
+        ("recognized_amount", Decimal("10.00")),
+        ("cancelled_at", datetime(2026, 12, 20, tzinfo=UTC)),
+        ("cancel_refund", Decimal("10.00")),
+        ("paid_outside_amount", Decimal("10.00")),
+    ],
+)
+def test_order_level_only_fields_must_be_blank_on_a_trip_greeter(field, value):
     trip = ReservationFactory()
     with pytest.raises(IntegrityError), transaction.atomic():
-        GreeterFactory(reservation=trip, lead=trip.lead, service_date="2026-12-20")
+        GreeterFactory(reservation=trip, lead=trip.lead, **{field: value})
 
 
 def test_the_check_allows_the_same_fields_on_an_order_level_greeter():
