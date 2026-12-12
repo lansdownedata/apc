@@ -2216,3 +2216,10 @@ def test_the_minimum_note_says_hour_for_one_and_hours_otherwise():
     assert "</span> hrs" not in editor
     phrase = "x-text=\"billedHours(draft) + (billedHours(draft) == 1 ? ' hour' : ' hours')\""
     assert editor.count(phrase) == 2
+
+
+@pytest.mark.parametrize("field_id", ["f-res-vehicle", "f-res-airline"])
+def test_vehicle_and_airline_dropdowns_escape_the_modal(client, agent, field_id):
+    editor = _editor_html(client, agent)
+    tag = editor[editor.rindex("<select", 0, editor.index(f'id="{field_id}"')) :].split(">", 1)[0]
+    assert "data-dropdown-body" in tag
