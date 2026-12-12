@@ -971,7 +971,12 @@ def _attach(ctx: _Context, row: dict) -> tuple[Lead, Greeter, dict, dict] | str:
             update_fields=["awaiting_billing_account", "outside_invoice_number", "updated_at"]
         )
     set_paid_outside(lead, lead.paid_outside_amount + paid)
-    kept = {"paid": str(paid), "owed": owed, "invoice": row["invoice"] if owed else ""}
+    kept = {
+        "lead": lead.pk,
+        "paid": str(paid),
+        "owed": owed,
+        "invoice": row["invoice"] if owed else "",
+    }
     return lead, greeter, kept, before
 
 
@@ -1012,9 +1017,10 @@ UNDO_PROCESSED = "A trip from this import has been processed, so it can't be und
 UNDO_MESSAGED = "A message went out for an order from this import, so it can't be undone."
 UNDO_CHANGED = "An order from this import was changed since, so it can't be undone."
 UNDO_ATTACHED_PAID = "An order this import added a greeter to has a payment, so it can't be undone."
-UNDO_ADDED_SINCE = (
-    "A greeter was added to this order after this import. "
-    "Remove it, or undo that later import, first."
+UNDO_LATER_IMPORT = "Undo the later import first."
+UNDO_CHANGED_BY_HAND = (
+    "This order was changed after this import, so the import can't be undone. "
+    "Cancel the greeter on the order instead."
 )
 UNDO_GREETER_CHANGED = "A greeter from this import was changed since, so it can't be undone."
 UNDO_GREETER_BOOKED = "A greeter from this import has its revenue booked, so it can't be undone."
@@ -1033,36 +1039,67 @@ def _attached(run: ImportRun, lead_ids: list[int]):
     return Greeter.objects.filter(imported_run=run).exclude(lead_id__in=lead_ids)
 
 
+def _attached_orders(run: ImportRun, lead_ids: list[int]) -> list[Lead]:
+    """The orders `run` attached greeters to that still exist (not its own), locked."""
+    snapshots = run.lookups.get("attached", {}).get("orders", {})
+    return list(
+        Lead.objects.select_for_update()
+        .filter(pk__in=[int(pk) for pk in snapshots])
+        .exclude(pk__in=lead_ids)
+        .order_by("pk")
+    )
+
+
+def _claimants_refusal(run: ImportRun, lead: Lead) -> str:
+    """Undo only ever puts an order back exactly as it was, so its trips and greeters must
+    be the ones it had then plus this run's. Extra greeters that all come from later LA
+    imports still applied: undo those first. Anything else added, removed or replaced: the
+    order was changed by hand and this run can't come off it."""
+    attached = run.lookups["attached"]
+    expected = set(attached["orders"][str(lead.pk)]["shares"])
+    expected |= {f"g{pk}" for pk, kept in attached["greeters"].items() if kept["lead"] == lead.pk}
+    now = {_claimant_key(r) for r in _claimants(lead)}
+    extra, missing = now - expected, expected - now
+    if not extra and not missing:
+        return ""
+    later = Greeter.objects.filter(
+        pk__in=[int(key[1:]) for key in extra if key.startswith("g")],
+        imported_run__screen=ImportRun.Screen.LA_TRIPS,
+        imported_run__status__in=(ImportRun.Status.APPLIED, ImportRun.Status.APPLYING),
+        imported_run__pk__gt=run.pk,
+    ).count()
+    if not missing and later == len(extra):
+        return UNDO_LATER_IMPORT
+    return UNDO_CHANGED_BY_HAND
+
+
 def _attach_refusal(run: ImportRun, lead_ids: list[int]) -> str:
     """Why the greeters `run` attached to other orders can't come off again: their order
-    took a payment (it may have paid for them); a greeter joined the order since (by hand or
-    a later import), so its LimoAnywhere shares can't go back exactly; they or the order's
-    figure changed since; their revenue was booked; or one has a vendor bill of its own
-    beyond the one the import closed as paid. The orders are locked first, so the checks
-    and the detach that follows read the same rows."""
+    took a payment (it may have paid for them); its trips and greeters are no longer the
+    ones it had plus this run's (`_claimants_refusal`), so its LimoAnywhere shares can't go
+    back exactly; they or the order's figure changed since; their revenue was booked; or
+    one has a vendor bill of its own beyond the one the import closed as paid. The orders
+    are locked first, so the checks and the detach that follows read the same rows."""
     from django.contrib.contenttypes.models import ContentType
 
     from apps.audit.models import AuditEntry
     from apps.payments.models import Charge, PaymentPlan
 
+    orders = _attached_orders(run, lead_ids)
+    if not orders:
+        return ""
+    order_ids = [lead.pk for lead in orders]
     greeters = _attached(run, lead_ids)
     greeter_ids = list(greeters.values_list("pk", flat=True))
-    if not greeter_ids:
-        return ""
-    order_ids = set(greeters.values_list("lead_id", flat=True))
-    orders = list(Lead.objects.select_for_update().filter(pk__in=order_ids).order_by("pk"))
     if (
         PaymentPlan.objects.filter(lead_id__in=order_ids).exists()
         or Charge.objects.filter(reservation__lead_id__in=order_ids).exists()
     ):
         return UNDO_ATTACHED_PAID
-    snapshots = run.lookups.get("attached", {}).get("orders", {})
-    ours = {f"g{pk}" for pk in greeter_ids}
     for lead in orders:
-        then = set(snapshots.get(str(lead.pk), {}).get("shares", {}))
-        now = {_claimant_key(r) for r in _claimants(lead)}
-        if now != then | (now & ours):
-            return UNDO_ADDED_SINCE
+        refusal = _claimants_refusal(run, lead)
+        if refusal:
+            return refusal
     others = AuditEntry.objects.exclude(cid__in=_la_cids())
     if (
         others.filter(
@@ -1112,6 +1149,9 @@ def _undo_refusal(run: ImportRun, lead_ids: list[int], trip_ids: list[int]) -> s
     outside = AuditEntry.objects.filter(order_id__in=lead_ids).exclude(cid__in=_la_cids())
     if added.exists() or outside.exists():
         return UNDO_CHANGED
+    # An undo that stopped part way has already taken its greeters off other orders.
+    if run.status == ImportRun.Status.UNDOING:
+        return ""
     return _attach_refusal(run, lead_ids)
 
 
@@ -1206,15 +1246,14 @@ def _detach_greeters(run: ImportRun, lead_ids: list[int]) -> None:
     """Take the greeters `run` attached to other orders off them: each greeter (and the
     payable the import closed as paid) goes, its order's LimoAnywhere money goes back as it
     was (`_put_back`), and its billing flags follow what still owes (`_billing_flags`)."""
-    greeters = list(_attached(run, lead_ids))
-    if not greeters:
+    orders = _attached_orders(run, lead_ids)
+    if not orders:
         return
-    attached = run.lookups.get("attached", {"greeters": {}, "orders": {}})
-    order_ids = sorted({greeter.lead_id for greeter in greeters})
-    for greeter in greeters:
+    attached = run.lookups["attached"]
+    for greeter in _attached(run, lead_ids):
         AffiliatePayable.objects.filter(greeter=greeter).delete()
         greeter.delete()
-    for lead in Lead.objects.select_for_update().filter(pk__in=order_ids).order_by("pk"):
+    for lead in orders:
         snapshot = attached["orders"][str(lead.pk)]
         _put_back(lead, snapshot)
         _billing_flags(lead, snapshot["base"])
@@ -1259,12 +1298,14 @@ def undo_batch(run_pk: int, *, user, budget: float = BUDGET_SECONDS, max_orders:
         refusal = _undo_refusal(run, lead_ids, trip_ids)
         if refusal:
             raise ApplyRefused(refusal)
+        resuming = run.status == ImportRun.Status.UNDOING
         run.status = ImportRun.Status.UNDOING
         done = 0
         with audit_context(
             actor=user, source=f"undo import: {run.filename}", cid=f"import-{run.pk}"
         ):
-            _detach_greeters(run, lead_ids)
+            if not resuming:
+                _detach_greeters(run, lead_ids)
             while lead_ids and done < max_orders:
                 if done and time.monotonic() - started >= budget:
                     break

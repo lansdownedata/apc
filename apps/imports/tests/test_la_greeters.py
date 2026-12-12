@@ -318,17 +318,11 @@ def test_an_earlier_attaching_run_waits_for_the_later_one(user):
     first = run_of([greeter_pair("50008", 10, **UNPAID)], user)
     after_first = _shares(lead)
     second = run_of([greeter_pair("50009", 10, **UNPAID)], user)
+    after_both = _shares(lead)
     with pytest.raises(ApplyRefused) as refused:
         la_import.undo(first.pk, user=user)
-    assert (
-        str(refused.value)
-        == la_import.UNDO_ADDED_SINCE
-        == (
-            "A greeter was added to this order after this import. "
-            "Remove it, or undo that later import, first."
-        )
-    )
-    assert Greeter.objects.count() == 2
+    assert str(refused.value) == la_import.UNDO_LATER_IMPORT == "Undo the later import first."
+    assert Greeter.objects.count() == 2 and _shares(lead) == after_both
     la_import.undo(second.pk, user=user)
     assert _shares(lead) == after_first
     la_import.undo(first.pk, user=user)
@@ -336,16 +330,81 @@ def test_an_earlier_attaching_run_waits_for_the_later_one(user):
     assert original[1][f"r{Reservation.objects.get(la_confirmation='50002').pk}"] == TRIP
 
 
-def test_a_greeter_added_by_hand_blocks_undo_until_it_is_removed(user):
+CHANGED = (
+    "This order was changed after this import, so the import can't be undone. "
+    "Cancel the greeter on the order instead."
+)
+
+
+def _refused_and_untouched(run, user, lead) -> None:
+    before = (_shares(lead), Greeter.objects.count(), Reservation.objects.count())
+    with pytest.raises(ApplyRefused) as refused:
+        la_import.undo(run.pk, user=user)
+    assert str(refused.value) == la_import.UNDO_CHANGED_BY_HAND == CHANGED
+    assert (_shares(lead), Greeter.objects.count(), Reservation.objects.count()) == before
+    run.refresh_from_db()
+    assert run.status == ImportRun.Status.APPLIED
+
+
+def test_a_greeter_added_and_cancelled_by_hand_blocks_undo(user):
+    from apps.payments import services as payment_services
+    from apps.reservations import greeters as greeter_services
+
+    lead = _out_of_order(user)
+    attach = run_of([greeter_pair("50008", 10)], user)
+    by_hand = greeter_services.add_order_greeter(
+        lead, {"pricing": "fixed", "amount": "500", "firstName": "Ana"}, user=user
+    )
+    payment_services.cancel_order_greeter(lead, by_hand, user=user, refund=False, reason="x")
+    by_hand.refresh_from_db()
+    assert by_hand.cancelled_at is not None
+    _refused_and_untouched(attach, user, lead)
+
+
+def test_a_trip_deleted_by_hand_blocks_undo(user):
+    lead = _out_of_order(user)
+    attach = run_of([greeter_pair("50008", 10)], user)
+    Reservation.objects.get(la_confirmation="50002").delete()
+    _refused_and_untouched(attach, user, lead)
+
+
+def test_a_greeter_deleted_by_hand_blocks_undo(user):
+    lead = _out_of_order(user)
+    earlier = GreeterFactory(order_level=True, lead=lead, booked_total=Decimal("0.00"))
+    attach = run_of([greeter_pair("50008", 10)], user)
+    earlier.delete()
+    _refused_and_untouched(attach, user, lead)
+
+
+def test_a_cancelled_trip_still_restores_exactly(user):
     lead = _out_of_order(user)
     original = _shares(lead)
-    attach = run_of([greeter_pair("50008", 10)], user)
-    by_hand = GreeterFactory(order_level=True, lead=lead, booked_total=Decimal("500.00"))
-    with pytest.raises(ApplyRefused, match="added to this order after this import"):
-        la_import.undo(attach.pk, user=user)
-    by_hand.delete()
+    attach = run_of([greeter_pair("50008", 10, **UNPAID)], user)
+    late = Reservation.objects.get(la_confirmation="50002")
+    services.cancel_trips(lead, [late], user=user, reason="x")
+    late.refresh_from_db()
+    assert late.trip_status == Reservation.TripStatus.CANCELLED
     la_import.undo(attach.pk, user=user)
     assert _shares(lead) == original
+
+
+def test_an_undo_in_several_steps_takes_the_greeters_off_once(user):
+    run_of([trip_pair("50001", 10, **UNPAID), trip_pair("50002", 11)], user)
+    lead = Lead.objects.get()
+    original = _shares(lead)
+    both = run_of(
+        [
+            greeter_pair("50008", 10, **UNPAID),
+            trip_pair("50005", 40, **{"Billing Contact": "Riley Newcomer"}),
+            trip_pair("50006", 60, **{"Billing Contact": "Casey Other"}),
+        ],
+        user,
+    )
+    first = la_import.undo_batch(both.pk, user=user, max_orders=1)
+    assert first["done"] is False
+    assert la_import.undo_batch(both.pk, user=user, max_orders=1)["done"] is True
+    assert _shares(lead) == original
+    assert Lead.objects.count() == 1
 
 
 def test_undo_leaves_the_billing_flags_of_an_order_since_billed_to_an_account(user):
