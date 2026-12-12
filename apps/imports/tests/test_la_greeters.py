@@ -472,6 +472,70 @@ def test_undoing_an_attaching_run_puts_back_the_orders_billing_flags(user):
     assert lead.paid_outside_amount == TRIP
 
 
+def test_an_attaching_run_applied_after_an_earlier_one_is_the_later_import(user):
+    """Run `first` is previewed first (lower pk) but applied after `second`: "later" is the
+    order the runs were applied in, so `first` comes off before `second` can."""
+    lead = _out_of_order(user)
+    original = _shares(lead)
+    first = preview([greeter_pair("50008", 10, **UNPAID)], user=user)
+    second = run_of([greeter_pair("50009", 10, **UNPAID)], user)
+    after_second = _shares(lead)
+    first = apply_all(first, user)
+    assert first.pk < second.pk
+    after_both = _shares(lead)
+    with pytest.raises(ApplyRefused) as refused:
+        la_import.undo(second.pk, user=user)
+    assert str(refused.value) == la_import.UNDO_LATER_IMPORT
+    assert Greeter.objects.count() == 2 and _shares(lead) == after_both
+    la_import.undo(first.pk, user=user)
+    assert _shares(lead) == after_second
+    la_import.undo(second.pk, user=user)
+    assert _shares(lead) == original
+
+
+def _refused_as_invoiced(run, user) -> None:
+    """Undo refuses while the run's greeter is on an invoice, and changes nothing."""
+    from apps.billing.models import InvoiceLine
+
+    def everything():
+        leads = list(Lead.objects.order_by("pk"))
+        return (
+            [_shares(lead) for lead in leads],
+            list(Greeter.objects.order_by("pk").values_list("pk", "lead_id")),
+            list(Reservation.objects.order_by("pk").values_list("pk", flat=True)),
+            list(AffiliatePayable.objects.order_by("pk").values_list("pk", flat=True)),
+            list(InvoiceLine.objects.values_list("pk", "greeter_id")),
+        )
+
+    before = everything()
+    with pytest.raises(ApplyRefused) as refused:
+        la_import.undo(run.pk, user=user)
+    assert str(refused.value) == la_import.UNDO_INVOICED
+    assert everything() == before
+    run.refresh_from_db()
+    assert run.status == ImportRun.Status.APPLIED
+
+
+def test_undoing_the_original_run_is_refused_while_its_greeter_is_on_an_invoice(user):
+    from apps.billing.factories import InvoiceLineFactory
+
+    run = run_of([trip_pair("50001", 10), greeter_pair("50009", 10, **UNPAID)], user)
+    greeter = Greeter.objects.get(imported_run=run)
+    InvoiceLineFactory(reservation=None, greeter=greeter)
+    _refused_as_invoiced(run, user)
+
+
+def test_undoing_an_attaching_run_is_refused_while_its_greeter_is_on_an_invoice(user):
+    from apps.billing.factories import InvoiceLineFactory
+
+    run_of([trip_pair("50001", 10)], user)
+    attach = run_of([greeter_pair("50009", 10, **UNPAID)], user)
+    greeter = Greeter.objects.get(imported_run=attach)
+    assert greeter.lead.imported_run != attach
+    InvoiceLineFactory(reservation=None, greeter=greeter)
+    _refused_as_invoiced(attach, user)
+
+
 # ---- the paid-outside spread ---------------------------------------------------------
 
 

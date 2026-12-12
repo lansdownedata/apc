@@ -1063,12 +1063,16 @@ def _claimants_refusal(run: ImportRun, lead: Lead) -> str:
     extra, missing = now - expected, expected - now
     if not extra and not missing:
         return ""
-    later = Greeter.objects.filter(
-        pk__in=[int(key[1:]) for key in extra if key.startswith("g")],
-        imported_run__screen=ImportRun.Screen.LA_TRIPS,
-        imported_run__status__in=(ImportRun.Status.APPLIED, ImportRun.Status.APPLYING),
-        imported_run__pk__gt=run.pk,
-    ).count()
+    later = (
+        Greeter.objects.filter(
+            pk__in=[int(key[1:]) for key in extra if key.startswith("g")],
+            imported_run__isnull=False,
+            imported_run__screen=ImportRun.Screen.LA_TRIPS,
+            imported_run__status__in=(ImportRun.Status.APPLIED, ImportRun.Status.APPLYING),
+        )
+        .exclude(imported_run=run)
+        .count()
+    )
     if not missing and later == len(extra):
         return UNDO_LATER_IMPORT
     return UNDO_CHANGED_BY_HAND
@@ -1137,8 +1141,11 @@ def _undo_refusal(run: ImportRun, lead_ids: list[int], trip_ids: list[int]) -> s
         or Charge.objects.filter(reservation_id__in=trip_ids).exists()
     ):
         return UNDO_PAID
+    # Its trips, its orders' greeters, and the greeters it attached to other orders.
     if InvoiceLine.objects.filter(
-        Q(reservation_id__in=trip_ids) | Q(greeter__lead_id__in=lead_ids)
+        Q(reservation_id__in=trip_ids)
+        | Q(greeter__lead_id__in=lead_ids)
+        | Q(greeter__imported_run=run)
     ).exists():
         return UNDO_INVOICED
     if TripReview.objects.filter(reservation_id__in=trip_ids, processed_at__isnull=False).exists():
