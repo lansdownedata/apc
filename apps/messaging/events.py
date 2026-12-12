@@ -90,6 +90,7 @@ _REPEATS: dict[str, str] = {
     "all_trips_done": EVER,
     "card_charged": EVERY_TIME,
     "refund_issued": EVERY_TIME,
+    "greeter_assigned": EVERY_TIME,
 }
 
 

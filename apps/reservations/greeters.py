@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import date, datetime, time
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Prefetch
 from django.utils import timezone
@@ -68,6 +70,53 @@ def person_of(greeter: Greeter) -> dict | None:
         return None
     cell = {"tel": tel, "display": phone_display(tel)} if tel else None
     return {"name": greeter.person_name, "cell": cell}
+
+
+def info_of(greeter: Greeter) -> str:
+    """`Ana Diaz · (202) 555-0142`, the greeter as a message names them (`{greeter_info}`);
+    blank while there is no person to name, and once the greeter is cancelled."""
+    person = person_of(greeter)
+    if person is None:
+        return ""
+    cell = person["cell"]["display"] if person["cell"] else ""
+    return f"{person['name']} · {cell}" if person["name"] and cell else person["name"] or cell
+
+
+def _told(greeter: Greeter) -> tuple[str, str]:
+    """Who the customer would be told about: the name and mobile a change is judged on."""
+    return (greeter.person_name, greeter.mobile)
+
+
+def _service_date(greeter: Greeter) -> date | None:
+    """The day it meets: its own, or its trip's pickup day for a trip-level greeter."""
+    if greeter.reservation_id is not None:
+        return greeter.reservation.pickup_date
+    return greeter.service_date
+
+
+def announce(greeter: Greeter, before: tuple[str, str] | None) -> None:
+    """Tell the customer who their greeter is, when ``greeter`` has just been saved with a
+    person that differs from ``before`` (what `_told` read ahead of the change, None for a
+    new greeter). Only a booked order's live greeter, never an imported history or GNet
+    farm-in order's, and never one whose day has passed in its zone. Saving the same name
+    and mobile again, or editing notes, price, pay, date or time, tells no one. The message
+    is queued with the save and goes out once it commits (`events.emit`)."""
+    from apps.leads.models import Lead
+    from apps.messaging import events
+
+    lead = greeter.lead
+    if lead.status != Lead.Status.BOOKED or lead.imported_history or lead.farm_in is not None:
+        return
+    info = info_of(greeter)
+    if not info or _told(greeter) == (before or ("", "")):
+        return
+    day = _service_date(greeter)
+    zone = greeter.zone
+    if greeter.reservation_id is not None:
+        zone = ZoneInfo(greeter.reservation.pickup_timezone or settings.TIME_ZONE)
+    if day is None or day < timezone.now().astimezone(zone).date():
+        return
+    events.emit("greeter_assigned", lead, values={"greeter_info": info})
 
 
 class GreeterRefused(ValueError):
@@ -160,8 +209,10 @@ def replace_trip_greeters(trip: Reservation, rows: list[dict], *, user=None) -> 
     if leaving and any(bill_of(existing[pk]) is not None for pk in leaving):
         raise DraftError(ERR_HAS_BILL)
     kept: list[Greeter] = []
+    told: dict[int, tuple[str, str] | None] = {}
     for number, row in enumerate(rows, start=1):
         greeter = existing.pop(row["id"], None) if row.get("id") is not None else None
+        before = _told(greeter) if greeter is not None else None
         if greeter is None:
             greeter = Greeter(reservation=trip, lead_id=trip.lead_id, created_by=user)
         refused = pay_refusal(greeter, row, who=f"Greeter {number}")
@@ -188,9 +239,12 @@ def replace_trip_greeters(trip: Reservation, rows: list[dict], *, user=None) -> 
         greeter.save(skip_refresh=True)
         _settle_bill(greeter)
         kept.append(greeter)
+        told[greeter.pk] = before
     for gone in existing.values():
         gone.delete()
     trip.refresh_extras_total()
+    for greeter in kept:
+        announce(greeter, told[greeter.pk])
     return kept
 
 
@@ -258,6 +312,7 @@ def add_order_greeter(lead, data: dict, *, user=None) -> Greeter:
         raise GreeterRefused(refused)
     greeter.save()
     _refresh_deposit_basis(lead)
+    announce(greeter, None)
     return greeter
 
 
@@ -282,6 +337,7 @@ def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
     refused = pay_refusal(greeter, row, who="This greeter")
     if refused:
         raise GreeterRefused(refused)
+    before = _told(greeter)
     for field, value in row.items():
         setattr(greeter, field, value)
     refused = payee_refusal(greeter, who="This greeter")
@@ -290,6 +346,7 @@ def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
     greeter.save()
     _settle_bill(greeter)
     _refresh_deposit_basis(greeter.lead)
+    announce(greeter, before)
     return greeter
 
 

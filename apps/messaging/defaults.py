@@ -140,6 +140,17 @@ _ROWS: dict[str, tuple] = {
         (),
         False,
     ),
+    # Draft copy (greeter add-on, 2026-12-12): switched off until the client supplies wording.
+    # Goes to the people the driver-details messages go to.
+    "greeter_assigned": (
+        "Greeter assigned",
+        "trip_day",
+        "greeter_assigned",
+        (0, "minutes"),
+        _DRIVER_PEOPLE,
+        (),
+        False,
+    ),
     "order_auth_expired": (
         "Deposit hold released",
         "booking_payments",

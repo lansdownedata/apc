@@ -70,6 +70,8 @@ DRIVER = "driver"
 _ORDER_FIELDS = frozenset({"Customer", "Order", "Payment", "Links", "Company"})
 _TRIP_FIELDS = _ORDER_FIELDS | {"Trip"}
 _DRIVER_FIELDS = _TRIP_FIELDS | {"Driver"}
+# The driver-details messages may also name the day's greeter (`rules.greeter_info`).
+_DRIVER_MESSAGE_FIELDS = _DRIVER_FIELDS | {"Greeter"}
 _AFFILIATE_FIELDS = frozenset({"Trip", "Affiliate", "Payout", "Links", "Company"})
 
 # Who may hear about an order or a trip, unless the trigger says otherwise.
@@ -98,7 +100,7 @@ _ALL: tuple[Trigger, ...] = (
         "date",
         "trip",
         _PEOPLE,
-        _DRIVER_FIELDS,
+        _DRIVER_MESSAGE_FIELDS,
         waits_for="dispatched_with_driver",
         combine=True,
         anchor=_pickup,
@@ -173,6 +175,17 @@ _ALL: tuple[Trigger, ...] = (
         _PEOPLE,
         _ORDER_FIELDS | {"Card", "Refund"},
     ),
+    # A booked order's greeter got a person, or a new name or mobile (`greeters`). The
+    # event hands over who (`TouchPoint.values`), so it holds for an order-level greeter
+    # as well as a trip's.
+    _t(
+        "greeter_assigned",
+        "Greeter assigned",
+        "event",
+        "order",
+        _PEOPLE,
+        _ORDER_FIELDS | {"Greeter"},
+    ),
     # Events, trip level
     _t(
         "affiliate_accepted",
@@ -185,7 +198,7 @@ _ALL: tuple[Trigger, ...] = (
     _t("status_dispatched", "Status: Dispatched", "event", "trip", _PEOPLE, _DRIVER_FIELDS),
     _t("status_on_the_way", "Status: On the way", "event", "trip", _PEOPLE, _DRIVER_FIELDS),
     _t("status_arrived", "Status: Arrived", "event", "trip", _PEOPLE, _DRIVER_FIELDS),
-    _t("driver_changed", "Driver details change", "event", "trip", _PEOPLE, _DRIVER_FIELDS),
+    _t("driver_changed", "Driver details change", "event", "trip", _PEOPLE, _DRIVER_MESSAGE_FIELDS),
     _t(
         "trip_cancelled",
         "Trip cancelled",

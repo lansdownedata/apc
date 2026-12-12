@@ -567,6 +567,26 @@ TEMPLATES: dict[str, TouchPointTemplate] = {
             "{trip_payment_status} Questions? Call {company_phone}."
         ),
     ),
+    # DRAFT COPY (greeter add-on, 2026-12-12) until the client supplies the wording; the row
+    # ships switched off. `{greeter_info}` is the greeter who triggered it, name and mobile
+    # (`TouchPoint.values`).
+    "greeter_assigned": TouchPointTemplate(
+        kind="greeter_assigned",
+        anchor="triggered",
+        offset=timedelta(0),
+        channels=("email", "sms"),
+        subject="Your greeter — {quote_no}",
+        email_body=(
+            "{first_name},\n\n"
+            "Your greeter for reservation {quote_no} is {greeter_info}.\n\n"
+            "If you have a question, call us at {company_phone}.\n\n"
+            "{company_name}"
+        ),
+        sms_body=(
+            "{first_name}, it's {company_name}. Your greeter for reservation {quote_no} is "
+            "{greeter_info}. Questions? Call {company_phone}."
+        ),
+    ),
 }
 
 
@@ -812,7 +832,7 @@ def build_context(lead, reservation=None) -> dict[str, str]:
 
 
 # The values a money event hands over (`fields._EVENT_GROUPS`), kept on its queued row.
-_EVENT_KEYS = ("card_label", "amount_charged", "charged_on", "amount_refunded")
+_EVENT_KEYS = ("card_label", "amount_charged", "charged_on", "amount_refunded", "greeter_info")
 
 
 # The values and generated parts a staff click hands over (`fields._GROUPS`, the click

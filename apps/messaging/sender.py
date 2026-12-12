@@ -362,6 +362,7 @@ def context(
         rules.fill_links(tp, row, ctx, settings.PUBLIC_BASE_URL or "")
         rules.fill_payment_status(tp.lead, row, ctx)
         rules.fill_trip_payment_status(tp, row, ctx)
+        rules.fill_greeter_info(tp, row, ctx)
         ctx.update(tp.values or {})
     ctx.update(extra or {})
     return ctx
