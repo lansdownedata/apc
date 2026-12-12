@@ -318,3 +318,36 @@ def test_the_type_menu_sits_above_the_editor():
     assert ".stop-menu" in css
     rule = css[css.index("body > .stop-menu") :]
     assert "position: fixed" in rule[: rule.index("}")]
+
+
+# --- greeters in the editor (greeter add-on, Task 3) -------------------------------------
+
+
+def test_the_editor_has_a_greeter_block_under_the_extras():
+    start = EDITOR.index("data-greeters")
+    block = EDITOR[start : EDITOR.index("Subtotal", start)]
+    assert EDITOR.index("addExtra(kind)") < start
+    assert "<select" not in block
+    assert "<phone-input" in block
+    assert "data-add-greeter" in block
+
+
+def test_the_greeter_total_mirror_and_remove_confirm():
+    assert "greeterTotal(g) {" in APP_JS
+    body = APP_JS[APP_JS.index("resTotal(r) {") :][:300]
+    assert "this.resGreeters(r)" in body
+    remove = APP_JS[APP_JS.index("removeGreeter(i) {") :][:600]
+    assert 'Alpine.store("modal").confirm' in remove
+    assert "this.draft.greeters" in APP_JS
+
+
+def test_the_editor_context_carries_greeters(rf):
+    from apps.reservations.editor import editor_context
+    from apps.reservations.factories import GreeterFactory
+
+    trip = ReservationFactory()
+    GreeterFactory(reservation=trip, lead=trip.lead, first_name="Ana")
+
+    ctx = editor_context(rf.get("/"), trip.lead, [trip])
+
+    assert ctx["reservations_json"][0]["greeters"][0]["firstName"] == "Ana"

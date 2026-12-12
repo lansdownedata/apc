@@ -250,3 +250,199 @@ def test_editor_payload_carries_greeters_zero_dollar_included():
     assert (row["firstName"], row["lastName"], row["email"]) == ("Ana", "Ruiz", "a@example.com")
     assert row["mobile"] == "(202) 555-0143"
     assert {"rate", "hours", "notes"} <= row.keys()
+
+
+# --- editing greeters in the trip editor (Task 3) ----------------------------------------
+
+
+def _row(**over):
+    base = {
+        "id": None,
+        "pricing": "fixed",
+        "amount": 120,
+        "rate": 0,
+        "hours": 0,
+        "firstName": "Ana",
+        "lastName": "Diaz",
+        "email": "",
+        "mobile": "",
+        "notes": "",
+    }
+    base.update(over)
+    return base
+
+
+def _parse(*rows):
+    from apps.reservations import drafts
+
+    return drafts._greeters(list(rows))
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        _row(pricing="weekly"),
+        _row(amount=-1),
+        _row(pricing="hourly", rate=-5, hours=2),
+        _row(pricing="hourly", rate=50, hours=0),
+        _row(pricing="hourly", rate=50, hours=-1),
+        _row(email="not-an-email"),
+        _row(mobile="12"),
+    ],
+    ids=[
+        "pricing",
+        "negative-amount",
+        "negative-rate",
+        "hours-zero",
+        "hours-negative",
+        "email",
+        "mobile",
+    ],
+)
+def test_a_bad_greeter_row_is_refused(row):
+    from apps.reservations.drafts import DraftError
+
+    with pytest.raises(DraftError):
+        _parse(row)
+
+
+def test_a_non_dict_greeter_is_refused():
+    from apps.reservations.drafts import DraftError
+
+    with pytest.raises(DraftError):
+        _parse("nope")
+
+
+def test_parse_normalises_the_mobile_to_e164_and_keeps_a_free_greeter():
+    rows = _parse(_row(amount=0, mobile="(202) 555-0143", email="a@b.com"))
+    assert rows[0]["mobile"] == "+12025550143"
+    assert rows[0]["amount"] == Decimal("0")
+    assert rows[0]["email"] == "a@b.com"
+
+
+def test_an_absent_greeters_key_leaves_the_saved_ones_alone():
+    from apps.reservations import drafts
+
+    assert drafts._greeters(None) is None
+
+
+def test_replace_upserts_by_id_keeping_who_and_when():
+    from apps.accounts.factories import UserFactory
+    from apps.reservations import greeters
+
+    trip = ReservationFactory()
+    maker = UserFactory()
+    first = greeters.replace_trip_greeters(trip, _parse(_row(amount=100)), user=maker)[0]
+    created_at = first.created_at
+
+    editor = UserFactory()
+    kept = greeters.replace_trip_greeters(
+        trip, _parse(_row(id=first.pk, amount=150, notes="Gate 4")), user=editor
+    )
+
+    assert [g.pk for g in kept] == [first.pk]
+    first.refresh_from_db()
+    assert first.amount == Decimal("150.00")
+    assert first.notes == "Gate 4"
+    assert first.created_by == maker
+    assert first.created_at == created_at
+    assert first.lead_id == trip.lead_id
+    trip.refresh_from_db()
+    assert trip.extras_total == Decimal("150.00")
+
+
+def test_a_row_left_out_is_deleted_and_the_total_follows():
+    from apps.reservations import greeters
+
+    trip = ReservationFactory()
+    a, b = greeters.replace_trip_greeters(
+        trip, _parse(_row(amount=100), _row(amount=40, firstName="Bo")), user=None
+    )
+    greeters.replace_trip_greeters(trip, _parse(_row(id=b.pk, amount=40)), user=None)
+
+    assert list(trip.greeters.values_list("pk", flat=True)) == [b.pk]
+    trip.refresh_from_db()
+    assert trip.extras_total == Decimal("40.00")
+
+
+def test_a_foreign_id_is_not_adopted():
+    from apps.reservations import greeters
+
+    other = GreeterFactory()
+    trip = ReservationFactory()
+    made = greeters.replace_trip_greeters(trip, _parse(_row(id=other.pk)), user=None)
+
+    assert made[0].pk != other.pk
+    other.refresh_from_db()
+    assert other.reservation_id != trip.pk
+
+
+def test_the_editor_round_trip_saves_and_reloads_the_same_greeters():
+    from apps.reservations.drafts import save_reservation_from_draft
+    from apps.reservations.editor import reservation_draft
+
+    trip = ReservationFactory()
+    draft = reservation_draft(trip)
+    draft["greeters"] = [
+        _row(amount=75, mobile="(202) 555-0143", email="ana@example.com"),
+        _row(pricing="hourly", rate=47.33, hours=2.75, firstName="Bo"),
+    ]
+    save_reservation_from_draft(trip.lead, draft, instance=trip)
+
+    again = reservation_draft(Reservation.objects.get(pk=trip.pk))
+    saved = Reservation.objects.get(pk=trip.pk)
+    assert [(g["pricing"], g["firstName"]) for g in again["greeters"]] == [
+        ("fixed", "Ana"),
+        ("hourly", "Bo"),
+    ]
+    assert again["greeters"][0]["email"] == "ana@example.com"
+    assert saved.extras_total == Decimal("205.16")  # 75 + 130.16
+
+    # Posting the reloaded draft unchanged changes nothing.
+    save_reservation_from_draft(trip.lead, again, instance=saved)
+    assert saved.greeters.count() == 2
+
+
+def test_a_draft_without_the_key_leaves_greeters_alone():
+    from apps.reservations.drafts import save_reservation_from_draft
+    from apps.reservations.editor import reservation_draft
+
+    trip = ReservationFactory()
+    GreeterFactory(reservation=trip, lead=trip.lead, amount=60)
+    draft = reservation_draft(trip)
+    del draft["greeters"]
+    save_reservation_from_draft(trip.lead, draft, instance=trip)
+
+    assert trip.greeters.count() == 1
+
+
+def test_copying_a_trip_does_not_copy_its_greeters():
+    from apps.reservations import groups
+
+    trip = ReservationFactory(pickup_date=date(2026, 9, 8))
+    GreeterFactory(reservation=trip, lead=trip.lead, amount=60)
+
+    groups.clone_reservation(trip, 5)
+    made = groups.copy_to_dates(trip, [date(2026, 9, 9)])
+
+    assert Greeter.objects.filter(lead=trip.lead).count() == 1
+    assert made[0].extras_total == 0
+
+
+def test_apply_to_group_leaves_each_trips_greeters_alone():
+    from apps.reservations import groups
+
+    trip = ReservationFactory(pickup_date=date(2026, 9, 8))
+    siblings = [m for m in groups.set_group_size(trip, 2) if m.pk != trip.pk]
+    trip.refresh_from_db()
+    mine = GreeterFactory(reservation=trip, lead=trip.lead, amount=60)
+    trip.refresh_extras_total()
+
+    groups.apply_to_group(Reservation.objects.get(pk=trip.pk))
+
+    assert list(Greeter.objects.filter(lead=trip.lead)) == [mine]
+    for s in Reservation.objects.filter(pk__in=[r.pk for r in siblings]):
+        assert s.extras_total == 0
+        assert s.greeters.count() == 0
+    trip.refresh_from_db()
+    assert trip.extras_total == Decimal("60.00")

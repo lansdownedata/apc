@@ -6,11 +6,15 @@ import re
 from datetime import date, time
 from decimal import Decimal, InvalidOperation
 
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import transaction
 
 from apps.audit.children import track_children
+from apps.core.phone import to_e164
 
 from .flights import link_flights
+from .greeters import replace_trip_greeters
 from .models import STOP_DIRECTION_DEFAULT, Reservation, Stop, position_type
 from .passengers import parse_passengers, save_passengers
 from .services import initial_status, sheet_signature
@@ -80,6 +84,64 @@ def _extras(raw) -> list[dict]:
         else:
             label = TripExtra.Kind.default_label(kind)
         rows.append({"id": _pk(item.get("id")), "kind": kind, "label": label, "amount": amount})
+    return rows
+
+
+def _greeters(raw) -> list[dict] | None:
+    """The editor posts the full list of a trip's greeters. None (key absent: the wedding
+    builder has no greeter block) means leave the saved ones alone. A fixed greeter carries
+    an amount (0 allowed: a free greeter still gets named); an hourly one a rate and
+    hours above zero. Only the figures of the chosen pricing are kept. Garbled input
+    raises, never coerces."""
+    from .models import Greeter
+
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise DraftError("invalid greeters")
+    rows = []
+    for number, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            raise DraftError("invalid greeter")
+        pricing = str(item.get("pricing") or "")
+        if pricing not in Greeter.Pricing.values:
+            raise DraftError("unknown greeter pricing")
+        amount = rate = hours = Decimal("0")
+        if pricing == Greeter.Pricing.HOURLY:
+            rate = _money(item.get("rate"))
+            hours = _money(item.get("hours"))
+            if hours <= 0:
+                raise DraftError("an hourly greeter needs hours above zero")
+            if hours > Decimal("999.99"):
+                raise DraftError("greeter hours are too large")
+        else:
+            amount = _money(item.get("amount"))
+        email = str(item.get("email") or "").strip()
+        if email:
+            try:
+                validate_email(email)
+            except ValidationError as exc:
+                raise DraftError(f"Greeter {number}'s email isn't valid.") from exc
+        mobile_raw = str(item.get("mobile") or "").strip()
+        mobile = ""
+        if mobile_raw:
+            mobile = to_e164(mobile_raw)
+            if not mobile:
+                raise DraftError(f"Greeter {number}'s mobile isn't a valid phone number.")
+        rows.append(
+            {
+                "id": _pk(item.get("id")),
+                "pricing": pricing,
+                "amount": amount,
+                "rate": rate,
+                "hours": hours,
+                "first_name": str(item.get("firstName") or "").strip()[:80],
+                "last_name": str(item.get("lastName") or "").strip()[:80],
+                "email": email[:254],
+                "mobile": mobile,
+                "notes": str(item.get("notes") or "").strip()[:255],
+            }
+        )
     return rows
 
 
@@ -305,6 +367,7 @@ def parse_draft(payload: dict, *, grandfathered_airline_ids: frozenset[int] = fr
         "discount_flat": _money(payload.get("discountFlat")),
         "overtime_hours": _whole_hours(payload.get("overtimeHours")),
         "extras": _extras(payload.get("extras")),
+        "greeters": _greeters(payload.get("greeters")),
         # Cost-based pricing inputs (spec 2026-09-05). Stored as the audit trail behind the
         # rate — "paid 1,000, targeted 65%, sold 1,538.50" — so a price stays explainable
         # long after the calculator ran. A flat `affiliateCost` is what the vendor is paid;
@@ -501,6 +564,7 @@ def save_reservation_from_draft(
     data = parse_draft(payload, grandfathered_airline_ids=kept)
     stops = data.pop("stops")
     extras = data.pop("extras")
+    greeter_rows = data.pop("greeters")
     passenger_list = data.pop("passenger_list")
     international = data.pop("international")
     if international is not None:
@@ -526,6 +590,8 @@ def save_reservation_from_draft(
         setattr(instance, field, value)
     instance.save()
     pricing.replace_extras(instance, extras, user=user)
+    if greeter_rows is not None:
+        replace_trip_greeters(instance, greeter_rows, user=user)
     if prev_overtime != Decimal(instance.overtime_hours or 0):
         pricing.apply_trip_overtime(instance, user=user)
     with track_children(instance, route=True, passengers=False):

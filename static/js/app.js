@@ -3378,7 +3378,7 @@ function reservationEditor(opts = {}) {
         travelHours: v ? v.travelHours : 0, garageHours: v ? v.garageHours : 0,
         gratuityPct: 0, gratuityFlat: 0,
         discountPct: 0, discountFlat: 0, discountMode: "flat",
-        overtimeHours: 0, extras: [],
+        overtimeHours: 0, extras: [], greeters: [],
         affiliateCost: 0, costRatioPct: this.defaultCostRatio, vendorPayMode: "factor",
         international: false,
         stops: [newStop("pickup"), newStop("dropoff")],
@@ -3471,6 +3471,7 @@ function reservationEditor(opts = {}) {
       });
       this.draftIsNew = false;
       if (!Array.isArray(this.draft.extras)) this.draft.extras = [];
+      if (!Array.isArray(this.draft.greeters)) this.draft.greeters = [];
       if (!(Number(this.draft.overtimeHours) > 0)) this.draft.overtimeHours = 0;
       // The $/% toggle has no column of its own — infer it from which field carries a
       // value, the same precedence the model applies (flat wins).
@@ -3631,6 +3632,8 @@ function reservationEditor(opts = {}) {
         ["drop-off must be after pickup", 2], ["invalid date", 2], ["invalid time", 2],
         ["invalid passenger count", 2], ["invalid trip type", 1], ["name the custom extra", 4],
         ["travel and garage time", 4],
+        ["an hourly greeter", 4], ["unknown greeter", 4], ["greeter hours", 4],
+        ["Greeter ", 4], ["invalid greeter", 4],
       ];
       const hit = owners.find(([text]) => message.startsWith(text));
       return hit ? hit[1] : null;
@@ -4336,8 +4339,16 @@ function reservationEditor(opts = {}) {
         return sum + (x.kind === "credit" ? -amount : amount);
       }, 0);
     },
+    /* One greeter's price, cent-rounded like `Greeter.total`: fixed is the amount, hourly is
+     * rate × hours. A greeter is a flat line on the trip: no gratuity, no discount. */
+    greeterTotal(g) {
+      return g.pricing === "hourly" ? this.atRate(g.rate, g.hours) : this.cents(g.amount);
+    },
+    resGreeters(r) {
+      return (r.greeters || []).reduce((sum, g) => sum + this.greeterTotal(g), 0);
+    },
     resTotal(r) {
-      return Math.max(this.resDiscountedBase(r) + this.resOvertime(r) + this.resGratuity(r) + this.resExtras(r), 0);
+      return Math.max(this.resDiscountedBase(r) + this.resOvertime(r) + this.resGratuity(r) + this.resExtras(r) + this.resGreeters(r), 0);
     },
     /* "+ Cleaning fee" pre-fills the fee of the vehicle type on the trip (APC-95); no
      * vehicle, or one with no fee, starts the line at 0. A preset carries its fixed name;
@@ -4355,6 +4366,29 @@ function reservationEditor(opts = {}) {
       }
     },
     removeExtra(i) { this.draft.extras.splice(i, 1); },
+    addGreeter() {
+      this.draft.greeters.push({
+        pricing: "fixed", amount: 0, rate: 0, hours: 0,
+        firstName: "", lastName: "", email: "", mobile: "", notes: "",
+      });
+      if (this.$nextTick) {
+        this.$nextTick(() => {
+          const boxes = this.$root && this.$root.querySelectorAll("[data-greeter-amount]");
+          if (boxes && boxes.length) boxes[boxes.length - 1].focus();
+        });
+      }
+    },
+    removeGreeter(i) {
+      const g = this.draft.greeters[i];
+      const name = [g.firstName, g.lastName].join(" ").trim();
+      Alpine.store("modal").confirm({
+        title: "Remove this greeter?",
+        message: (name ? name + " and " : "The ") + "greeter's charge come off this trip when you save.",
+        variant: "danger",
+        confirmText: "Remove greeter",
+        onConfirm: () => { this.draft.greeters.splice(i, 1); },
+      });
+    },
 
     /* --- price from vendor cost (APC-26 step 3) ---------------------------------
      * `costRatioPct` is the vendor's share of the SELL price, not a margin:
