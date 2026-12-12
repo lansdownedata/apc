@@ -1212,6 +1212,7 @@ function cancelRefund(opts) {
         </span>
         <span class="block text-[11.5px] text-muted">${escapeHtml(g.when)}</span>
         <span class="block text-[11px] text-muted">Cancelled with the order, when every trip is ticked.</span>
+        ${g.past ? `<span class="block text-[11px] text-amber-700">${g.allowed ? "Service time has passed." : "Service time has passed — an Admin can cancel it."}</span>` : ""}
       </span>
     </div>`;
   const picked = () =>
@@ -1604,19 +1605,22 @@ function orderGreeters(cfg) {
            <input type="radio" name="greeter-cancel" value="${value}" class="mt-1 accent-amber-500" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}>
            <span><span class="block text-[13px] font-semibold text-ink">${title}</span>
            <span class="block text-[11.5px] ${disabled ? "text-amber-700" : "text-muted"}">${detail}</span></span></label>`;
-      const refundTitle = share > 0 ? `Refund ${money(share)} to the card` : "Take it off the order";
-      const refundDetail = !c.can_refund
-        ? "Its service time has passed — an Admin can refund it."
-        : share > 0 ? "It comes off what the order adds up to." : "Nothing paid is held for it, so nothing goes back.";
-      const keepTitle = share > 0 ? `Keep ${money(share)} (late cancel)` : "Keep it on the order (late cancel)";
-      const keepDetail = `Its ${money(item.total)} still counts toward what the order adds up to.`;
+      // Nothing paid for it: nothing to refund or keep, the cancel takes it off the order.
+      const unpaid = share <= 0;
+      const refundDetail = c.can_refund
+        ? "The greeter comes off what the order adds up to."
+        : "Its service time has passed — an Admin can refund it.";
+      const keepDetail = `The ${money(share)} paid for it stays with the order, which still counts the greeter in its total.`;
       const refundFirst = c.can_refund && !c.keep;
+      const choices = unpaid
+        ? '<p class="text-[12.5px] text-ink">Nothing was paid for this greeter, so nothing goes back to the card. Cancelling takes it off the order.</p>'
+        : choice("1", refundFirst, !c.can_refund, escapeHtml(`Refund ${money(share)} to the card`), refundDetail) +
+          choice("0", !refundFirst, false, escapeHtml(`Keep ${money(share)} (late cancel)`), keepDetail);
       modal().show({
         title: "Cancel this greeter?",
         message: `${label}${item.when ? ", " + item.when : ""}.${c.past ? " Its service time has passed." : ""} This cannot be undone.`,
         html: `<div class="mt-3 grid gap-2 text-left">
-            ${choice("1", refundFirst, !c.can_refund, escapeHtml(refundTitle), refundDetail)}
-            ${choice("0", !refundFirst, false, escapeHtml(keepTitle), keepDetail)}
+            ${choices}
             <label for="greeter-cancel-reason" class="mt-1 block text-[12.5px] font-medium text-ink">Reason</label>
             <input id="greeter-cancel-reason" type="text" maxlength="255" class="field" placeholder="e.g. Guests no longer need meeting">
             <p id="greeter-cancel-error" role="alert" class="hidden text-[12.5px] text-rose-600"></p>
@@ -1637,7 +1641,7 @@ function orderGreeters(cfg) {
           if (!reason) fail("Give a reason.");
           let result;
           try {
-            result = await post(c.url, { refund: picked ? picked.value === "1" : false, reason });
+            result = await post(c.url, { refund: unpaid || (picked ? picked.value === "1" : false), reason });
           } catch (e) {
             result = { ok: false, data: { error: "Could not reach the server. Try again." } };
           }

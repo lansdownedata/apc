@@ -205,14 +205,18 @@ def _when_label(greeter: Greeter) -> str:
     return f"{label} \u00b7 {staff_clock(greeter.start_time)}{zone}"
 
 
-def _cancel_note(greeter: Greeter) -> str:
+def _cancel_note(greeter: Greeter, kept: dict[int, Decimal]) -> str:
     """`Refunded $80.00` / `Kept $50.00` for a cancelled greeter (payments access only):
-    what its cancellation sent back, or the price it kept as a late cancel."""
-    if not greeter.cancelled_at and greeter.revenue_status != Reservation.RevenueStatus.REVERSED:
-        return ""
+    what its cancellation sent back, or the money the order holds for it as a late cancel
+    (``kept``, its prepaid share by greeter pk). Blank when that is nothing: the row
+    already says Cancelled."""
     if greeter.revenue_status == Reservation.RevenueStatus.REVERSED:
-        return f"Refunded ${greeter.cancel_refund:,.2f}"
-    return f"Kept ${greeter.total:,.2f}"
+        amount, said = Decimal(greeter.cancel_refund or 0), "Refunded"
+    elif greeter.cancelled_at:
+        amount, said = kept.get(greeter.pk, ZERO), "Kept"
+    else:
+        return ""
+    return f"{said} ${amount:,.2f}" if amount > ZERO else ""
 
 
 def order_greeter_context(lead: Lead, user) -> dict:
@@ -252,6 +256,11 @@ def order_greeter_context(lead: Lead, user) -> dict:
     if must_cancel and payments and not lead.imported_history:
         cancel_options = payment_services.greeter_cancel_options(lead, user)
     reversed_ = Reservation.RevenueStatus.REVERSED
+    kept: dict[int, Decimal] = {}
+    if payments and any(g.cancelled_at and g.revenue_status != reversed_ for g in rows):
+        from apps.payments import trip_money
+
+        kept = trip_money.greeter_allocation(lead)
     items = []
     for greeter in rows:
         item = _payload(greeter, user)
@@ -263,7 +272,7 @@ def order_greeter_context(lead: Lead, user) -> dict:
             "reversed": greeter.revenue_status == reversed_,
             "editable": not greeter.cancelled_at and greeter.revenue_status != reversed_,
             "mustCancel": must_cancel,
-            "cancelNote": _cancel_note(greeter) if payments else "",
+            "cancelNote": _cancel_note(greeter, kept) if payments else "",
         }
         if greeter.pk in cancel_options:
             item["cancel"] = {

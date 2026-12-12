@@ -176,23 +176,27 @@ def cancel_greeter(
     whole: bool,
     keep: bool = False,
     reason: str = "",
+    already_locked: bool = False,
 ) -> Greeter:
     """Stamp an order-level greeter cancelled once its money is settled: who, when, why
     and what went back to the card (`cancel_refund`). Refunded, or cancelled with the whole
     order (``whole``), it is Reversed and leaves the order total; kept (``keep``, a late
     cancel) its revenue status stands and it stays in the total. Moves no money: the
-    caller has refunded first (`payments.services`). The row is locked; a greeter already
-    cancelled is refused."""
+    caller has refunded first (`payments.services`). The row is locked and a greeter
+    already cancelled is refused, unless ``already_locked``: the caller holds the lock on
+    `greeter` and has checked it (`payments.services.cancel_order_greeter`)."""
     from .models import Reservation
 
     if not greeter.is_order_level:
         raise GreeterRefused(ERR_TRIP_LEVEL)
     if whole and keep:
         raise ValueError("A greeter cancelled with its order keeps no money.")
-    locked = Greeter.objects.select_for_update().get(pk=greeter.pk)
-    reversed_ = locked.revenue_status == Reservation.RevenueStatus.REVERSED
-    if locked.cancelled_at is not None or reversed_:
-        raise GreeterRefused(ERR_ALREADY_CANCELLED)
+    locked = greeter
+    if not already_locked:
+        locked = Greeter.objects.select_for_update().get(pk=greeter.pk)
+        reversed_ = locked.revenue_status == Reservation.RevenueStatus.REVERSED
+        if locked.cancelled_at is not None or reversed_:
+            raise GreeterRefused(ERR_ALREADY_CANCELLED)
     locked.cancelled_at = timezone.now()
     locked.cancelled_by = user
     locked.cancel_reason = (reason or "").strip()[:255]

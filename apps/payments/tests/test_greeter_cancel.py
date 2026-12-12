@@ -9,11 +9,13 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import stripe
+from django.conf import settings
 from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.factories import UserFactory
 from apps.accounts.models import User
+from apps.core.choices import Account
 from apps.leads.models import Lead
 from apps.payments import ledger, services
 from apps.payments.factories import PaymentPlanFactory
@@ -73,8 +75,7 @@ def _greeter(lead, amount="100.00", days=4, **over):
         amount=Decimal(amount),
         service_date=when.date(),
         start_time=when.time().replace(microsecond=0),
-        timezone=NY,
-        **over,
+        **{"timezone": NY, **over},
     )
 
 
@@ -90,12 +91,16 @@ def _refunds():
     return patch(REFUND, side_effect=lambda **kw: MagicMock(id=f"re_{kw['amount']}"))
 
 
-def _expected_split(pool, claimants):
-    """The proportional split by price, rounded down, the remainder on the last."""
-    weights = [c.line_total if isinstance(c, Reservation) else c.total for c in claimants]
+def _expected_split(pool, trips):
+    """The trips' proportional split by price, rounded down, the remainder on the last."""
+    weights = [t.line_total for t in trips]
     total = sum(weights, Decimal("0.00"))
     out = [(pool * w / total).quantize(CENTS, rounding=ROUND_DOWN) for w in weights[:-1]]
     return [*out, pool - sum(out, Decimal("0.00"))]
+
+
+def _ledger_lines(entry) -> dict:
+    return {line.account: (line.debit, line.credit) for line in entry.lines.all()}
 
 
 # --- shares ------------------------------------------------------------------------------
@@ -110,10 +115,10 @@ def test_trip_and_greeter_shares_add_up_to_everything_refundable():
     shares = services.cancel_shares(plan.lead)
 
     assert isinstance(shares, services.CancelShares)
-    # Pickup order a, g, b: the remainder lands on b, the last by date.
-    assert [shares.trips[a.pk], shares.greeters[g.pk], shares.trips[b.pk]] == _expected_split(
-        Decimal("1000.00"), [a, g, b]
-    )
+    # Its slice by price would be $200, but only its $100 price was paid for it.
+    assert shares.greeters == {g.pk: Decimal("100.00")}
+    # The trips split the rest by the trip rule: the remainder on b, the last by date.
+    assert [shares.trips[a.pk], shares.trips[b.pk]] == _expected_split(Decimal("900.00"), [a, b])
     total = sum([*shares.trips.values(), *shares.greeters.values()], Decimal("0.00"))
     assert total == services.refundable_total(plan)
 
@@ -130,7 +135,7 @@ def test_an_order_with_no_live_trip_still_offers_its_greeters_share():
     shares = services.cancel_shares(plan.lead)
 
     assert shares.trips == {}
-    assert shares.greeters == {g.pk: Decimal("200.00")}
+    assert shares.greeters == {g.pk: Decimal("100.00")}
 
 
 def test_a_kept_greeter_keeps_its_prepaid_share_out_of_the_others_refund():
@@ -146,7 +151,7 @@ def test_a_kept_greeter_keeps_its_prepaid_share_out_of_the_others_refund():
     shares = services.cancel_shares(plan.lead)
     assert shares.greeters == {}
     assert shares.trips == {trip.pk: Decimal("300.00")}
-    assert kept.pk not in shares.greeters
+    assert kept.cancelled_at is not None
 
 
 # --- cancelling one greeter --------------------------------------------------------------
@@ -198,6 +203,12 @@ def test_a_refunded_greeter_takes_its_share_back_and_leaves_the_total():
     assert row.reservation_id is None and row.amount == share
     entry = JournalEntry.objects.get(charge=row)
     assert entry.memo == "Refund: Greeter Ana Diaz"
+    assert entry.kind == JournalEntry.Kind.REFUND_ISSUED
+    assert _ledger_lines(entry) == {
+        Account.CASH: (Decimal("0.00"), share),
+        Account.CUSTOMER_DEPOSITS: (share, Decimal("0.00")),
+    }
+    assert ledger.order_balances(lead)["collected"] == Decimal("400.00") - share
     # The trip keeps its share of the order's money: the refund came out of the pool.
     from apps.payments import trip_money
 
@@ -330,6 +341,11 @@ def test_cancelling_every_trip_cancels_the_greeter_with_its_own_share():
     assert g.cancelled_at is not None
     assert g.revenue_status == Reservation.RevenueStatus.REVERSED
     assert Lead.objects.get(pk=plan.lead.pk).quote_total == Decimal("0.00")
+    # One refund on the books for the whole order, everything back.
+    (entry,) = JournalEntry.objects.filter(lead=plan.lead, kind=JournalEntry.Kind.REFUND_ISSUED)
+    assert _ledger_lines(entry)[Account.CASH] == (Decimal("0.00"), Decimal("1000.00"))
+    balances = ledger.order_balances(plan.lead)
+    assert balances["collected"] == Decimal("0.00") and balances["deferred"] == Decimal("0.00")
 
 
 def test_cancelling_some_trips_leaves_the_greeter_alone():
@@ -454,7 +470,7 @@ def test_the_cancel_endpoint_takes_payments_access(client):
     res = client.post(
         _cancel_url(g), json.dumps({"refund": True, "reason": "x"}), content_type="application/json"
     )
-    assert res.status_code in (302, 403)
+    assert res.status_code == 403
     g.refresh_from_db()
     assert g.cancelled_at is None
 
@@ -514,11 +530,22 @@ def test_a_cancelled_row_says_what_was_kept_or_refunded_to_payments_users_only()
         cancel_refund=Decimal("80.00"),
         revenue_status=Reservation.RevenueStatus.REVERSED,
     )
-    _greeter(plan.lead, "50.00", cancelled_at=timezone.now())
+    _greeter(plan.lead, "50.00", cancelled_at=timezone.now(), booked_total=Decimal("50.00"))
+    _greeter(plan.lead, "60.00", cancelled_at=timezone.now())  # nothing paid for it
+    _greeter(
+        plan.lead,
+        "70.00",
+        cancelled_at=timezone.now(),
+        revenue_status=Reservation.RevenueStatus.REVERSED,
+    )
 
-    refunded, kept = order_greeter_context(plan.lead, _agent())["order_greeters"]
+    refunded, kept, unpaid, nothing_back = order_greeter_context(plan.lead, _agent())[
+        "order_greeters"
+    ]
     assert refunded["cancelNote"] == "Refunded $80.00"
     assert kept["cancelNote"] == "Kept $50.00"
+    assert unpaid["cancelNote"] == ""
+    assert nothing_back["cancelNote"] == ""
     for item in order_greeter_context(plan.lead, _agent(payments=False))["order_greeters"]:
         assert item["cancelNote"] == ""
 
@@ -556,3 +583,135 @@ def test_the_order_page_marks_a_cancelled_greeter_in_muted_text_with_its_money(c
     client.force_login(_agent(payments=False))
     html = client.get(page).content.decode()
     assert "&middot; Cancelled" in html and "Refunded $80.00" not in html
+
+
+# --- fix round 1 ---------------------------------------------------------------------------
+
+
+def test_an_unpaid_greeter_added_after_the_balance_refunds_no_trip_money():
+    # $300 trip paid in full, then a $100 greeter added: nothing was paid for the greeter.
+    plan = _plan("300.00")
+    trip = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+    assert services.cancel_shares(plan.lead).greeters == {g.pk: Decimal("0.00")}
+    assert services.greeter_cancel_options(plan.lead, _agent())[g.pk]["share"] == "0.00"
+
+    with patch(REFUND) as refund:
+        back = services.cancel_order_greeter(plan.lead, g, user=_agent(), refund=True, reason="x")
+
+    refund.assert_not_called()
+    g.refresh_from_db()
+    assert back == Decimal("0.00") and g.cancel_refund == Decimal("0.00")
+    assert g.revenue_status == Reservation.RevenueStatus.REVERSED
+    from apps.payments import trip_money
+
+    trip.refresh_from_db()
+    assert trip_money.money_for(trip).difference == Decimal("0.00")
+    assert services.remaining_balance(Lead.objects.get(pk=plan.lead.pk)) == Decimal("0.00")
+
+
+def test_a_partly_paid_greeter_refunds_only_what_was_paid_for_it():
+    plan = _plan("340.00")
+    trip = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+    assert services.cancel_shares(plan.lead).greeters == {g.pk: Decimal("40.00")}
+
+    with _refunds() as refund:
+        back = services.cancel_order_greeter(plan.lead, g, user=_agent(), refund=True, reason="x")
+
+    assert back == Decimal("40.00")
+    assert refund.call_args.kwargs["amount"] == 4000
+    from apps.payments import trip_money
+
+    trip.refresh_from_db()
+    assert trip_money.money_for(trip).difference == Decimal("0.00")
+
+
+def test_a_trip_only_orders_shares_are_unchanged_by_greeter_support():
+    plan = _plan("100.00")
+    trips = [_trip(plan.lead, "10.00", days=d) for d in (3, 5, 7)]
+    shares = services.cancel_shares(plan.lead)
+    assert [shares.trips[t.pk] for t in trips] == [
+        Decimal("33.33"),
+        Decimal("33.33"),
+        Decimal("33.34"),
+    ]
+    assert shares.greeters == {}
+
+
+def test_a_greeters_share_never_promises_money_only_a_trip_charge_holds():
+    # The order's own money was paid off-card (no Stripe intent), and the only card money
+    # left is a cancelled trip's own charge, which a greeter refund can't draw on.
+    plan = _plan("0.00")
+    gone = _trip(plan.lead, "500.00", days=2)
+    live = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+    Reservation.objects.filter(pk=gone.pk).update(
+        trip_status=Reservation.TripStatus.CANCELLED,
+        revenue_status=Reservation.RevenueStatus.REVERSED,
+    )
+    plan.charges.create(
+        kind=Charge.Kind.TRIP,
+        reservation=gone,
+        amount=Decimal("500.00"),
+        status=Charge.Status.SUCCEEDED,
+        stripe_payment_intent_id="pi_trip_gone",
+        idempotency_key="seed-trip-gone",
+    )
+    plan.charges.create(
+        kind=Charge.Kind.BALANCE,
+        amount=live.line_total + g.total,
+        status=Charge.Status.SUCCEEDED,
+        idempotency_key="seed-offline",
+    )
+    from apps.payments import trip_money
+
+    assert trip_money.greeter_allocation(plan.lead)[g.pk] == Decimal("100.00")
+    assert services.cancel_shares(plan.lead).greeters == {g.pk: Decimal("0.00")}
+    with patch(REFUND) as refund:
+        back = services.cancel_order_greeter(plan.lead, g, user=_agent(), refund=True, reason="x")
+    refund.assert_not_called()
+    assert back == Decimal("0.00")
+
+
+def test_a_greeter_past_its_service_time_takes_an_admin_in_the_order_cancel():
+    plan = _plan("1000.00")
+    a = _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=-0.1)
+
+    (row,) = [r for r in services.cancel_options(plan.lead, _agent()) if r.get("kind")]
+    assert row["pk"] == g.pk and row["past"] is True and row["allowed"] is False
+    (row,) = [r for r in services.cancel_options(plan.lead, _admin()) if r.get("kind")]
+    assert row["allowed"] is True
+
+    with patch(REFUND) as refund, pytest.raises(services.PaymentError, match="Admin"):
+        services.cancel_trips(plan.lead, [a], user=_agent(), reason="x")
+    refund.assert_not_called()
+    a.refresh_from_db(), g.refresh_from_db()
+    assert a.trip_status != Reservation.TripStatus.CANCELLED and g.cancelled_at is None
+
+    with _refunds():
+        result = services.cancel_trips(plan.lead, [a], user=_admin(), reason="x")
+    assert result.order_cancelled is True
+
+
+def test_the_order_cancel_skips_a_greeter_cancelled_a_moment_before():
+    plan = _plan("0.00")
+    trip = _trip(plan.lead)
+    g = _greeter(plan.lead)
+    stale = Greeter.objects.get(pk=g.pk)
+    services.cancel_order_greeter(plan.lead, g, user=_admin(), refund=True, reason="first")
+
+    with patch("apps.payments.services._live_greeters", return_value=[stale]):
+        services._cancel(plan.lead, [trip], whole=True, reason="second", user=_admin())
+
+    g.refresh_from_db()
+    assert g.cancel_reason == "first"
+    assert Lead.objects.get(pk=plan.lead.pk).status == Lead.Status.LOST
+
+
+def test_a_bad_zone_reads_as_the_default_zone():
+    g = _greeter(_plan("0.00").lead, timezone="Not/AZone")
+    assert g.service_passed_at is not None
+    assert str(g.service_passed_at.tzinfo) == settings.TIME_ZONE
+    assert services._greeter_when(g)

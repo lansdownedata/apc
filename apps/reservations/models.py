@@ -1237,10 +1237,14 @@ class Greeter(TimeStampedModel):
     def service_passed_at(self) -> datetime | None:
         """When an order-level greeter's service counts as passed, read as a trip's pickup
         is (`Reservation.pickup_passed_at`): its start in its own zone, or with no start time
-        the midnight after its day. None without a date."""
+        the midnight after its day. None without a date. A zone that is not a real IANA
+        name reads as TIME_ZONE."""
         if self.service_date is None:
             return None
-        zone = ZoneInfo(self.timezone or settings.TIME_ZONE)
+        try:
+            zone = ZoneInfo(self.timezone or settings.TIME_ZONE)
+        except (ZoneInfoNotFoundError, ValueError):
+            zone = ZoneInfo(settings.TIME_ZONE)
         if self.start_time is not None:
             return datetime.combine(self.service_date, self.start_time, tzinfo=zone)
         return datetime.combine(self.service_date + timedelta(days=1), time(0, 0), tzinfo=zone)

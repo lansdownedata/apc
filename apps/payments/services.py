@@ -1355,15 +1355,18 @@ def cancel_shares(lead) -> CancelShares:
     Every trip's own refundable charges are its own. Of the order-level money (deposit,
     balance), a no-show or late cancel, and a greeter cancelled with its money kept, keeps
     its prepaid share (`trip_money.allocations_with_greeters`), and a processed trip keeps
-    the share it was settled against: none of that is any other trip's refund. The rest is
-    split across the unprocessed live trips and the live greeters in proportion to their
+    the share it was settled against: none of that is any other trip's refund. A live
+    greeter takes its slice of the rest by price, capped at its own prepaid share and at
+    what the order's own money can still refund, so an unpaid greeter never takes trip
+    money. The rest is split across the unprocessed live trips in proportion to their
     prices, rounded down to cents with the remainder on the last of them by pickup. With
-    nothing kept, the shares add up to everything refundable (`refundable_total`, net of
-    money paid back off-card). An order with no live trip still offers its greeters'."""
+    nothing kept and every greeter paid, the shares add up to everything refundable
+    (`refundable_total`, net of money paid back off-card). An order with no live trip
+    still offers its greeters'."""
     from collections import defaultdict
     from decimal import ROUND_DOWN
 
-    from apps.reservations.models import Greeter, TripReview
+    from apps.reservations.models import TripReview
 
     from . import trip_money
 
@@ -1401,30 +1404,36 @@ def cancel_shares(lead) -> CancelShares:
             settled = min(prepaid.get(trip.pk, ZERO), pool)
             trips[trip.pk] = (own[trip.pk] + settled).quantize(cents)
             pool -= settled
-    open_ = sorted([t for t in live if t.pk not in processed] + greeters, key=trip_money._when)
-    out = CancelShares(trips, {})
+    open_ = [t for t in live if t.pk not in processed]
+    # A greeter's share is never more than was collected for it (its prepaid share) nor
+    # more than the order's own money can give back (a greeter refund draws on nothing
+    # else, `refund_payment(order_only=True)`); within that it is its slice of the pool
+    # by price, like a trip's. What it does not take stays with the trips.
+    greeter_shares: dict[int, Decimal] = {}
+    if greeters:
+        weight_sum = sum((t.line_total for t in open_), ZERO) + sum(
+            (g.total for g in greeters), ZERO
+        )
+        claimants = len(open_) + len(greeters)
+        available = refundable_total(plan, order_only=True)
+        for greeter in greeters:
+            slice_ = pool * greeter.total / weight_sum if weight_sum else pool / claimants
+            share = min(slice_, greeter_prepaid.get(greeter.pk, ZERO), available)
+            share = max(share, ZERO).quantize(cents, rounding=ROUND_DOWN)
+            greeter_shares[greeter.pk] = share
+            available -= share
+        pool -= sum(greeter_shares.values(), ZERO)
+    out = CancelShares(trips, greeter_shares)
     if not open_:
         return out
-
-    def is_greeter(claimant) -> bool:
-        return isinstance(claimant, Greeter)
-
-    def mine(claimant) -> Decimal:
-        return ZERO if is_greeter(claimant) else own[claimant.pk]
-
-    def put(claimant, share: Decimal) -> None:
-        (out.greeters if is_greeter(claimant) else out.trips)[claimant.pk] = share
-
-    weights = [c.total if is_greeter(c) else c.line_total for c in open_]
-    weight_sum = sum(weights, ZERO)
-    split = ZERO
-    for claimant, weight in zip(open_[:-1], weights, strict=False):
-        slice_ = pool * weight / weight_sum if weight_sum else pool / len(open_)
-        share = (mine(claimant) + slice_).quantize(cents, rounding=ROUND_DOWN)
-        put(claimant, share)
-        split += share - mine(claimant)
+    weights = {t.pk: t.line_total for t in open_}
+    weight_sum = sum(weights.values(), ZERO)
+    for trip in open_[:-1]:
+        slice_ = pool * weights[trip.pk] / weight_sum if weight_sum else pool / len(open_)
+        trips[trip.pk] = (own[trip.pk] + slice_).quantize(cents, rounding=ROUND_DOWN)
     last = open_[-1]
-    put(last, max(mine(last) + pool - split, ZERO).quantize(cents))
+    split = sum((trips[t.pk] - own[t.pk] for t in open_[:-1]), ZERO)
+    trips[last.pk] = max(own[last.pk] + pool - split, ZERO).quantize(cents)
     return out
 
 
@@ -1445,9 +1454,9 @@ def _greeter_when(greeter) -> str:
     when = f"{greeter.service_date:%a, %b %-d, %Y}"
     if greeter.start_time is not None:
         clock = staff_clock(greeter.start_time)
-        zone = greeter.timezone or settings.TIME_ZONE
-        if zone != settings.TIME_ZONE:
-            clock = f"{clock} {greeter.service_passed_at.tzname()}"
+        moment = greeter.service_passed_at
+        if str(moment.tzinfo) != settings.TIME_ZONE:
+            clock = f"{clock} {moment.tzname()}"
         when = f"{when} at {clock}"
     return when
 
@@ -1462,7 +1471,8 @@ def cancel_options(lead, user) -> list[dict]:
     and whether this user may cancel it (a trip whose pickup has passed takes an Admin).
     While cancelling every trip would cancel the order (`_goes_wholly`), each live
     order-level greeter follows as its own row (``kind`` "greeter"), with its share: it is
-    cancelled with the order, never on its own here."""
+    cancelled with the order, never on its own here. One whose service time has passed
+    takes an Admin, as a trip does."""
     from apps.core.templatetags.time_filters import pickup_clock
 
     shares = cancel_shares(lead)
@@ -1487,6 +1497,7 @@ def cancel_options(lead, user) -> list[dict]:
         )
     if live and shares.greeters and _goes_wholly(lead):
         for greeter in _live_greeters(lead):
+            past = _service_passed(greeter, now)
             rows.append(
                 {
                     "pk": greeter.pk,
@@ -1494,14 +1505,11 @@ def cancel_options(lead, user) -> list[dict]:
                     "reference": greeter_reference(greeter),
                     "when": _greeter_when(greeter),
                     "amount": f"{shares.greeters[greeter.pk]:.2f}",
-                    "past": _service_passed(greeter, now),
-                    "allowed": True,
+                    "past": past,
+                    "allowed": not past or user.is_owner_admin,
                 }
             )
     return rows
-
-
-GREETER_ALREADY_CANCELLED = "This greeter is already cancelled."
 
 
 def greeter_cancel_options(lead, user) -> dict[int, dict]:
@@ -1531,12 +1539,13 @@ def cancel_order_greeter(lead, greeter, *, user, refund: bool, reason: str) -> D
     cancelled trip's goes through, from the order's own money only, as its own journal
     line ("Refund: Greeter Ana Diaz"); the greeter is then Reversed and leaves the order
     total. Without it the greeter is a late cancel: its money is kept and it stays in the
-    total. Refunding one whose service time has passed takes an Admin.
+    total. Refunding one whose service time has passed takes an Admin; a greeter nothing
+    was paid for (share $0) refunds nothing either way.
 
     The greeter's row is locked around the whole cancel, so a second press waits for the
     first and finds it cancelled: never a second refund. A refund Stripe refuses raises
     with the greeter left live; whatever did go back is on the books, as for a trip."""
-    from apps.reservations.greeters import cancel_greeter
+    from apps.reservations.greeters import ERR_ALREADY_CANCELLED, cancel_greeter
     from apps.reservations.models import Greeter
 
     _live_order_only(lead)
@@ -1545,8 +1554,6 @@ def cancel_order_greeter(lead, greeter, *, user, refund: bool, reason: str) -> D
     reason = (reason or "").strip()
     if not reason:
         raise PaymentError("Give a reason.")
-    if refund and not user.is_owner_admin and _service_passed(greeter):
-        raise PaymentError("Only an Admin can refund a greeter whose service time has passed.")
     plan = getattr(lead, "payment", None)
     back = ZERO
     failure = None
@@ -1555,8 +1562,10 @@ def cancel_order_greeter(lead, greeter, *, user, refund: bool, reason: str) -> D
         if locked.cancelled_at is not None or (
             locked.revenue_status == Reservation.RevenueStatus.REVERSED
         ):
-            raise PaymentError(GREETER_ALREADY_CANCELLED)
+            raise PaymentError(ERR_ALREADY_CANCELLED)
         share = cancel_shares(lead).greeters.get(locked.pk, ZERO) if refund and plan else ZERO
+        if share > ZERO and not user.is_owner_admin and _service_passed(locked):
+            raise PaymentError("Only an Admin can refund a greeter whose service time has passed.")
         if share > ZERO:
             label = greeter_reference(locked).replace(" \u00b7 ", " ")
             try:
@@ -1573,7 +1582,13 @@ def cancel_order_greeter(lead, greeter, *, user, refund: bool, reason: str) -> D
                 failure = exc
         if failure is None:
             cancel_greeter(
-                locked, user=user, refund=back, whole=False, keep=not refund, reason=reason
+                locked,
+                user=user,
+                refund=back,
+                whole=False,
+                keep=not refund,
+                reason=reason,
+                already_locked=True,
             )
     if failure is not None:
         raise failure
@@ -1623,6 +1638,8 @@ def cancel_trips(lead, trips, *, user, reason: str, covid: bool = False) -> Canc
     # The order's own greeters go with the order, each with its own share; cancelling
     # only some trips leaves them be.
     greeters = _live_greeters(lead) if whole else []
+    if not user.is_owner_admin and any(_service_passed(g, now) for g in greeters):
+        raise PaymentError("Only an Admin can cancel a greeter whose service time has passed.")
     plan = getattr(lead, "payment", None)
     refunded = Decimal("0.00")
     # What went back for each trip (and greeter), kept on it so a restore can charge it
@@ -1722,11 +1739,15 @@ def _cancel(
     if not holds.held_trips(lead):
         _release_cleaning_hold(lead)
     if whole:
-        from apps.reservations.greeters import cancel_greeter
+        from apps.reservations.greeters import GreeterRefused, cancel_greeter
 
         for greeter in _live_greeters(lead):
             refund = (greeter_refunds or {}).get(greeter.pk, ZERO)
-            cancel_greeter(greeter, user=user, refund=refund, whole=True, reason=reason)
+            try:
+                cancel_greeter(greeter, user=user, refund=refund, whole=True, reason=reason)
+            except GreeterRefused:
+                # Cancelled on its own a moment ago: its own cancel stands.
+                continue
         lead.status = Lead.Status.LOST
         lead.lost_reason = WHOLE_CANCEL_REASON
         lead.has_alert = False
