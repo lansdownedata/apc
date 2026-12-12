@@ -31,6 +31,7 @@ from apps.integrations import podium
 from apps.messaging import events, rendering, sender
 from apps.messaging.models import Delivery
 from apps.payments.models import PaymentPlan
+from apps.reservations.models import Reservation
 
 from .models import HISTORY_CLOSED, LINK_VALID_DAYS
 
@@ -40,7 +41,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from apps.contacts.models import Contact
-    from apps.reservations.models import Reservation
 
     from .models import CustomerFeedback, Lead, VehicleType
 
@@ -507,23 +507,7 @@ def acknowledge_fees(lead: Lead, *, ip: str) -> bool:
 
 # What `Reservation.line_total` (and so `Lead.quote_total`) reads; `revenue_status` because a
 # trip refunded on cancel (Reversed) drops out of the total.
-PRICE_FIELDS = frozenset(
-    {
-        "rate",
-        "hours",
-        "min_hours",
-        "trip_type",
-        "travel_hours",
-        "garage_hours",
-        "discount_pct",
-        "discount_flat",
-        "gratuity_pct",
-        "gratuity_flat",
-        "overtime_hours",
-        "extras_total",
-        "revenue_status",
-    }
-)
+PRICE_FIELDS = Reservation.PRICE_INPUTS | {"trip_type", "revenue_status"}
 
 
 def refresh_deposit_basis(lead_id: int) -> None:

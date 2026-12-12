@@ -197,6 +197,7 @@ SPECS: list[ModelSpec] = [
         model="reservations.Reservation",
         exclude=(
             "extras_total",
+            "price",  # worked out from the tracked rate, hours and discounts
             "sort_order",
             "group_key",
             "source_leg_id",

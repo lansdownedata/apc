@@ -1,3 +1,4 @@
+import copy
 import re
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_UP, Decimal
@@ -196,6 +197,9 @@ class Reservation(TimeStampedModel):
     # row math and no list view pays a query per trip; `TripExtra.save/delete` and
     # `pricing.replace_extras` keep it current.
     extras_total = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    # What the trip costs now: `line_total`, stored by `save()` so SQL can add prices up
+    # (lifetime value). Never set it by hand. `booked_total` is the price at booking.
+    price = MoneyField()
     # Vendor pay (cost-based pricing, spec 2026-09-05; per-trip pay 2026-09-19). Internal
     # only — neither value may ever reach the customer or the affiliate.
     #
@@ -355,6 +359,22 @@ class Reservation(TimeStampedModel):
 
     # --- pricing ---
     _CENTS = Decimal("0.01")
+    # Every column `line_total` reads. A new one belongs here, or `price` goes stale.
+    PRICE_INPUTS = frozenset(
+        {
+            "rate",
+            "hours",
+            "min_hours",
+            "travel_hours",
+            "garage_hours",
+            "discount_pct",
+            "discount_flat",
+            "gratuity_pct",
+            "gratuity_flat",
+            "overtime_hours",
+            "extras_total",
+        }
+    )
 
     @property
     def billed_hours(self) -> Decimal:
@@ -567,10 +587,28 @@ class Reservation(TimeStampedModel):
         anywhere but the editor saved at zero and paid its vendor nothing on paper. Only a
         blank factor is filled — a trip keeps the standard it was created under when
         Settings later changes, the same way it keeps its rate-card snapshot.
+
+        Also the one place `price` is worked out, so no save path can leave it behind.
         """
         if not self.cost_ratio_pct:
             self.cost_ratio_pct = PricingConfig.load().default_cost_ratio_pct
+        update_fields = kwargs.get("update_fields")
+        if update_fields is None:
+            self.price = self.line_total
+        elif written := self.PRICE_INPUTS.intersection(update_fields):
+            self.price = self._price_once_saved(written)
+            kwargs["update_fields"] = {*update_fields, "price"}
         super().save(*args, **kwargs)
+
+    def _price_once_saved(self, written: frozenset[str]) -> Decimal:
+        """The `line_total` the row will have after a save that writes only `written`. The
+        other inputs come from the database: this copy of the trip may have been read before
+        someone else changed the rate."""
+        others = type(self).objects.filter(pk=self.pk).values(*self.PRICE_INPUTS - written)
+        after = copy.copy(self)
+        for name, value in (others.first() or {}).items():
+            setattr(after, name, value)
+        return after.line_total
 
     @property
     def vendor_pay_mode(self) -> str:

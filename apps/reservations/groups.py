@@ -117,6 +117,8 @@ _PER_COPY_FIELDS = frozenset(
         "overtime_hours",
         "extras_total",
         "booked_total",
+        # Worked out from the copy's own numbers by `Reservation.save`.
+        "price",
     }
 )
 

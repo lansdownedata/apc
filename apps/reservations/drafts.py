@@ -33,7 +33,12 @@ def _money(value) -> Decimal:
         raise DraftError(f"invalid number: {value!r}")
     if amount < 0:
         raise DraftError("amounts cannot be negative")
-    return amount
+    # To the cent here, not only in the database, so the price worked out on save is the
+    # price the saved numbers come to.
+    try:
+        return amount.quantize(Decimal("0.01"))
+    except InvalidOperation as exc:
+        raise DraftError(f"invalid number: {value!r}") from exc
 
 
 def _whole_hours(value) -> Decimal:
