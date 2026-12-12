@@ -1638,10 +1638,12 @@ def restore_quote(lead, trip) -> RestoreQuote:
 
     What was refunded at its cancellation is what `cancel_trips` stamped on it
     (`cancel_refund`): the refunds made against the trip, or its share of the one refund
-    of a whole-order cancellation. It is capped at what the order would then owe in all, so a
-    repriced trip, or money that has come in since, is never charged a second time. The
-    order's own total is the cap, not the trip's share of it: money the order holds beyond
-    the booked totals can sit against this trip's hole, and the refund is still owed.
+    of a whole-order cancellation. It is capped at what the order would then owe in all, so
+    money that has come in since is never charged a second time, and at the trip's own
+    price, so a trip repriced down while cancelled never charges back more than it is now
+    worth, even when a sibling's overtime leaves the order owing more. The order's own
+    total is the cap, not the trip's share of it: money the order holds beyond the booked
+    totals can sit against this trip's hole, and the refund is still owed.
 
     The charge-back goes in where the refund came out, which is what keeps the allocation
     as it was: refunds against the trip left its own money short, so a trip charge fills
@@ -1660,7 +1662,7 @@ def restore_quote(lead, trip) -> RestoreQuote:
             total += trip.line_total  # `quote_total` leaves a reversed trip out
         paid = ledger.order_balances(lead)["collected"] + lead.paid_outside_amount
         order_owes = max(total - paid, ZERO)
-        amount = max(min(refunded, order_owes), ZERO)
+        amount = max(min(refunded, order_owes, trip.line_total), ZERO)
     booked = lead.status == lead.Status.BOOKED or _cancelled_whole(lead)
     card = ""
     if _saved_card(plan):

@@ -1089,3 +1089,22 @@ def test_restoring_without_the_charge_leaves_the_three_trip_order_owing_the_refu
     assert services.remaining_balance(_fresh(lead)) == Decimal("300.00")
     final.refresh_from_db()
     assert final.status in Task.UNRESOLVED
+
+
+def test_restore_never_charges_back_more_than_the_trips_own_price():
+    """Overtime on a sibling leaves the order owing more than the refund; the charge-back
+    is still never more than the restored trip is now worth."""
+    from apps.payments.tests.three_trip_order import (
+        add_overtime,
+        cancel_with_refund,
+        paid_three_trip_order,
+    )
+
+    lead, a, b, c = paid_three_trip_order()
+    lead = cancel_with_refund(lead, a, Decimal("300.00"))
+    a.refresh_from_db()
+    a.rate = Decimal("200.00")  # repriced while cancelled
+    a.save(update_fields=["rate"])
+    add_overtime(b, hours=1)
+
+    assert services.restore_quote(_fresh(lead), a).amount == Decimal("200.00")
