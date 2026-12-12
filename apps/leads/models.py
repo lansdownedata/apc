@@ -205,12 +205,15 @@ class LeadQuerySet(models.QuerySet):
 
     def open_pipeline_value(self) -> Decimal:
         """What the New and Quoted orders add up to. Two queries however many there are:
-        `quote_total` reads the prefetched trips."""
-        return pipeline_value(self.open().prefetch_related("reservations"))
+        `quote_total` reads the prefetched trips and order-level greeters."""
+        from apps.reservations.greeters import ORDER_GREETERS
+
+        return pipeline_value(self.open().prefetch_related("reservations", ORDER_GREETERS))
 
 
 def pipeline_value(leads) -> Decimal:
-    """The sum of `quote_total` over `leads`; prefetch their `reservations` first."""
+    """The sum of `quote_total` over `leads`; prefetch their `reservations` and
+    `greeters.ORDER_GREETERS` first."""
     return sum((lead.quote_total for lead in leads), Decimal("0.00"))
 
 
@@ -354,10 +357,27 @@ class Lead(TimeStampedModel):
         return f"{QUOTE_PREFIX}-{QUOTE_NUMBER_BASE + self.pk}" if self.pk else f"{QUOTE_PREFIX}-—"
 
     @property
-    def quote_total(self) -> Decimal:
-        """What the order's trips add up to. A trip cancelled with its money refunded
-        (revenue Reversed, APC-127) no longer counts."""
+    def order_greeter_total(self) -> Decimal:
+        """What the order's own greeters (not a trip's) add up to. One that was cancelled
+        with its money kept still counts; one refunded (revenue Reversed) no longer does.
+        Reads a prefetched `greeters` (`greeters.ORDER_GREETERS`) without a query."""
+        from apps.reservations.models import Reservation
+
+        if "greeters" in getattr(self, "_prefetched_objects_cache", {}):
+            rows = [g for g in self.greeters.all() if g.reservation_id is None]
+        else:
+            rows = self.greeters.filter(reservation__isnull=True)
         return sum(
+            (g.total for g in rows if g.revenue_status != Reservation.RevenueStatus.REVERSED),
+            Decimal("0.00"),
+        )
+
+    @property
+    def quote_total(self) -> Decimal:
+        """What the order adds up to: its trips plus its order-level greeters. A trip
+        cancelled with its money refunded (revenue Reversed, APC-127) no longer counts,
+        and neither does a refunded greeter."""
+        trips = sum(
             (
                 r.line_total
                 for r in self.reservations.all()
@@ -365,6 +385,7 @@ class Lead(TimeStampedModel):
             ),
             Decimal("0.00"),
         )
+        return trips + self.order_greeter_total
 
     @property
     def reservation_count(self) -> int:

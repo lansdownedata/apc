@@ -382,8 +382,9 @@ def test_nav_shows_home_and_history_link_only_with_a_trips_route(account, client
 
 # Session, account, last seen; the trips ahead; finished orders that may owe; the asked
 # orders' trips; open trip pay links; the shown rows' stops and passengers; deposits held;
-# the next trip's open requests; the orders' charges, for the balance date (measured: 12).
-HOME_QUERIES = 12
+# the next trip's open requests; the orders' charges, for the balance date; the orders'
+# own greeters, for their total (measured: 13).
+HOME_QUERIES = 13
 # The first visit also counts the past trips for the banner and stamps it seen.
 FIRST_VISIT_QUERIES = 2
 # `payments.services.pay_state` reads the ledger: about 11 queries for each order it is asked.

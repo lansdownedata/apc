@@ -16,6 +16,7 @@ from django.utils import timezone
 from apps.leads.models import Lead
 from apps.payments.models import Charge
 from apps.public.wedding import format_clock
+from apps.reservations.greeters import ORDER_GREETERS
 from apps.reservations.models import FlightDirection, Reservation, Stop
 
 from . import requests, selectors
@@ -183,7 +184,9 @@ def home(account: CustomerAccount) -> dict:
     finished = _finished_may_owe(account, set(by_lead))
     # `quote_total`, `balance_due_now` and the pay page all read the order's trips; the
     # balance date also reads the plan's charges.
-    prefetch_related_objects([*asked, *finished], "reservations", "payment__charges")
+    prefetch_related_objects(
+        [*asked, *finished], "reservations", ORDER_GREETERS, "payment__charges"
+    )
     owing = selectors.owing([*asked, *finished])
 
     behind: dict[int, list[Reservation]] = defaultdict(list)

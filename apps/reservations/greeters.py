@@ -3,8 +3,23 @@
 from __future__ import annotations
 
 from django.db import transaction
+from django.db.models import Prefetch
 
 from .models import Greeter, Reservation
+
+# What a list that reads `Lead.quote_total` per row prefetches: only the order's own
+# greeters (a trip's ride its trip's total). One query for the page, not one per row.
+ORDER_GREETERS = Prefetch("greeters", queryset=Greeter.objects.filter(reservation__isnull=True))
+
+ERR_NO_TRIP = "Add a trip before adding a greeter to the order."
+ERR_HISTORY = "Greeters can't be added to an imported history order."
+ERR_FARM_IN = "Greeters can't be added to a GNet farm-in order."
+ERR_CANCEL_INSTEAD = "Cancel this greeter instead."
+ERR_TRIP_LEVEL = "A trip's greeters are changed in the trip editor."
+
+
+class GreeterRefused(ValueError):
+    """The change is not allowed; the message is a sentence for the person who asked."""
 
 
 @transaction.atomic
@@ -38,3 +53,80 @@ def replace_trip_greeters(trip: Reservation, rows: list[dict], *, user=None) -> 
         gone.delete()
     trip.refresh_extras_total()
     return kept
+
+
+def _row(data: dict) -> dict:
+    """One greeter's validated figures and person: the editor's own rules (`drafts._greeters`),
+    so an order-level greeter can never hold what a trip's could not. Raises `DraftError`."""
+    from .drafts import _greeters
+
+    return _greeters([data])[0]
+
+
+def _refresh_deposit_basis(lead) -> None:
+    from apps.leads.services import refresh_deposit_basis
+
+    refresh_deposit_basis(lead.pk)
+
+
+@transaction.atomic
+def add_order_greeter(lead, data: dict, *, user=None) -> Greeter:
+    """Add a greeter to the whole order. `data` is one editor row (`pricing`, `amount`,
+    `rate`, `hours`, `firstName`, `lastName`, `email`, `mobile`, `notes`). It meets at the
+    first live trip's date, time and zone, which staff can then change. Refused on an order
+    with no live trip, an imported history order or a GNet farm-in order."""
+    from apps.dispatch.selectors import CANCELLED_STATUSES
+
+    if lead.imported_history:
+        raise GreeterRefused(ERR_HISTORY)
+    if lead.farm_in is not None:
+        raise GreeterRefused(ERR_FARM_IN)
+    first = (
+        lead.reservations.exclude(trip_status__in=CANCELLED_STATUSES)
+        .order_by("pickup_date", "pickup_time", "pk")
+        .first()
+    )
+    if first is None:
+        raise GreeterRefused(ERR_NO_TRIP)
+    row = _row(data)
+    row.pop("id")
+    greeter = Greeter(
+        lead=lead,
+        created_by=user,
+        service_date=first.pickup_date,
+        start_time=first.pickup_time,
+        timezone=first.pickup_timezone,
+        **row,
+    )
+    greeter.save()
+    _refresh_deposit_basis(lead)
+    return greeter
+
+
+@transaction.atomic
+def update_greeter(greeter: Greeter, data: dict, *, user=None) -> Greeter:
+    """Change an order-level greeter's price and person from one editor row."""
+    if not greeter.is_order_level:
+        raise GreeterRefused(ERR_TRIP_LEVEL)
+    row = _row(data)
+    row.pop("id")
+    for field, value in row.items():
+        setattr(greeter, field, value)
+    greeter.save()
+    _refresh_deposit_basis(greeter.lead)
+    return greeter
+
+
+@transaction.atomic
+def remove_greeter(greeter: Greeter, *, user=None) -> None:
+    """Take an order-level greeter off an order that has not booked. After booking its
+    money is owed or paid, so it is cancelled instead (Task 8 builds that)."""
+    from apps.leads.models import Lead
+
+    if not greeter.is_order_level:
+        raise GreeterRefused(ERR_TRIP_LEVEL)
+    lead = greeter.lead
+    if lead.status == Lead.Status.BOOKED:
+        raise GreeterRefused(ERR_CANCEL_INSTEAD)
+    greeter.delete()
+    _refresh_deposit_basis(lead)

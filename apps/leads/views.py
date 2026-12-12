@@ -48,7 +48,8 @@ from apps.public.wedding import (
 from apps.reservations import editor as reservation_editor
 from apps.reservations import groups
 from apps.reservations import services as reservation_services
-from apps.reservations.models import Reservation, Stop
+from apps.reservations.greeters import ORDER_GREETERS
+from apps.reservations.models import Greeter, Reservation, Stop
 from apps.tasks import schedule as task_schedule
 from apps.tasks import selectors as task_selectors
 
@@ -97,7 +98,7 @@ def lead_list(request):
         leads = everything
     leads = (
         leads.select_related("contact__company", "assigned_agent")
-        .prefetch_related(_TRIPS_FOR_ROWS)
+        .prefetch_related(_TRIPS_FOR_ROWS, ORDER_GREETERS)
         .order_by("-created_at")
     )
     if status in Lead.Status.values:
@@ -238,8 +239,9 @@ def _pipeline_board(came_in: came_in_filter.CameIn) -> dict:
     """The board's columns, its open value and how many orders sit in the archive.
 
     A column holds its newest `PIPELINE_COLUMN_CARDS` cards, while its count and value are
-    the whole column's. Five queries however many leads there are: the counts, the trips
-    behind the values, the cards, the cards' trips, the archive count."""
+    the whole column's. Seven queries however many leads there are: the counts, the trips
+    and the greeters behind the values, the cards, the cards' trips and greeters, the archive
+    count."""
     board = Lead.objects.real().not_archived().came_in(came_in.start, came_in.end)
     # A draft has no column: it isn't in the pipeline until its first trip makes it New.
     statuses = [(s, label) for s, label in Lead.Status.choices if s != Lead.Status.DRAFT]
@@ -253,7 +255,7 @@ def _pipeline_board(came_in: came_in_filter.CameIn) -> dict:
         board.annotate(place=newest)
         .filter(place__lte=PIPELINE_COLUMN_CARDS)
         .select_related("contact", "payment")
-        .prefetch_related(_TRIPS_FOR_ROWS)
+        .prefetch_related(_TRIPS_FOR_ROWS, ORDER_GREETERS)
         .order_by("-created_at", "-pk")
     ):
         cards[lead.status].append(lead)
@@ -284,7 +286,8 @@ def _pipeline_board(came_in: came_in_filter.CameIn) -> dict:
 def _column_values(board) -> dict[str, Decimal]:
     """What each status's orders on `board` add up to: the sum of `Lead.quote_total`.
 
-    One query for the trips, added up here. A trip's `line_total` is not a column: it is
+    One query for the trips and one for the order-level greeters, added up here. A trip's
+    `line_total` is not a column: it is
     rate x hours, travel and garage time, a flat-or-percent discount, overtime at the
     discounted rate and gratuity, each rounded to the cent and the whole floored at zero.
     Rebuilding that in SQL would be a second copy of the pricing rules, free to drift from
@@ -298,6 +301,16 @@ def _column_values(board) -> dict[str, Decimal]:
     )
     for trip in trips.iterator(chunk_size=2000):
         values[trip.lead_status] = values.get(trip.lead_status, ZERO) + trip.line_total
+    # The order-level greeters, one more query: each is priced by `Greeter.total`, a refunded
+    # one is left out like a refunded trip.
+    greeters = (
+        Greeter.objects.filter(lead__in=board, reservation__isnull=True)
+        .exclude(revenue_status=Reservation.RevenueStatus.REVERSED)
+        .annotate(lead_status=F("lead__status"))
+        .order_by()
+    )
+    for greeter in greeters.iterator(chunk_size=2000):
+        values[greeter.lead_status] = values.get(greeter.lead_status, ZERO) + greeter.total
     return values
 
 

@@ -23,6 +23,7 @@ from apps.leads.models import HISTORY_CLOSED, Lead
 from apps.messaging import history as message_history
 from apps.reservations import editor as reservation_editor
 from apps.reservations import groups
+from apps.reservations.greeters import ORDER_GREETERS
 from apps.reservations.models import Stop
 from apps.tasks import selectors as task_selectors
 
@@ -139,7 +140,7 @@ def orders_list(request):
     leads = (
         Lead.objects.filter(status=Lead.Status.BOOKED)
         .select_related("contact", "payment")
-        .prefetch_related("reservations")
+        .prefetch_related("reservations", ORDER_GREETERS)
         .order_by("-created_at")
     )
     status_filter = request.GET.get("filter", "all")

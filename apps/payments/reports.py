@@ -17,6 +17,7 @@ from apps.reports.format import money
 from apps.reports.ranges import DateRange
 from apps.reports.registry import Card, Column, Row
 from apps.reports.snapshots import balance_series
+from apps.reservations.greeters import ORDER_GREETERS
 from apps.reservations.models import Reservation
 
 from . import ledger, receipts
@@ -401,7 +402,7 @@ def unpaid_deposit_rows(today: date | None = None) -> list[dict]:
     leads = (
         unpaid_deposit_leads(today)
         .select_related("contact", "payment")
-        .prefetch_related("reservations")
+        .prefetch_related("reservations", ORDER_GREETERS)
         .order_by("earliest", "pk")
     )
     rows = []
@@ -525,6 +526,7 @@ def _open_balance_leads():
         .select_related("contact__company", "payment")
         .prefetch_related(
             "reservations",
+            ORDER_GREETERS,
             "payment__charges",  # the balance date floors at the first succeeded deposit
             Prefetch(
                 "payment__charges",
@@ -773,7 +775,7 @@ def deposit_rows(rng: DateRange, now: datetime) -> list[Row]:
     leads = list(
         unpaid_deposit_leads(today, rng)
         .select_related("contact__company", "payment")
-        .prefetch_related("reservations")
+        .prefetch_related("reservations", ORDER_GREETERS)
     )
     collected = ledger.collected_by_lead([lead.pk for lead in leads])
     rows = []

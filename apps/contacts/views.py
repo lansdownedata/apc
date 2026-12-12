@@ -38,6 +38,7 @@ from apps.leads.models import Lead
 from apps.messaging.models import Message
 from apps.payments.models import PaymentPlan
 from apps.planners import selectors as planner_selectors
+from apps.reservations.greeters import ORDER_GREETERS
 from apps.tasks import schedule as task_schedule
 
 from . import selectors, services
@@ -255,7 +256,7 @@ def contact_detail(request: HttpRequest, pk: int) -> HttpResponse:
     leads = list(
         contact.leads.real()
         .select_related("payment")
-        .prefetch_related("reservations")
+        .prefetch_related("reservations", ORDER_GREETERS)
         .annotate(trip_count=Count("reservations"))
         .order_by("-id")
     )
