@@ -511,6 +511,7 @@ def test_the_order_page_offers_cancel_with_the_greeters_money_to_payments_users(
     assert item["cancel"] == {
         "url": _cancel_url(g),
         "share": f"{share:.2f}",
+        "kept": f"{share:.2f}",
         "past": False,
         "keep": False,
         "can_refund": True,
@@ -588,11 +589,15 @@ def test_the_order_page_marks_a_cancelled_greeter_in_muted_text_with_its_money(c
 # --- fix round 1 ---------------------------------------------------------------------------
 
 
-def test_an_unpaid_greeter_added_after_the_balance_refunds_no_trip_money():
-    # $300 trip paid in full, then a $100 greeter added: nothing was paid for the greeter.
+@pytest.mark.parametrize("greeter_day", [4, 2], ids=["after-the-trip", "before-the-trip"])
+def test_an_unpaid_greeter_added_after_the_balance_refunds_no_trip_money(greeter_day):
+    # $300 trip booked (its total frozen, as `book_lead` does) and paid in full, then a
+    # $100 greeter added: nothing was paid for the greeter. Even dated before the trip it
+    # takes nothing: the booked pass hands the $300 to the trip's frozen total first.
     plan = _plan("300.00")
     trip = _trip(plan.lead, "300.00", days=3)
-    g = _greeter(plan.lead, "100.00", days=4)
+    Reservation.objects.filter(pk=trip.pk).update(booked_total=Decimal("300.00"))
+    g = _greeter(plan.lead, "100.00", days=greeter_day)
     assert services.cancel_shares(plan.lead).greeters == {g.pk: Decimal("0.00")}
     assert services.greeter_cancel_options(plan.lead, _agent())[g.pk]["share"] == "0.00"
 
@@ -715,3 +720,108 @@ def test_a_bad_zone_reads_as_the_default_zone():
     assert g.service_passed_at is not None
     assert str(g.service_passed_at.tzinfo) == settings.TIME_ZONE
     assert services._greeter_when(g)
+
+
+# --- an unpaid greeter: cancel with nothing to refund, or keep it owed --------------------
+
+
+def test_an_unpaid_greeter_kept_after_its_service_time_stays_owed():
+    plan = _plan("300.00")
+    _trip(plan.lead, "300.00", days=-0.2)  # the trip comes first, and the $300 is its
+    g = _greeter(plan.lead, "100.00", days=-0.1)  # added unpaid; its service time has passed
+    lead = Lead.objects.get(pk=plan.lead.pk)
+    assert services.cancel_shares(lead).greeters == {g.pk: Decimal("0.00")}
+    options = services.greeter_cancel_options(lead, _agent())[g.pk]
+    assert options["keep"] is True  # the dialog starts on Keep
+
+    with patch(REFUND) as refund:
+        services.cancel_order_greeter(lead, g, user=_agent(), refund=False, reason="No-show")
+
+    refund.assert_not_called()
+    g.refresh_from_db()
+    assert g.cancelled_at is not None
+    assert g.revenue_status == Reservation.RevenueStatus.DEFERRED
+    lead = Lead.objects.get(pk=plan.lead.pk)
+    assert lead.quote_total == Decimal("400.00")
+    # Billed like a late-cancelled trip: the order owes the greeter's whole price.
+    assert services.remaining_balance(lead) == g.total
+
+
+def test_an_unpaid_greeter_cancelled_before_its_service_time_leaves_the_total():
+    plan = _plan("300.00")
+    _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+    lead = Lead.objects.get(pk=plan.lead.pk)
+    assert services.remaining_balance(lead) == Decimal("100.00")
+    assert services.greeter_cancel_options(lead, _agent())[g.pk]["keep"] is False
+
+    with patch(REFUND) as refund:
+        services.cancel_order_greeter(lead, g, user=_agent(), refund=True, reason="Not needed")
+
+    refund.assert_not_called()
+    g.refresh_from_db()
+    assert g.revenue_status == Reservation.RevenueStatus.REVERSED
+    lead = Lead.objects.get(pk=plan.lead.pk)
+    assert lead.quote_total == Decimal("300.00")
+    assert services.remaining_balance(lead) == Decimal("0.00")
+
+
+def test_the_unpaid_greeter_dialog_offers_cancel_or_keep_owed():
+    from pathlib import Path
+
+    js = (Path(settings.BASE_DIR) / "static" / "js" / "app.js").read_text()
+    assert "Cancel — nothing to refund" in js
+    assert "Keep on the order (${money(item.total)} still owed)" in js
+    assert "Keep ${money(kept)} (late cancel)" in js
+    assert "Nothing was paid for this greeter." in js
+    assert "Its money was paid outside the card and can't be refunded here." in js
+    assert "Its service time has passed — an Admin can take it off the order." in js
+
+
+def test_a_non_admin_cannot_take_an_unpaid_greeter_off_after_its_service_time():
+    plan = _plan("300.00")
+    _trip(plan.lead, "300.00", days=-0.2)
+    g = _greeter(plan.lead, "100.00", days=-0.1)
+    assert services.cancel_shares(plan.lead).greeters == {g.pk: Decimal("0.00")}
+    assert services.greeter_cancel_options(plan.lead, _agent())[g.pk]["can_refund"] is False
+
+    with pytest.raises(services.PaymentError, match="Only an Admin can take a greeter off"):
+        services.cancel_order_greeter(plan.lead, g, user=_agent(), refund=True, reason="x")
+    g.refresh_from_db()
+    assert g.cancelled_at is None
+
+    services.cancel_order_greeter(plan.lead, g, user=_admin(), refund=True, reason="x")
+    g.refresh_from_db()
+    assert g.revenue_status == Reservation.RevenueStatus.REVERSED
+
+
+def test_keep_names_the_money_held_for_the_greeter_not_its_refund_slice():
+    plan = _plan("450.00")
+    a = _trip(plan.lead, "300.00", days=3)
+    b = _trip(plan.lead, "100.00", days=5)
+    Reservation.objects.filter(pk=a.pk).update(booked_total=Decimal("300.00"))
+    Reservation.objects.filter(pk=b.pk).update(booked_total=Decimal("100.00"))
+    g = _greeter(plan.lead, "100.00", days=4, booked_total=Decimal("100.00"))
+
+    options = services.greeter_cancel_options(plan.lead, _agent())[g.pk]
+
+    assert options["share"] == "90.00"  # its slice of $450 by price
+    assert options["kept"] == "100.00"  # what the order holds for it
+    with patch(REFUND):
+        services.cancel_order_greeter(plan.lead, g, user=_agent(), refund=False, reason="x")
+    (item,) = order_greeter_context(plan.lead, _agent())["order_greeters"]
+    assert item["cancelNote"] == "Kept $100.00"
+
+
+def test_a_greeter_paid_off_card_offers_keep_with_its_money_and_nothing_to_refund():
+    plan = _plan("0.00")
+    _trip(plan.lead, "300.00", days=3)
+    g = _greeter(plan.lead, "100.00", days=4)
+    plan.charges.create(
+        kind=Charge.Kind.BALANCE,
+        amount=Decimal("400.00"),
+        status=Charge.Status.SUCCEEDED,
+        idempotency_key="seed-offline-all",
+    )
+    options = services.greeter_cancel_options(plan.lead, _agent())[g.pk]
+    assert options["share"] == "0.00" and options["kept"] == "100.00"

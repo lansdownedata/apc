@@ -1350,6 +1350,15 @@ class CancelShares(NamedTuple):
 
 def cancel_shares(lead) -> CancelShares:
     """What comes back to the card for each live trip and each live order-level greeter if
+    it alone is cancelled (`_cancel_shares`)."""
+    return _cancel_shares(lead)[0]
+
+
+def _cancel_shares(lead) -> tuple[CancelShares, dict[int, Decimal]]:
+    """`cancel_shares`, and the order-level greeters' prepaid shares it read (by greeter
+    pk: what the order holds for each), from the same allocation pass.
+
+    What comes back to the card for each live trip and each live order-level greeter if
     it alone is cancelled.
 
     Every trip's own refundable charges are its own. Of the order-level money (deposit,
@@ -1375,9 +1384,10 @@ def cancel_shares(lead) -> CancelShares:
     greeters = _live_greeters(lead)
     plan = getattr(lead, "payment", None)
     if not live and not greeters:
-        return CancelShares({}, {})
+        return CancelShares({}, {}), {}
     if plan is None:
-        return CancelShares({t.pk: ZERO for t in live}, {g.pk: ZERO for g in greeters})
+        zeros = {g.pk: ZERO for g in greeters}
+        return CancelShares({t.pk: ZERO for t in live}, dict(zeros)), zeros
     total = refundable_total(plan)
     kept = _earned_exits(lead)
     # A plain-cancelled trip's own money left on the card is the order's, as it always was.
@@ -1425,7 +1435,7 @@ def cancel_shares(lead) -> CancelShares:
         pool -= sum(greeter_shares.values(), ZERO)
     out = CancelShares(trips, greeter_shares)
     if not open_:
-        return out
+        return out, greeter_prepaid
     weights = {t.pk: t.line_total for t in open_}
     weight_sum = sum(weights.values(), ZERO)
     for trip in open_[:-1]:
@@ -1434,7 +1444,7 @@ def cancel_shares(lead) -> CancelShares:
     last = open_[-1]
     split = sum((trips[t.pk] - own[t.pk] for t in open_[:-1]), ZERO)
     trips[last.pk] = max(own[last.pk] + pool - split, ZERO).quantize(cents)
-    return out
+    return out, greeter_prepaid
 
 
 def _goes_wholly(lead) -> bool:
@@ -1514,17 +1524,19 @@ def cancel_options(lead, user) -> list[dict]:
 
 def greeter_cancel_options(lead, user) -> dict[int, dict]:
     """The Cancel greeter dialog's facts for each live order-level greeter, by greeter pk:
-    its share (`cancel_shares`), whether its service time has passed (read as a trip's
-    pickup is), which choice the dialog starts on (``keep``: a late cancel keeps the money
-    once the service time has passed, else it is refunded) and whether this user may
-    refund it (after the service time, an Admin, as cancelling a passed trip is)."""
-    shares = cancel_shares(lead).greeters
+    its share (what a refund sends back, `cancel_shares`), what Keep keeps (``kept``: the
+    money the order holds for it, its prepaid share), whether its service time has passed
+    (read as a trip's pickup is), which choice the dialog starts on (``keep``: once the
+    service time has passed) and whether this user may refund it or take it off the order
+    (after the service time, an Admin, as cancelling a passed trip is)."""
+    shares, prepaid = _cancel_shares(lead)
     now = timezone.now()
     out = {}
     for greeter in _live_greeters(lead):
         past = _service_passed(greeter, now)
         out[greeter.pk] = {
-            "share": f"{shares.get(greeter.pk, ZERO):.2f}",
+            "share": f"{shares.greeters.get(greeter.pk, ZERO):.2f}",
+            "kept": f"{prepaid.get(greeter.pk, ZERO):.2f}",
             "past": past,
             "keep": past,
             "can_refund": not past or user.is_owner_admin,
@@ -1539,8 +1551,8 @@ def cancel_order_greeter(lead, greeter, *, user, refund: bool, reason: str) -> D
     cancelled trip's goes through, from the order's own money only, as its own journal
     line ("Refund: Greeter Ana Diaz"); the greeter is then Reversed and leaves the order
     total. Without it the greeter is a late cancel: its money is kept and it stays in the
-    total. Refunding one whose service time has passed takes an Admin; a greeter nothing
-    was paid for (share $0) refunds nothing either way.
+    total. Once its service time has passed, refunding it, or taking an unpaid one off
+    the order, takes an Admin.
 
     The greeter's row is locked around the whole cancel, so a second press waits for the
     first and finds it cancelled: never a second refund. A refund Stripe refuses raises
@@ -1564,8 +1576,14 @@ def cancel_order_greeter(lead, greeter, *, user, refund: bool, reason: str) -> D
         ):
             raise PaymentError(ERR_ALREADY_CANCELLED)
         share = cancel_shares(lead).greeters.get(locked.pk, ZERO) if refund and plan else ZERO
-        if share > ZERO and not user.is_owner_admin and _service_passed(locked):
-            raise PaymentError("Only an Admin can refund a greeter whose service time has passed.")
+        if refund and not user.is_owner_admin and _service_passed(locked):
+            # Refunding it or forgiving it: either way the order stops counting it.
+            raise PaymentError(
+                "Only an Admin can refund a greeter whose service time has passed."
+                if share > ZERO
+                else "Only an Admin can take a greeter off the order once its service time"
+                " has passed. Keep it instead."
+            )
         if share > ZERO:
             label = greeter_reference(locked).replace(" \u00b7 ", " ")
             try:
